@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -98,6 +99,42 @@ func (c *Compiler) BuildRules(ctx context.Context) ([]policy.Rule, []SourceRef, 
 	rules := make([]policy.Rule, 0, 1024)
 	var sources []SourceRef
 
+	// Manual policies are compiled first so an operator's explicit rule wins a contested
+	// (pattern, match) over a feed-derived one. A policy row is storage's primitive form;
+	// the rule body is the same canonical policy.Rule the author authored.
+	policies, err := c.store.ActivePolicies(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, p := range policies {
+		var authored []policy.Rule
+		if err := json.Unmarshal([]byte(p.RulesJSON), &authored); err != nil {
+			return nil, nil, fmt.Errorf("ingest: policy %q: decode rules: %w", p.ID, err)
+		}
+		for _, r := range authored {
+			r.ID = ""
+			r.Source = policy.SourceManual
+			r.PolicyID = p.ID
+			if r.Priority == 0 {
+				r.Priority = p.Priority
+			}
+			if r.Match == 0 {
+				return nil, nil, fmt.Errorf("ingest: policy %q rule %q has no match type", p.ID, r.Pattern)
+			}
+			id, err := ruleID(r)
+			if err != nil {
+				return nil, nil, err
+			}
+			r.ID = id
+			key := r.Pattern + "\x00" + r.Match.String()
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			rules = append(rules, r)
+		}
+	}
+
 	for _, feed := range feeds {
 		entries, err := c.store.Entries(ctx, feed.ID)
 		if err != nil {
@@ -158,17 +195,11 @@ func (c *Compiler) BuildRules(ctx context.Context) ([]policy.Rule, []SourceRef, 
 // source-scoped, stable ID — a content digest gives without a counter. Do not "fix" this back
 // to a counter; the milestone text that asked for one has been amended.
 func ruleID(rule policy.Rule) (string, error) {
-	bare := rule
-	bare.ID = ""
-	hash, err := policy.ContentHash([]policy.Rule{bare})
+	id, err := policy.RuleID(rule)
 	if err != nil {
 		return "", fmt.Errorf("ingest: derive rule id: %w", err)
 	}
-	s := string(hash)
-	if len(s) < 24 {
-		return "feed-" + s, nil
-	}
-	return "feed-" + s[:24], nil
+	return id, nil
 }
 
 func matchType(m string) (policy.MatchType, bool) {

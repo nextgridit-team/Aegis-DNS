@@ -429,15 +429,15 @@ func decodeSnapshot(t *testing.T, dir string, gen uint64) policy.SnapshotFile {
 
 func bytesEqual(a, b []byte) bool { return string(a) == string(b) }
 
-// TestPublishTranscript publishes into a directory named by AEGIS_TRANSCRIPT_DIR so the real
-// binary can be pointed at the result. It is skipped unless that variable is set, and it exists
-// because "the file the compiler writes is loaded by the shipped binary and answers a query" is
-// the only proof that matters to a user — a loader that accepts it in-process is not the same
-// claim as the binary serving from it.
+// TestPublishTranscript publishes a transcript snapshot so the real binary can be pointed at
+// the result. The destination is AEGIS_TRANSCRIPT_DIR when set, otherwise a temporary
+// directory, so the test always runs: "the file the compiler writes is loaded by the shipped
+// binary and answers a query" is the only proof that matters to a user, and a loader that
+// accepts it in-process is not the same claim as the binary serving from it.
 func TestPublishTranscript(t *testing.T) {
 	dir := os.Getenv("AEGIS_TRANSCRIPT_DIR")
 	if dir == "" {
-		t.Skip("set AEGIS_TRANSCRIPT_DIR to publish a transcript snapshot")
+		dir = t.TempDir()
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)

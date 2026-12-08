@@ -197,8 +197,8 @@ func (s *Store) CreateFeed(ctx context.Context, n NewFeed) (Feed, error) {
 	return s.GetFeed(ctx, id)
 }
 
-// errNoFeed is returned by GetFeed for an id that names no feed.
-var errNoFeed = errors.New("storage: no such feed")
+// ErrNoFeed is returned by GetFeed for an id that names no feed.
+var ErrNoFeed = errors.New("storage: no such feed")
 
 // GetFeed reads one feed.
 func (s *Store) GetFeed(ctx context.Context, id int64) (Feed, error) {
@@ -211,7 +211,7 @@ func (s *Store) GetFeed(ctx context.Context, id int64) (Feed, error) {
 		FROM feeds WHERE id = ?`, id)
 	f, err := scanFeed(row)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Feed{}, errNoFeed
+		return Feed{}, ErrNoFeed
 	}
 	return f, err
 }
@@ -238,6 +238,23 @@ func (s *Store) ListFeeds(ctx context.Context) ([]Feed, error) {
 		out = append(out, f)
 	}
 	return out, rows.Err()
+}
+
+// DeleteFeed unregisters a feed. Its sync history and entries are removed by the foreign
+// key's ON DELETE CASCADE; the published generation keeps serving until the next compile,
+// which is the only place a feed's rules can leave the set.
+func (s *Store) DeleteFeed(ctx context.Context, id int64) error {
+	if err := s.checkReady(); err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `DELETE FROM feeds WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("storage: delete feed %d: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNoFeed
+	}
+	return nil
 }
 
 type scanner interface{ Scan(...any) error }

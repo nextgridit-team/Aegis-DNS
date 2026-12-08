@@ -40,7 +40,35 @@ GATE_DIRTY_H="$(git_q status --porcelain -z | sha256sum | cut -c1-12)"
 # safe.directory floor depends on. A container cannot discover its own image id, so `make gate`
 # passes it in; run bare, the field says so rather than going quietly blank.
 GATE_IMAGE_ID="${GATE_IMAGE_ID:-unknown (not passed by make gate)}"
-GATE_HEADER="gate run $(date -u +%FT%TZ) head=$GATE_HEAD tree=$GATE_TREE dirty=$GATE_DIRTY_N:$GATE_DIRTY_H go=$(go version | awk '{print $3}') image=$GATE_IMAGE_ID container=$(hostname)"
+
+# Build mode is derived from the tree, never from a flag a contributor can forget. It is printed
+# at the top of the header and in every step log's first line, so a green gate says which checks
+# were in scope before any result is read. The two internal sources are the drift check's inputs;
+# their presence is also what distinguishes an internal checkout from an exported one. Exactly one
+# present is a partial tree and the gate fails rather than choosing a mode.
+drift_inputs=0
+if [ -e docs/service-interfaces.md ]; then
+	drift_inputs=$((drift_inputs + 1))
+fi
+if [ -e docs/lanes/CONTRACT-VERSION.md ]; then
+	drift_inputs=$((drift_inputs + 1))
+fi
+case "$drift_inputs" in
+2)
+	GATE_MODE=internal
+	GATE_MODE_LINE="gate tree: internal (contract sources present; drift check enabled)"
+	;;
+0)
+	GATE_MODE=public
+	GATE_MODE_LINE="gate tree: public  (docs/service-interfaces.md and docs/lanes/CONTRACT-VERSION.md absent; drift check NOT RUN)"
+	;;
+*)
+	GATE_MODE=partial
+	GATE_MODE_LINE="gate tree: partial (exactly one contract source present; this tree is broken and the gate will fail)"
+	;;
+esac
+
+GATE_HEADER="gate run $(date -u +%FT%TZ) head=$GATE_HEAD tree=$GATE_TREE dirty=$GATE_DIRTY_N:$GATE_DIRTY_H mode=$GATE_MODE go=$(go version | awk '{print $3}') image=$GATE_IMAGE_ID container=$(hostname)"
 
 run() { # run <name> <command...>
 	name=$1
@@ -70,6 +98,7 @@ run() { # run <name> <command...>
 printf '%s\n' "$GATE_HEADER" >"$GATE_LOG/environment.log"
 
 step "gate environment (self-describing evidence)"
+echo "$GATE_MODE_LINE"
 echo "repo:            $(pwd)"
 echo "image go:        $(go version)"
 echo "image id:        $GATE_IMAGE_ID"
@@ -142,6 +171,52 @@ if [ -n "$unformatted" ]; then
 	exit 1
 fi
 echo "ok: gofmt found nothing to fix in $(printf '%s\n' "$tracked_go" | wc -l) files ($scope_rule)"
+
+# The public fixture is a generated artefact, and its inputs (the contract document and the lane
+# ledger) are not shipped. So the drift guard lives here rather than in a test: the exported tree
+# has the fixture and no source to regenerate from, which is exactly why a test there could not
+# check it.
+#
+# The guard is tri-state, not "skip if missing". Both inputs present: regenerate into a temp file
+# in the pinned image and fail on any difference; the diff in the step log is the evidence. Both
+# absent: the exported tree - say loudly that this check did NOT run and why, because a green gate
+# must never be read as proof of a check that was skipped. Exactly one present: FAIL. That is the
+# important branch - a tree that carries either source must carry both, so deleting the ledger
+# from an internal tree cannot silently turn the drift check off while the contract document is
+# still there. The mode was derived once above, before the header; reuse it rather than
+# recomputing, so the mode line and this step cannot disagree.
+case "$drift_inputs" in
+2)
+	run "contract fixture drift" sh -c '
+set -eu
+tmp="$(mktemp)"
+go run ./cmd/contractgen -contract docs/service-interfaces.md -version-file docs/lanes/CONTRACT-VERSION.md -out "$tmp"
+if ! diff -u docs/public-contract/route-table.json "$tmp"; then
+	printf "\nFAIL: docs/public-contract/route-table.json is stale; run make contract-fixture\n"
+	rm -f "$tmp"
+	exit 1
+fi
+rm -f "$tmp"
+echo "ok: fixture matches a fresh generation from Appendix R"
+'
+	;;
+0)
+	step "contract fixture drift"
+	printf 'NOT RUN: docs/service-interfaces.md and docs/lanes/CONTRACT-VERSION.md are both absent.\n'
+	printf '         This is the exported tree: it ships docs/public-contract/route-table.json but not\n'
+	printf '         its internal sources, so regeneration drift cannot be checked here. The fixture is\n'
+	printf '         still graded against the router (scopes, public, destructive) and docs/openapi.json\n'
+	printf '         by go test; only "regenerate from Appendix R and diff" is unchecked.\n'
+	;;
+*)
+	step "contract fixture drift"
+	printf 'FAIL: exactly one drift input is present (docs/service-interfaces.md=%s, docs/lanes/CONTRACT-VERSION.md=%s).\n' \
+		"$([ -e docs/service-interfaces.md ] && echo present || echo absent)" \
+		"$([ -e docs/lanes/CONTRACT-VERSION.md ] && echo present || echo absent)"
+	printf '      A tree that carries either source must carry both; removing one does not disable this check.\n'
+	exit 1
+	;;
+esac
 
 step "go build"
 # Compile every package. Main packages are linked too, so a broken main is a red

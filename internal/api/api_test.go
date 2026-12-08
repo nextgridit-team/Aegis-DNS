@@ -1,0 +1,283 @@
+package api_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/nextgridit-team/aegis-dns/internal/api"
+	"github.com/nextgridit-team/aegis-dns/internal/app"
+	"github.com/nextgridit-team/aegis-dns/internal/audit"
+	"github.com/nextgridit-team/aegis-dns/internal/auth"
+	"github.com/nextgridit-team/aegis-dns/internal/ingest"
+	"github.com/nextgridit-team/aegis-dns/internal/intelligence"
+	"github.com/nextgridit-team/aegis-dns/internal/policy"
+	"github.com/nextgridit-team/aegis-dns/internal/storage"
+)
+
+// fixture is a live REST server over a temp store, exactly as aegisd wires it.
+type fixture struct {
+	server *api.Server
+	store  *storage.Store
+	app    *app.Services
+	tokens map[string]string // scope label -> secret
+	policy string
+	feed   string
+	query  int64
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	return newFixtureOpts(t, true, true)
+}
+
+func newFixtureNoPublish(t *testing.T) *fixture {
+	t.Helper()
+	return newFixtureOpts(t, false, false)
+}
+
+func newFixtureOpts(t *testing.T, publish, seed bool) *fixture {
+	t.Helper()
+	ctx := context.Background()
+	store, err := storage.Open(ctx, t.TempDir()+"/aegis.db")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	now := func() time.Time { return time.Now().UTC() }
+	comp := ingest.NewCompiler(store, t.TempDir(), "0.1.0", nil, now)
+	manager := auth.NewManager(store, "", now)
+	adapters := func(feed storage.Feed, body io.Reader) (intelligence.Adapter, error) {
+		return intelligence.NewHosts(body, intelligence.Source{ID: feed.Name}), nil
+	}
+	svcs, err := app.New(app.Deps{
+		Feeds: store, Policies: store, Audit: store, Queries: store,
+		Tokens: store, System: store, Publisher: comp, Auth: manager,
+		Idempotency: store,
+		Syncer:      ingest.NewSyncer(store, ingest.NewFetcher("0.1.0"), adapters, now),
+		Now:         now, CompilerVersion: "0.1.0",
+	})
+	if err != nil {
+		t.Fatalf("services: %v", err)
+	}
+	f := &fixture{server: api.New(svcs, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))),
+		store: store, app: svcs, tokens: map[string]string{}}
+
+	admin, err := svcs.Auth.IssueToken(ctx, app.TokenRequest{AgentID: "bootstrap", Scopes: []app.Scope{app.ScopeAdmin}})
+	if err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	f.tokens["admin"] = admin.Secret
+	adminPrincipal, err := svcs.Auth.Authenticate(ctx, admin.Secret)
+	if err != nil {
+		t.Fatalf("authenticate admin: %v", err)
+	}
+	adminCtx := app.WithPrincipal(ctx, adminPrincipal)
+	for label, scopes := range map[string][]app.Scope{
+		"read": {app.ScopeRead}, "respond": {app.ScopeRespond}, "none": nil,
+	} {
+		if label == "none" {
+			continue
+		}
+		issued, err := svcs.Auth.IssueToken(adminCtx, app.TokenRequest{AgentID: "matrix-" + label, Scopes: scopes})
+		if err != nil {
+			t.Fatalf("issue %s: %v", label, err)
+		}
+		f.tokens[label] = issued.Secret
+	}
+
+	// One published generation so readiness is honest and publish status has a target.
+	if publish {
+		if _, err := svcs.Intelligence.Publish(adminCtx); err != nil {
+			t.Fatalf("publish fixture: %v", err)
+		}
+	}
+	if !seed {
+		return f
+	}
+	// One policy and one feed for the {id} routes.
+	pol, err := svcs.Policies.CreatePolicy(adminCtx, policy.PolicySpec{
+		Name: "fixture", Mode: policy.ModeEnforce, Priority: 10,
+		Rules: []policy.Rule{{Pattern: "ads.example.com", Match: policy.MatchSubdomains, Action: policy.ActionNXDomain}},
+	})
+	if err != nil {
+		t.Fatalf("fixture policy: %v", err)
+	}
+	f.policy = pol.ID
+	feed, err := svcs.Intelligence.CreateFeed(adminCtx, app.FeedSpec{
+		Name: "fixture", URL: "http://127.0.0.1:1/hosts.txt", Dialect: "hosts",
+		Category: "ads", RefreshEvery: 24 * time.Hour, License: "CC0",
+		TermsURL: "https://example.com/terms", AckBy: "agent:fixture",
+	})
+	if err != nil {
+		t.Fatalf("fixture feed: %v", err)
+	}
+	f.feed = feed.ID
+	row, err := store.RecordQuery(ctx, storage.QueryRow{At: time.Now().UTC(), ClientID: "c1",
+		Name: "ads.example.com", QType: 1, Rcode: 0})
+	if err != nil {
+		t.Fatalf("fixture query: %v", err)
+	}
+	f.query = row.ID
+	return f
+}
+
+// do sends one request and returns the status and body.
+func (f *fixture) do(t *testing.T, method, path, token string, body any) (int, []byte, http.Header) {
+	t.Helper()
+	return f.doHeaders(t, method, path, token, body, nil)
+}
+
+// doHeaders is do with extra request headers, for Idempotency-Key probes.
+func (f *fixture) doHeaders(t *testing.T, method, path, token string, body any, headers map[string]string) (int, []byte, http.Header) {
+	t.Helper()
+	var rdr *bytes.Reader
+	if body == nil {
+		rdr = bytes.NewReader(nil)
+	} else if raw, ok := body.(json.RawMessage); ok {
+		rdr = bytes.NewReader(raw)
+	} else if s, ok := body.(string); ok {
+		rdr = bytes.NewReader([]byte(s))
+	} else {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal body: %v", err)
+		}
+		rdr = bytes.NewReader(b)
+	}
+	req := httptest.NewRequest(method, path, rdr)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	f.server.ServeHTTP(rec, req)
+	return rec.Code, rec.Body.Bytes(), rec.Header()
+}
+
+func (f *fixture) adminCtx() context.Context {
+	p, _ := f.app.Auth.Authenticate(context.Background(), f.tokens["admin"])
+	return app.WithPrincipal(context.Background(), p)
+}
+
+func (f *fixture) createDisposableToken(t *testing.T) string {
+	t.Helper()
+	issued, err := f.app.Auth.IssueToken(f.adminCtx(), app.TokenRequest{AgentID: "disposable"})
+	if err != nil {
+		t.Fatalf("disposable token: %v", err)
+	}
+	return issued.TokenID
+}
+
+func (f *fixture) createDisposablePolicy(t *testing.T) string {
+	t.Helper()
+	p, err := f.app.Policies.CreatePolicy(f.adminCtx(), policy.PolicySpec{
+		Name: "disposable-" + fmt.Sprint(time.Now().UnixNano()), Mode: policy.ModeEnforce,
+		Rules: []policy.Rule{{Pattern: "d.example.com", Match: policy.MatchExact, Action: policy.ActionNXDomain}},
+	})
+	if err != nil {
+		t.Fatalf("disposable policy: %v", err)
+	}
+	return p.ID
+}
+
+func (f *fixture) createDisposableFeed(t *testing.T) string {
+	t.Helper()
+	feed, err := f.app.Intelligence.CreateFeed(f.adminCtx(), app.FeedSpec{
+		Name: "disposable-" + fmt.Sprint(time.Now().UnixNano()), URL: "http://127.0.0.1:1/x",
+		Dialect: "hosts", RefreshEvery: time.Hour, License: "CC0",
+		TermsURL: "https://example.com/terms", AckBy: "agent:test",
+	})
+	if err != nil {
+		t.Fatalf("disposable feed: %v", err)
+	}
+	return feed.ID
+}
+
+// policyBody is a valid authoring body.
+func policyBody(name string) map[string]any {
+	return map[string]any{
+		"name": name, "mode": "enforce", "priority": 10,
+		"rules": []map[string]any{{"pattern": "x.example.com", "match": "subdomains", "action": "nxdomain"}},
+	}
+}
+
+func feedBody(name string) map[string]any {
+	return map[string]any{
+		"name": name, "url": "http://127.0.0.1:1/hosts.txt", "dialect": "hosts",
+		"category": "ads", "refresh_every": "24h", "license": "CC0",
+		"terms_url": "https://example.com/terms", "ack_by": "agent:test",
+	}
+}
+
+// routeFixture resolves a table pattern to a concrete path and body for one call.
+type routeFixture struct {
+	path   string
+	body   any
+	status int // expected success status for an authorized caller
+}
+
+func (f *fixture) fixtureFor(t *testing.T, pattern, method string) routeFixture {
+	t.Helper()
+	switch pattern {
+	case "/api/v1/auth/tokens":
+		if method == "POST" {
+			return routeFixture{path: pattern, body: map[string]any{"agent_id": "matrix-new"}, status: 201}
+		}
+		return routeFixture{path: pattern, status: 200}
+	case "/api/v1/auth/tokens/{id}":
+		return routeFixture{path: "/api/v1/auth/tokens/" + f.createDisposableToken(t), status: 204}
+	case "/api/v1/feeds":
+		if method == "POST" {
+			return routeFixture{path: pattern, body: feedBody("matrix-" + fmt.Sprint(time.Now().UnixNano())), status: 201}
+		}
+		return routeFixture{path: pattern, status: 200}
+	case "/api/v1/feeds/{id}":
+		if method == "DELETE" {
+			return routeFixture{path: "/api/v1/feeds/" + f.createDisposableFeed(t), body: map[string]any{"confirm": true}, status: 204}
+		}
+		return routeFixture{path: "/api/v1/feeds/" + f.feed, status: 200}
+	case "/api/v1/feeds/{id}/sync":
+		return routeFixture{path: "/api/v1/feeds/" + f.feed + "/sync", status: 502}
+	case "/api/v1/policies":
+		if method == "POST" {
+			return routeFixture{path: pattern, body: policyBody("matrix-" + fmt.Sprint(time.Now().UnixNano())), status: 201}
+		}
+		return routeFixture{path: pattern, status: 200}
+	case "/api/v1/policies/{id}":
+		switch method {
+		case "DELETE":
+			return routeFixture{path: "/api/v1/policies/" + f.createDisposablePolicy(t), body: map[string]any{"confirm": true}, status: 204}
+		case "PUT":
+			return routeFixture{path: "/api/v1/policies/" + f.policy, body: policyBody("fixture-updated"), status: 200}
+		}
+		return routeFixture{path: "/api/v1/policies/" + f.policy, status: 200}
+	case "/api/v1/policies/{id}/revert":
+		return routeFixture{path: "/api/v1/policies/" + f.policy + "/revert", body: map[string]any{"version": 1}, status: 200}
+	case "/api/v1/policies/preview":
+		return routeFixture{path: pattern, body: policyBody("preview"), status: 200}
+	case "/api/v1/publish/revert":
+		return routeFixture{path: pattern, body: map[string]any{"generation": 1, "confirm": true}, status: 200}
+	case "/api/v1/queries/{id}":
+		return routeFixture{path: fmt.Sprintf("/api/v1/queries/%d", f.query), status: 200}
+	case "/api/v1/audit/{id}":
+		page, err := f.app.Audit.ListAudit(f.adminCtx(), audit.Filter{})
+		if err != nil || len(page.Entries) == 0 {
+			t.Fatalf("audit fixture: %v", err)
+		}
+		return routeFixture{path: "/api/v1/audit/" + page.Entries[0].ID, status: 200}
+	}
+	return routeFixture{path: pattern, status: 200}
+}

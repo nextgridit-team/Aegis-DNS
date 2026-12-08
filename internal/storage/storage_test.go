@@ -107,8 +107,8 @@ func TestMigrateReachesHead(t *testing.T) {
 	if err := s.DB().QueryRow(`SELECT MAX(version_id) FROM goose_db_version`).Scan(&head); err != nil {
 		t.Fatalf("read version: %v", err)
 	}
-	if head != 2 {
-		t.Fatalf("schema version %d, want 2 (init + sync conditions)", head)
+	if head != 4 {
+		t.Fatalf("schema version %d, want 4 (init + sync conditions + management + idempotency)", head)
 	}
 	var applied int
 	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM goose_db_version WHERE version_id = 2`).Scan(&applied); err != nil {
@@ -447,5 +447,33 @@ func TestApplySyncRequiresADigest(t *testing.T) {
 	feed := mustFeed(t, s, "ads")
 	if _, err := s.ApplySync(context.Background(), feed.ID, SyncInput{Entries: blocklist(2)}); err == nil {
 		t.Fatal("ApplySync accepted a sync with no digest")
+	}
+}
+
+// TestEmbeddedMigrationsMatchApplied is M3 criterion 9's last leg: the version the binary
+// embeds is the version the database reports, so a migration added to the tree but not
+// applied (or an applied one missing from the embed) fails the gate.
+func TestEmbeddedMigrationsMatchApplied(t *testing.T) {
+	s, _ := testStore(t)
+	entries, err := migrations.ReadDir("migrations")
+	if err != nil {
+		t.Fatalf("read embedded migrations: %v", err)
+	}
+	highest := 0
+	for _, e := range entries {
+		var n int
+		if _, err := fmt.Sscanf(e.Name(), "%d_", &n); err != nil {
+			continue
+		}
+		if n > highest {
+			highest = n
+		}
+	}
+	applied, err := s.SchemaVersion(context.Background())
+	if err != nil {
+		t.Fatalf("schema version: %v", err)
+	}
+	if applied != int64(highest) {
+		t.Fatalf("applied schema %d, embedded migrations reach %d", applied, highest)
 	}
 }

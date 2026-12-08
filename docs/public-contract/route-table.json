@@ -1,0 +1,251 @@
+{
+  "contract_version": "1.0.59",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/v1/audit",
+      "scopes": [
+        "read"
+      ],
+      "public": false,
+      "destructive": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/audit/verify",
+      "scopes": [
+        "read"
+      ],
+      "public": false,
+      "destructive": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/audit/{id}",
+      "scopes": [
+        "read"
+      ],
+      "public": false,
+      "destructive": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/tokens",
+      "scopes": [
+        "admin"
+      ],
+      "public": false,
+      "destructive": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/tokens",
+      "scopes": [
+        "admin"
+      ],
+      "public": true,
+      "destructive": true
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/auth/tokens/{id}",
+      "scopes": [
+        "admin"
+      ],
+      "public": false,
+      "destructive": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/capabilities",
+      "scopes": [],
+      "public": true,
+      "destructive": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/feeds",
+      "scopes": [
+        "read"
+      ],
+      "public": false,
+      "destructive": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/feeds",
+      "scopes": [
+        "admin"
+      ],
+      "public": false,
+      "destructive": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/feeds/sync",
+      "scopes": [
+        "admin"
+      ],
+      "public": false,
+      "destructive": true
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/feeds/{id}",
+      "scopes": [
+        "admin"
+      ],
+      "public": false,
+      "destructive": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/feeds/{id}",
+      "scopes": [
+        "read"
+      ],
+      "public": false,
+      "destructive": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/feeds/{id}/sync",
+      "scopes": [
+        "admin"
+      ],
+      "public": false,
+      "destructive": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/health/live",
+      "scopes": [],
+      "public": true,
+      "destructive": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/health/ready",
+      "scopes": [],
+      "public": true,
+      "destructive": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/policies",
+      "scopes": [
+        "read"
+      ],
+      "public": false,
+      "destructive": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/policies",
+      "scopes": [
+        "admin"
+      ],
+      "public": false,
+      "destructive": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/policies/preview",
+      "scopes": [
+        "read"
+      ],
+      "public": false,
+      "destructive": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/policies/{id}",
+      "scopes": [
+        "admin"
+      ],
+      "public": false,
+      "destructive": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/policies/{id}",
+      "scopes": [
+        "read"
+      ],
+      "public": false,
+      "destructive": false
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/policies/{id}",
+      "scopes": [
+        "admin"
+      ],
+      "public": false,
+      "destructive": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/policies/{id}/revert",
+      "scopes": [
+        "admin"
+      ],
+      "public": false,
+      "destructive": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/publish",
+      "scopes": [
+        "read"
+      ],
+      "public": false,
+      "destructive": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/publish",
+      "scopes": [
+        "admin"
+      ],
+      "public": false,
+      "destructive": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/publish/revert",
+      "scopes": [
+        "admin"
+      ],
+      "public": false,
+      "destructive": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/queries",
+      "scopes": [
+        "read"
+      ],
+      "public": false,
+      "destructive": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/queries/{id}",
+      "scopes": [
+        "read"
+      ],
+      "public": false,
+      "destructive": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/status",
+      "scopes": [
+        "read"
+      ],
+      "public": false,
+      "destructive": false
+    }
+  ]
+}

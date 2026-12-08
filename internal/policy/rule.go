@@ -115,3 +115,20 @@ type Evaluation struct {
 	Generation uint64 `json:"generation"`
 	Reason     string `json:"reason"` // no_match | exact | subdomains | wildcard
 }
+
+// RuleID derives a rule's stable identifier from its own canonical encoding: the content
+// digest, truncated for readability. It is one function so the compiler, a preview and any
+// future face cannot disagree about what a rule is called.
+func RuleID(rule Rule) (string, error) {
+	bare := rule
+	bare.ID = ""
+	hash, err := ContentHash([]Rule{bare})
+	if err != nil {
+		return "", err
+	}
+	s := string(hash)
+	if len(s) < 24 {
+		return "feed-" + s, nil
+	}
+	return "feed-" + s[:24], nil
+}
