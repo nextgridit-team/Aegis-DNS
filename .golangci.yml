@@ -1,0 +1,42 @@
+# golangci-lint v2 configuration (ADR-0001 pins v2.15.0).
+#
+# The only rule in this file with teeth is data-plane-isolation: it carries
+# ADR-0002 rule 1 and rule 8, which say the DNS data plane must not depend on the
+# management plane. Review cannot be trusted to catch that; the linter is.
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - depguard
+  settings:
+    depguard:
+      rules:
+        data-plane-isolation:
+          # Scope the rule to the importing side: files inside internal/dns.
+          files:
+            - "**/internal/dns/**"
+          deny:
+            # ADR-0002 rule 1: forbidden management-plane imports.
+            - pkg: "github.com/nextgridit-team/aegis-dns/internal/app"
+              desc: "ADR-0002 rule 1: the data plane must not import the management plane"
+            - pkg: "github.com/nextgridit-team/aegis-dns/internal/api"
+              desc: "ADR-0002 rule 1: the data plane must not import the management plane"
+            - pkg: "github.com/nextgridit-team/aegis-dns/internal/mcp"
+              desc: "ADR-0002 rule 1: the data plane must not import the management plane"
+            - pkg: "github.com/nextgridit-team/aegis-dns/internal/storage"
+              desc: "ADR-0002 rule 1: the data plane must not import the management plane"
+            - pkg: "github.com/nextgridit-team/aegis-dns/internal/auth"
+              desc: "ADR-0002 rule 1: the data plane must not import the management plane"
+            - pkg: "github.com/nextgridit-team/aegis-dns/internal/audit"
+              desc: "ADR-0002 rule 1: the data plane must not import the management plane"
+            - pkg: "github.com/nextgridit-team/aegis-dns/internal/intelligence"
+              desc: "ADR-0002 rule 1: the data plane must not import the management plane"
+            - pkg: "github.com/nextgridit-team/aegis-dns/internal/events"
+              desc: "ADR-0002 rule 1: the data plane must not import the management plane"
+            - pkg: "github.com/nextgridit-team/aegis-dns/internal/health"
+              desc: "ADR-0002 rule 1: the data plane must not import the management plane"
+            # ADR-0002 rule 8: client identity reaches the engine through
+            # dns.ClientResolver, never by importing the clients package.
+            - pkg: "github.com/nextgridit-team/aegis-dns/internal/clients"
+              desc: "ADR-0002 rule 8: dns declares ClientResolver; it must not import clients"

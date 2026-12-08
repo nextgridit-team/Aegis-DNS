@@ -1,0 +1,13 @@
+# Title: StevenBlack/hosts
+# Updated: 2026-12-01
+127.0.0.1 localhost
+127.0.0.1 localhost.localdomain
+::1 localhost
+::1 localhost.localdomain
+0.0.0.0 0.0.0.0
+
+0.0.0.0 ads.example.com
+0.0.0.0 tracker.example.net
+0.0.0.0 DoubleClick.NET.
+127.0.0.1 metrics.example.org   # inline comment
+0.0.0.0 ads.example.com tracker2.example.net

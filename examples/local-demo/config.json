@@ -1,0 +1,44 @@
+{
+  "snapshot": {
+    "dir": "/fixtures"
+  },
+  "listeners": [
+    {
+      "name": "test-udp",
+      "address": ":1053",
+      "protocol": "udp",
+      "udp_size": 1232,
+      "read_timeout": "2s",
+      "write_timeout": "2s",
+      "max_tcp_queries": 64
+    },
+    {
+      "name": "test-tcp",
+      "address": ":1053",
+      "protocol": "tcp",
+      "udp_size": 1232,
+      "read_timeout": "2s",
+      "write_timeout": "2s",
+      "max_tcp_queries": 64
+    }
+  ],
+  "upstreams": [
+    {
+      "name": "resolver",
+      "address": "127.0.0.1:5399",
+      "transport": "udp",
+      "pool_size": 2,
+      "timeout": "1s",
+      "weight": 1,
+      "enabled": true
+    }
+  ],
+  "routes": [
+    {
+      "id": "default",
+      "upstreams": [
+        "resolver"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+ads.example.com	exact	nxdomain	0.0.0.0	etag-77	9
+tracker.example.net	exact	nxdomain	0.0.0.0	etag-77	10
+doubleclick.net	exact	nxdomain	0.0.0.0	etag-77	11
+metrics.example.org	exact	nxdomain	127.0.0.1	etag-77	12
+ads.example.com	exact	nxdomain	0.0.0.0	etag-77	13
+tracker2.example.net	exact	nxdomain	0.0.0.0	etag-77	13
