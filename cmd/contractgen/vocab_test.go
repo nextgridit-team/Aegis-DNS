@@ -3,11 +3,16 @@ package main
 // The ratchet's own proofs. The check is a pure comparison over a scanned map, so these tests build
 // a tiny tree on disk rather than measuring the real one: the real tree's numbers belong in the
 // fixture, not in an assertion that would need editing every time a comment changes.
+//
+// The surface is the TRACKED set (cmd/contractgen/vocab.go, "SCOPE"), so every scratch tree comes
+// with the list that names its files. A test that wrote files without listing them would be
+// grading an empty surface and would pass whatever it asserted.
 
 import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -18,19 +23,15 @@ import (
 // tests feed to the scanner are real.
 func ref(prefix, n string) string { return prefix + n }
 
-// scratchTree writes a minimal tree with the ratchet's scope so scanVocabulary can walk it.
-func scratchTree(t *testing.T, files map[string]string) string {
+// scratchTree writes a minimal tree plus the tracked-file list naming it, and returns both.
+func scratchTree(t *testing.T, files map[string]string) (root, tracked string) {
 	t.Helper()
-	root := t.TempDir()
+	root = t.TempDir()
 	if files == nil {
 		files = map[string]string{}
 	}
-	// The scope includes two directories and two exact files; all four must exist for a scan.
-	for _, dir := range []string{"cmd", "internal", "docs"} {
-		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
-			t.Fatalf("mkdir %s: %v", dir, err)
-		}
-	}
+	// Four files, all of them shipped paths: the two trees and the two docs entries of the
+	// allowlist. Callers override the bodies they care about.
 	base := map[string]string{
 		"docs/openapi.json":  `{"openapi":"3.1.0"}`,
 		"docs/building.md":   "build notes",
@@ -51,12 +52,21 @@ func scratchTree(t *testing.T, files map[string]string) string {
 			t.Fatalf("write %s: %v", rel, err)
 		}
 	}
-	return root
+	names := make([]string, 0, len(files))
+	for rel := range files {
+		names = append(names, rel)
+	}
+	sort.Strings(names)
+	tracked = filepath.Join(t.TempDir(), "tracked")
+	if err := os.WriteFile(tracked, []byte(strings.Join(names, "\n")+"\n"), 0o644); err != nil {
+		t.Fatalf("write tracked list: %v", err)
+	}
+	return root, tracked
 }
 
 func writePin(t *testing.T, files map[string]vocabCounts, total int) string {
 	t.Helper()
-	body, err := json.MarshalIndent(vocabFixture{Scope: vocabularyScope, Total: total, Files: files}, "", "  ")
+	body, err := json.MarshalIndent(vocabFixture{Scope: vocabularySurface, Total: total, Files: files}, "", "  ")
 	if err != nil {
 		t.Fatalf("marshal pin: %v", err)
 	}
@@ -70,12 +80,12 @@ func writePin(t *testing.T, files map[string]vocabCounts, total int) string {
 // TestRatchetFailsWhenACountRises is the ratchet's whole purpose: one reference added to a shipped
 // file fails, and the message names the file, the token family and both numbers.
 func TestRatchetFailsWhenACountRises(t *testing.T) {
-	root := scratchTree(t, map[string]string{
+	root, tracked := scratchTree(t, map[string]string{
 		"cmd/keep/main.go": "// the rule, as ruled (" + ref("D", "40") + ").\npackage main\n",
 	})
 	pin := writePin(t, map[string]vocabCounts{"cmd/keep/main.go": {Rulings: 0}}, 0)
 
-	failures, _, err := checkVocabulary(root, pin)
+	failures, _, err := checkVocabulary(root, pin, tracked)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -94,12 +104,12 @@ func TestRatchetFailsWhenACountRises(t *testing.T) {
 // longer describes the tree is a stale measurement, and a tree could climb back to the old
 // allowance one reference at a time without ever tripping the rise check.
 func TestRatchetFailsWhenACountFalls(t *testing.T) {
-	root := scratchTree(t, map[string]string{
+	root, tracked := scratchTree(t, map[string]string{
 		"internal/keep/a.go": "package keep\n",
 	})
 	pin := writePin(t, map[string]vocabCounts{"internal/keep/a.go": {Rulings: 4, ADRs: 1}}, 5)
 
-	failures, _, err := checkVocabulary(root, pin)
+	failures, _, err := checkVocabulary(root, pin, tracked)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -114,14 +124,34 @@ func TestRatchetFailsWhenACountFalls(t *testing.T) {
 	}
 }
 
+// TestPinnedPathOffThisSurfaceIsNotAFall: the surface is what THIS checkout carries, and an
+// internal and a public tree of one revision differ outside it. A pinned path that is not here
+// contributes nothing - but it is counted and said out loud, so a pin drifting away from the tree
+// is visible rather than silent.
+func TestPinnedPathOffThisSurfaceIsNotAFall(t *testing.T) {
+	root, tracked := scratchTree(t, nil)
+	pin := writePin(t, map[string]vocabCounts{"cmd/elsewhere/main.go": {Rulings: 3}}, 3)
+
+	failures, notes, err := checkVocabulary(root, pin, tracked)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(failures) != 0 {
+		t.Fatalf("a pinned path this tree does not carry failed the gate: %v", failures)
+	}
+	if !strings.Contains(strings.Join(notes, "\n"), "1 pinned path(s) not carried by this tree") {
+		t.Fatalf("notes do not report the off-surface pin entry: %v", notes)
+	}
+}
+
 // TestRatchetAcceptsARegeneratedPin: the fix the failure message prescribes has to work.
 func TestRatchetAcceptsARegeneratedPin(t *testing.T) {
-	root := scratchTree(t, map[string]string{
+	root, tracked := scratchTree(t, map[string]string{
 		"internal/keep/a.go": "package keep\n",
 	})
 	lowered := writePin(t, map[string]vocabCounts{"internal/keep/a.go": {Rulings: 0, ADRs: 0}}, 0)
 
-	failures, notes, err := checkVocabulary(root, lowered)
+	failures, notes, err := checkVocabulary(root, lowered, tracked)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -137,7 +167,7 @@ func TestRatchetAcceptsARegeneratedPin(t *testing.T) {
 // legitimate addition that mentions no ruling identifier does not move any count, so the ratchet
 // never punishes prose.
 func TestRatchetCountsOnlyRulingIdentifiers(t *testing.T) {
-	root := scratchTree(t, map[string]string{
+	root, tracked := scratchTree(t, map[string]string{
 		"internal/keep/a.go": strings.Join([]string{
 			"package keep",
 			"// The rule is stated in the sentence; " + ref("D", "n") + ", " + ref("D", "1") + " and " + ref("ADR-", "123") + " are not identifiers.",
@@ -147,7 +177,7 @@ func TestRatchetCountsOnlyRulingIdentifiers(t *testing.T) {
 	})
 	pin := writePin(t, map[string]vocabCounts{}, 0)
 
-	failures, notes, err := checkVocabulary(root, pin)
+	failures, notes, err := checkVocabulary(root, pin, tracked)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -162,10 +192,10 @@ func TestRatchetCountsOnlyRulingIdentifiers(t *testing.T) {
 // TestRatchetCountsRealTokens is the positive side of the same coin: when identifiers ARE present
 // they are counted, once each.
 func TestRatchetCountsRealTokens(t *testing.T) {
-	root := scratchTree(t, map[string]string{
+	root, tracked := scratchTree(t, map[string]string{
 		"internal/keep/a.go": "// ruled by " + ref("D", "40") + " and " + ref("D", "71") + ", and " + ref("ADR-", "0042") + ".\n// again " + ref("D", "40") + ".\npackage keep\n",
 	})
-	files, total, err := scanVocabulary(root)
+	files, total, surface, err := scanVocabulary(root, tracked)
 	if err != nil {
 		t.Fatalf("scan: %v", err)
 	}
@@ -176,21 +206,24 @@ func TestRatchetCountsRealTokens(t *testing.T) {
 	if total != 4 {
 		t.Fatalf("total = %d, want 4", total)
 	}
+	if surface.Scanned != 4 || surface.Excluded != 0 {
+		t.Fatalf("surface = %+v, want 4 scanned and nothing excluded", surface)
+	}
 }
 
 // TestRatchetFixtureIsDeterministic pins the property the gate's diff depends on: writing twice
 // produces the same bytes.
 func TestRatchetFixtureIsDeterministic(t *testing.T) {
-	root := scratchTree(t, map[string]string{
+	root, tracked := scratchTree(t, map[string]string{
 		"cmd/keep/main.go":   "// " + ref("D", "40") + ", " + ref("D", "71") + ", " + ref("ADR-", "0001") + "\npackage main\n",
 		"internal/keep/a.go": "// " + ref("D", "42") + "\npackage keep\n",
 	})
 	a := filepath.Join(t.TempDir(), "a.json")
 	b := filepath.Join(t.TempDir(), "b.json")
-	if err := writeVocabulary(root, a); err != nil {
+	if err := writeVocabulary(root, a, tracked); err != nil {
 		t.Fatalf("write a: %v", err)
 	}
-	if err := writeVocabulary(root, b); err != nil {
+	if err := writeVocabulary(root, b, tracked); err != nil {
 		t.Fatalf("write b: %v", err)
 	}
 	ba, err := os.ReadFile(a)
@@ -208,13 +241,129 @@ func TestRatchetFixtureIsDeterministic(t *testing.T) {
 
 // TestRatchetMissingPinIsAFailure: the gate must not treat an absent pin as nothing to check.
 func TestRatchetMissingPinIsAFailure(t *testing.T) {
-	root := scratchTree(t, nil)
-	_, _, err := checkVocabulary(root, filepath.Join(t.TempDir(), "absent.json"))
+	root, tracked := scratchTree(t, nil)
+	_, _, err := checkVocabulary(root, filepath.Join(t.TempDir(), "absent.json"), tracked)
 	if err == nil {
 		t.Fatal("a missing pin was accepted; it must be a failure, not a skip")
 	}
 	if !strings.Contains(err.Error(), "missing fixture is a failure") {
 		t.Fatalf("error %q does not say why a missing pin is fatal", err)
+	}
+}
+
+// --- the surface ---------------------------------------------------------------------------------
+
+// TestSurfaceIsTheTrackedSetNotASubset is the defect this scope replaced: the shipped set is every
+// tracked path, so a token in the Makefile - a shipped build file outside the old four-path scope -
+// fails the gate. A token planted there passed once, which is why this test names that file.
+func TestSurfaceIsTheTrackedSetNotASubset(t *testing.T) {
+	root, tracked := scratchTree(t, map[string]string{
+		"Makefile": "gate: ## the gate\n\t# " + ref("REVIEW-", "146") + " " + ref("CODER", "-LOG") + "\n",
+	})
+	hits, surface, err := scanForbidden(root, tracked)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if len(hits) != 2 {
+		t.Fatalf("hits = %d, want 2 (a review identifier and a lane-log name in a shipped build file):\n%s", len(hits), hitLines(hits))
+	}
+	if surface.Scanned != 5 {
+		t.Fatalf("scanned %d paths, want 5 (the four base files and the Makefile)", surface.Scanned)
+	}
+	if !strings.Contains(hits[0].File, "Makefile") {
+		t.Fatalf("hit is in %s, want Makefile", hits[0].File)
+	}
+}
+
+// TestSurfacePartitionsTheTrackedSet asserts the equality the two counts exist for: every tracked
+// path is either scanned or excluded, so no file can fall outside both, and both numbers are
+// reported.
+func TestSurfacePartitionsTheTrackedSet(t *testing.T) {
+	root, tracked := scratchTree(t, map[string]string{
+		"docs/status.md":                  "internal status note\n",
+		"docs/adr/0001-stack-choices.md":  "internal ruling\n",
+		".githooks/pre-commit":            "#!/bin/sh\n",
+		"scripts/transcripts/drive.sh":    "#!/bin/sh\n",
+		"docs/public-contract/fresh.json": "{}\n",
+	})
+	hits, surface, err := scanForbidden(root, tracked)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if len(hits) != 0 {
+		t.Fatalf("a clean tree produced hits: %s", hitLines(hits))
+	}
+	// Three shipped base files, plus the Makefile-shaped nothing here: the base four, minus
+	// docs/building.md and docs/openapi.json which are counted as shipped, plus the new
+	// public-contract file. The three internal docs and the two excluded trees are not.
+	if surface.Scanned != 5 || surface.Excluded != 4 {
+		t.Fatalf("surface = %+v, want 5 scanned (four base paths plus the new fixture) and 4 excluded (two docs, the hook, the transcript)", surface)
+	}
+	if surface.Scanned+surface.Excluded != 9 {
+		t.Fatalf("scanned %d + excluded %d is not the nine tracked paths", surface.Scanned, surface.Excluded)
+	}
+}
+
+// TestInternalOnlyDocsAreNotScanned: an internal document legitimately carries the vocabulary the
+// public tree forbids - the review records are full of it - so the exclusion has to be real. What
+// proves it real is that the same token in a shipped path fails in the same walk.
+func TestInternalOnlyDocsAreNotScanned(t *testing.T) {
+	root, tracked := scratchTree(t, map[string]string{
+		"docs/status.md": "// " + ref("REVIEW-", "151") + "\n",
+	})
+	hits, surface, err := scanForbidden(root, tracked)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if len(hits) != 0 {
+		t.Fatalf("an internal-only document was scanned: %s", hitLines(hits))
+	}
+	if surface.Excluded != 1 {
+		t.Fatalf("excluded = %d, want 1 (docs/status.md)", surface.Excluded)
+	}
+	// The control: the identical body under a shipped path must fail.
+	root2, tracked2 := scratchTree(t, map[string]string{
+		"docs/building.md": "// " + ref("REVIEW-", "151") + "\n",
+	})
+	hits2, _, err := scanForbidden(root2, tracked2)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if len(hits2) != 1 {
+		t.Fatalf("the same token under a shipped path produced %d hits, want 1: the exclusion is not the difference", len(hits2))
+	}
+}
+
+// TestSurfaceRefusesAnUnreadableTrackedPath: a tracked path the walk cannot read is an error, not
+// a skip. Otherwise a deleted or unreadable file would quietly leave the surface.
+func TestSurfaceRefusesAnUnreadableTrackedPath(t *testing.T) {
+	root, tracked := scratchTree(t, nil)
+	if err := os.WriteFile(tracked, []byte("cmd/keep/main.go\ncmd/gone/main.go\n"), 0o644); err != nil {
+		t.Fatalf("rewrite tracked list: %v", err)
+	}
+	if _, _, err := scanForbidden(root, tracked); err == nil {
+		t.Fatal("a tracked path that is not on disk was accepted; it must be an error")
+	} else if !strings.Contains(err.Error(), "cmd/gone/main.go") {
+		t.Fatalf("error %q does not name the missing path", err)
+	}
+}
+
+// TestSurfaceRefusesAnEmptyOrDuplicateTrackedSet: an empty list would scan nothing and print green,
+// and a duplicate would count one file twice while a third went unread.
+func TestSurfaceRefusesAnEmptyOrDuplicateTrackedSet(t *testing.T) {
+	root, tracked := scratchTree(t, nil)
+	if err := os.WriteFile(tracked, nil, 0o644); err != nil {
+		t.Fatalf("truncate tracked list: %v", err)
+	}
+	if _, _, err := scanForbidden(root, tracked); err == nil || !strings.Contains(err.Error(), "empty") {
+		t.Fatalf("an empty tracked list gave %v, want a refusal that says why", err)
+	}
+	dup := filepath.Join(t.TempDir(), "dup")
+	if err := os.WriteFile(dup, []byte("cmd/keep/main.go\ncmd/keep/main.go\n"), 0o644); err != nil {
+		t.Fatalf("write duplicate list: %v", err)
+	}
+	if _, _, err := scanForbidden(root, dup); err == nil || !strings.Contains(err.Error(), "twice") {
+		t.Fatalf("a duplicated tracked path gave %v, want a refusal", err)
 	}
 }
 
@@ -234,12 +383,12 @@ func hitLines(hits []vocabHit) string {
 
 // TestForbiddenFailsOnReviewIdentifier is the token that reached an export review: a test comment
 // citing which review asked for it. The message must name the file, the line, the token and the
-// rule, and the file count must show what the scan looked at.
+// rule, and the surface must show what the scan looked at.
 func TestForbiddenFailsOnReviewIdentifier(t *testing.T) {
-	root := scratchTree(t, map[string]string{
+	root, tracked := scratchTree(t, map[string]string{
 		"cmd/keep/main.go": "package main\n\n// the evidence " + ref("REVIEW-", "146") + " asked for.\n",
 	})
-	hits, scanned, err := scanForbidden(root)
+	hits, surface, err := scanForbidden(root, tracked)
 	if err != nil {
 		t.Fatalf("scan: %v", err)
 	}
@@ -247,17 +396,17 @@ func TestForbiddenFailsOnReviewIdentifier(t *testing.T) {
 	if got := hitLines(hits); got != want {
 		t.Fatalf("hit = %q, want %q", got, want)
 	}
-	if scanned != 4 {
-		t.Fatalf("scanned %d files, want 4 (the scope's two trees and two docs files)", scanned)
+	if surface.Scanned != 4 {
+		t.Fatalf("scanned %d files, want 4 (the scratch tree's four tracked paths)", surface.Scanned)
 	}
 }
 
 // TestForbiddenFailsOnLaneLog: a lane-log name is the same class of citation as a review number.
 func TestForbiddenFailsOnLaneLog(t *testing.T) {
-	root := scratchTree(t, map[string]string{
+	root, tracked := scratchTree(t, map[string]string{
 		"internal/keep/a.go": "package keep\n\n// planned in " + ref("CODER", "-LOG") + ", entry 12.\n",
 	})
-	hits, _, err := scanForbidden(root)
+	hits, _, err := scanForbidden(root, tracked)
 	if err != nil {
 		t.Fatalf("scan: %v", err)
 	}
@@ -271,10 +420,10 @@ func TestForbiddenFailsOnLaneLog(t *testing.T) {
 // a document they cannot have. The message prints the directory prefix, which is what a reader of
 // the rule recognises.
 func TestForbiddenFailsOnLanePath(t *testing.T) {
-	root := scratchTree(t, map[string]string{
+	root, tracked := scratchTree(t, map[string]string{
 		"internal/keep/a.go": "package keep\n\n// read the ledger at " + ref("docs/", "lanes/") + "CONTRACT-VERSION.md.\n",
 	})
-	hits, _, err := scanForbidden(root)
+	hits, _, err := scanForbidden(root, tracked)
 	if err != nil {
 		t.Fatalf("scan: %v", err)
 	}
@@ -288,11 +437,11 @@ func TestForbiddenFailsOnLanePath(t *testing.T) {
 // first violation charges a full cycle per violation, and the six-file review this rule came from
 // is exactly what that costs.
 func TestForbiddenReportsEveryHit(t *testing.T) {
-	root := scratchTree(t, map[string]string{
+	root, tracked := scratchTree(t, map[string]string{
 		"cmd/keep/main.go":   "// " + ref("REVIEW-", "146") + "\n// " + ref("REVIEW-", "147") + "\npackage main\n",
 		"internal/keep/a.go": "package keep\n\n// " + ref("CODER", "-LOG") + "\n",
 	})
-	hits, _, err := scanForbidden(root)
+	hits, _, err := scanForbidden(root, tracked)
 	if err != nil {
 		t.Fatalf("scan: %v", err)
 	}
@@ -311,21 +460,21 @@ func TestForbiddenReportsEveryHit(t *testing.T) {
 	}
 }
 
-// TestForbiddenIsSilentOnACleanTree: no hits, no error, and a file count, so silence is never the
-// only evidence that the scan ran.
+// TestForbiddenIsSilentOnACleanTree: no hits, no error, and a count, so silence is never the only
+// evidence that the scan ran.
 func TestForbiddenIsSilentOnACleanTree(t *testing.T) {
-	root := scratchTree(t, map[string]string{
+	root, tracked := scratchTree(t, map[string]string{
 		"cmd/keep/main.go": "package main\n\n// A sentence that states the rule, with no citation.\n",
 	})
-	hits, scanned, err := scanForbidden(root)
+	hits, surface, err := scanForbidden(root, tracked)
 	if err != nil {
 		t.Fatalf("scan: %v", err)
 	}
 	if len(hits) != 0 {
 		t.Fatalf("a clean tree produced hits: %s", hitLines(hits))
 	}
-	if scanned != 4 {
-		t.Fatalf("scanned %d files, want 4", scanned)
+	if surface.Scanned != 4 {
+		t.Fatalf("scanned %d files, want 4", surface.Scanned)
 	}
 }
 
@@ -333,16 +482,16 @@ func TestForbiddenIsSilentOnACleanTree(t *testing.T) {
 // directory, and the scratch tree does not create one, so this asserts both halves: the check runs
 // clean without it, and it never stats it.
 func TestForbiddenNeedsNoLaneDirectory(t *testing.T) {
-	root := scratchTree(t, nil)
+	root, tracked := scratchTree(t, nil)
 	if _, err := os.Stat(filepath.Join(root, ref("docs/", "lanes/"))); !os.IsNotExist(err) {
 		t.Fatalf("the scratch tree has a lane directory (%v); the exported-tree shape is not being tested", err)
 	}
-	hits, scanned, err := scanForbidden(root)
+	hits, surface, err := scanForbidden(root, tracked)
 	if err != nil {
 		t.Fatalf("the check needs an internal directory that an exported tree does not have: %v", err)
 	}
-	if len(hits) != 0 || scanned != 4 {
-		t.Fatalf("hits = %v, scanned = %d; want none over 4 files", hits, scanned)
+	if len(hits) != 0 || surface.Scanned != 4 || surface.Excluded != 0 {
+		t.Fatalf("surface = %+v, hits = %v; want none over the 4 tracked paths", surface, hits)
 	}
 }
 
@@ -350,10 +499,10 @@ func TestForbiddenNeedsNoLaneDirectory(t *testing.T) {
 // forbidden token must not move the ratchet, or the pin would start describing two different
 // things and a planted review number could be "paid for" by deleting a ruling reference.
 func TestForbiddenTokensAreNotCounted(t *testing.T) {
-	root := scratchTree(t, map[string]string{
+	root, tracked := scratchTree(t, map[string]string{
 		"cmd/keep/main.go": "package main\n\n// " + ref("REVIEW-", "146") + " and " + ref("CODER", "-LOG") + " and " + ref("docs/", "lanes/") + "x.md\n",
 	})
-	files, total, err := scanVocabulary(root)
+	files, total, _, err := scanVocabulary(root, tracked)
 	if err != nil {
 		t.Fatalf("scan: %v", err)
 	}

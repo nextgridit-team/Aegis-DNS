@@ -20,18 +20,18 @@
 // Output is deterministic - routes sorted by path then method, fixed field order, two-space
 // indent, trailing newline - so a diff means the contract changed.
 //
-// Usage (internal tree only; the exported tree ships the fixture, not the inputs):
+// Usage (internal tree only; the exported tree ships the fixtures, not the inputs):
 //
-//	make contract-fixture
+//	make contract-fixture                          # rewrite both fixtures in place
+//	go run ./cmd/contractgen -drift-out <dir>      # write both somewhere else (the gate does this)
+//	go run ./cmd/contractgen -tree-mode            # internal, public, or a refusal
 //
-// which runs
-//
-//	go run ./cmd/contractgen -contract docs/service-interfaces.md \
-//	  -version-file <the contract ledger> -out docs/public-contract/route-table.json
-//
-// The ledger's path is spelled in the Makefile, not here: this file ships and the ledger does not,
-// so naming it in a published comment would point a public reader at a document they cannot have.
-// The gate regenerates to a temp file and fails on any difference.
+// The three internal documents are found by ROLE, by file name, under the directory named by
+// -internal-docs: no shipped file here writes down where the internal tree keeps them, because a
+// path into it is internal process vocabulary and this file ships (vocab.go, rule 1; drift.go,
+// which owns the lookup). -contract, -version-file and -audit still accept explicit paths for a
+// caller outside this tree; the gate and the Makefile use the roles.
+// The gate regenerates both into a temp directory and fails on any difference.
 package main
 
 import (
@@ -70,15 +70,37 @@ func main() {
 	auditOut := flag.String("audit-out", "", "path to write the parity-audit fixture to")
 	vocabOut := flag.String("vocab-out", "", "path to write the vocabulary-ratchet fixture to")
 	vocabCheck := flag.String("vocab-check", "", "path to the vocabulary-ratchet pin to check the tree against")
+	tracked := flag.String("tracked", "", "tracked-file list to grade (one path per line); the shipped surface is this list minus the internal-only documents (default: git ls-files)")
+	driftOut := flag.String("drift-out", "", "regenerate both public fixtures from the internal contract documents into this directory")
+	treeModeOut := flag.Bool("tree-mode", false, "print the tree's mode (internal or public) and exit; a tree carrying some but not all of the internal documents fails")
+	internalDocs := flag.String("internal-docs", internalDocsRoot, "directory searched, by name, for the internal contract documents")
 	flag.Parse()
+
+	// The two questions about the tree come before any document is generated from one: the gate
+	// asks -tree-mode which checks are in scope, and -drift-out for the fixtures the drift
+	// comparison needs. Both resolve the internal documents by role (drift.go), so neither the
+	// gate script nor the Makefile names a path into the internal tree.
+	if *treeModeOut {
+		mode, err := treeMode(*internalDocs)
+		if err != nil {
+			fail(err)
+		}
+		fmt.Println(mode)
+		return
+	}
+	if *driftOut != "" {
+		if err := writeDriftFixtures(*internalDocs, *driftOut); err != nil {
+			fail(err)
+		}
+		return
+	}
 
 	// The vocabulary ratchet is not a contract fixture: it counts references in the shipped tree
 	// rather than normalising a document, and it takes no version. Handled before the rest so its
 	// flags do not have to satisfy the contract fixture's requirements.
 	if *vocabOut != "" || *vocabCheck != "" {
-		if err := runVocabulary(".", *vocabOut, *vocabCheck); err != nil {
-			fmt.Fprintf(os.Stderr, "contractgen: %v\n", err)
-			os.Exit(1)
+		if err := runVocabulary(".", *vocabOut, *vocabCheck, *tracked); err != nil {
+			fail(err)
 		}
 		return
 	}
@@ -110,18 +132,28 @@ func main() {
 
 	if *auditOut != "" {
 		if err := writeParityAudit(*auditPath, *auditOut, v); err != nil {
-			fmt.Fprintf(os.Stderr, "contractgen: %v\n", err)
-			os.Exit(1)
+			fail(err)
 		}
 	}
 	if *outPath == "" {
 		return
 	}
+	if err := writeRouteTable(*contractPath, *outPath, v); err != nil {
+		fail(err)
+	}
+}
 
-	rows, err := parseAppendixR(*contractPath)
+// fail is the one exit path for a generation error: one line on stderr, status 1.
+func fail(err error) {
+	fmt.Fprintf(os.Stderr, "contractgen: %v\n", err)
+	os.Exit(1)
+}
+
+// writeRouteTable normalises Appendix R from contractPath into outPath at contract version v.
+func writeRouteTable(contractPath, outPath, v string) error {
+	rows, err := parseAppendixR(contractPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "contractgen: %v\n", err)
-		os.Exit(1)
+		return err
 	}
 	routes := make([]fixtureRoute, 0, len(rows))
 	for _, r := range rows {
@@ -136,18 +168,16 @@ func main() {
 
 	body, err := json.MarshalIndent(fixture{ContractVersion: v, Routes: routes}, "", "  ")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "contractgen: encode: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("encode: %w", err)
 	}
 	body = append(body, '\n')
-	if err := os.MkdirAll(dirOf(*outPath), 0o755); err != nil {
-		fmt.Fprintf(os.Stderr, "contractgen: create directory: %v\n", err)
-		os.Exit(1)
+	if err := os.MkdirAll(dirOf(outPath), 0o755); err != nil {
+		return fmt.Errorf("create directory: %w", err)
 	}
-	if err := os.WriteFile(*outPath, body, 0o644); err != nil {
-		fmt.Fprintf(os.Stderr, "contractgen: write: %v\n", err)
-		os.Exit(1)
+	if err := os.WriteFile(outPath, body, 0o644); err != nil {
+		return fmt.Errorf("write: %w", err)
 	}
+	return nil
 }
 
 func dirOf(path string) string {

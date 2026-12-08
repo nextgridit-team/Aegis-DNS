@@ -39,10 +39,14 @@ carries the contract version. `make gate` compares it with the router in both di
 `docs/openapi.json` in both directions, and requires scopes, public and destructive to agree for
 every matched route. A route that exists on only one side fails the gate.
 
-In an internal checkout, `make contract-fixture` regenerates the file from the contract sources
-and the gate fails if the committed fixture differs from a fresh generation. `make contract-fixture`
-is internal-only: the sources do not ship, so in a public checkout the target says so and exits
-non-zero.
+In an internal checkout, `make contract-fixture` regenerates both public fixtures from the contract
+sources and the gate fails if either committed fixture differs from a fresh generation. The mode is
+decided by asking the module's own generator (`go run ./cmd/contractgen -tree-mode`), not by this
+script testing for paths: the three internal documents are addressed by role, and the generator
+finds them by file name under `-internal-docs`, because a path into the internal tree written in a
+shipped file is the very vocabulary the check below forbids. `make contract-fixture` is
+internal-only: the sources do not ship, so in a public checkout the target says so and exits
+non-zero, and the gate's drift step prints what is left unchecked by role rather than by path.
 
 ## The published vocabulary check
 
@@ -51,11 +55,17 @@ record, a lane log or an internal ledger, so a file that names one is citing a d
 cannot have. The gate enforces that in two rules over **one surface**, and the surface is stated
 here because both rules must agree on what they grade.
 
-The surface is the filesystem under the shipped paths: everything under `cmd/` and `internal/`,
-plus `docs/openapi.json` and this file. It is not a manifest and not the git index, because the
-public manifest is not readable from inside the repository and an exported tree has no manifest at
-all. Both tree modes have those two trees and those two files, so the same surface is graded in
-both, and nothing here reads an internal document or needs one to exist.
+The surface is **every tracked path**, minus an enumerated internal-only list: the team's git hook,
+the scripted acceptance transcripts under `scripts/transcripts/`, and the documents under `docs/`
+that do not ship (of that directory only this file, `docs/media/`, `docs/openapi.json` and
+`docs/public-contract/` are published). The set itself is the git index, or under `make gate` the
+list the host hands the container — a linked worktree's git directory is outside the container's
+mount, so the question is asked where it can be answered. That is the repository's own answer to
+"what is in this tree": a new file joins the surface by existing, not by being added to a list, and
+a hand-picked subset is exactly what let a planted token sit in `Makefile` and pass. The guard
+asserts that the scanned and excluded counts add up to the tracked set and prints both, so no path
+can fall outside both lists unnoticed. Nothing here reads an internal document or needs one to
+exist, so the same surface is graded in both tree modes.
 
 1. **Forbidden, with no allowance.** A review identifier (the `REVIEW-` prefix followed by a
    number), a lane-log name, or a reference into the internal lane directory fails the gate on a

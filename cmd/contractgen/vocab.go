@@ -17,23 +17,25 @@ package main
 //     a forbidden token is never a counted reference and folding one in would make the pin's
 //     number describe two different things.
 //
-// SCOPE, and why it is these paths: the fixture must count what SHIPS, and it must mean the same
-// thing in both tree modes (docs/building.md). The public manifest is not readable from inside the
-// repository, so the scope is stated here as shipped paths instead: everything under cmd/ and
-// internal/, plus docs/openapi.json and docs/building.md. That is exact rather than approximate -
-// every tracked file under cmd/ and internal/ is in the manifest and no manifest entry under those
-// trees is untracked (158 = 158 at the commit that introduced this, checked with comm against
-// `git ls-files cmd internal`), and both docs files are manifest entries. In an exported tree the
-// same two trees and the same two files exist, so the count covers the same surface without the
-// export needing a manifest it does not have.
+// SCOPE, and why it is derived rather than listed: the surface must be what SHIPS, and the gate
+// must be able to prove that it is. An earlier version stated the surface as four paths (two
+// trees, two documents) and certified a tree it had not looked at: a token planted in the Makefile
+// passed, because the four-path subset was not the 201 tracked paths and it excluded the
+// highest-churn file in the repository. So the surface is the repository's own answer to "what is
+// in this tree" - `git ls-files`, or the list `make gate` hands the container from the host,
+// because a linked worktree's .git is outside the mount - minus the internal-only documents
+// enumerated below. scanVocabulary and scanForbidden both walk that one list, through walkShipped.
 //
-// BOTH RULES WALK THAT SAME LIST, through walkShipped. That is the whole point of the scope
-// statement above: a prohibition measured on a different surface than the ratchet would sooner or
-// later disagree with it, and the tree that ships is the intersection the gate has to grade. The
-// walk realises the surface as the filesystem under those paths - no git index, no manifest, no
-// internal lane directory, nothing that an exported tree lacks. Both rules therefore run
-// identically in an exported tree, where the internal lane directory does not exist at all
-// (vocab_test.go's scratch tree has exactly that shape).
+// WHY THE EXCLUSION IS A RULE AND NOT A LIST: the internal directory's own name is one of the
+// forbidden tokens (rule 1), so a shipped file that enumerated the excluded paths would trip the
+// prohibition it is implementing. It is stated instead as three named trees plus an allowlist of
+// the documents under docs/ that ship: a new internal document needs no entry, and a new document
+// that DOES ship has to be added here. That addition is visible, because every green run prints
+// both counts - scanned and excluded - and the two are asserted to be exactly the tracked set.
+//
+// WHAT THE SURFACE DOES NOT DEPEND ON: no manifest, no internal document, nothing an exported tree
+// lacks. A public and an internal tree of the same revision produce the same surface for every
+// path they share, which is why one pin covers both modes.
 //
 // This file is INSIDE the surface it enforces, so its own prose obeys the rule: the forbidden
 // tokens are assembled from pieces at run time rather than written as literals, for the same reason
@@ -44,14 +46,92 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 )
 
-// vocabularyScope is the shipped surface both rules cover, relative to the module root.
-var vocabularyScope = []string{"cmd", "internal", "docs/openapi.json", "docs/building.md"}
+// The shipped surface, as rules over the tracked set. See the SCOPE note above.
+var (
+	// vocabularyExcludedTrees are tracked trees that are internal process and never ship: the
+	// team's git hook (the published package installs none) and the scripted acceptance
+	// transcripts that `make compose-smoke` looks for.
+	vocabularyExcludedTrees = []string{".githooks/", "scripts/transcripts/"}
+
+	// vocabularyShippedDocs is every documentation path that ships. A tracked path under docs/
+	// that is not one of these is internal process: the contract documents, the ruling records,
+	// the acceptance records, the lane records and the status notes all live there and none of
+	// them ship. The public-contract and media directories are listed whole, so a new fixture or
+	// a new asset is in scope without an edit here.
+	vocabularyShippedDocs = []string{"docs/building.md", "docs/media/", "docs/openapi.json", "docs/public-contract/"}
+
+	// vocabularySurface is what the fixture records as its scope. A copy of the tracked set in
+	// the pin would be a second list to keep in step, which is the defect this replaced, so the
+	// pin records the rule and the gate measures the set.
+	vocabularySurface = []string{
+		"git-tracked (or the list make gate passes in), minus internal-only",
+		"excluded trees: " + strings.Join(vocabularyExcludedTrees, " "),
+		"docs/ ships only: " + strings.Join(vocabularyShippedDocs, " "),
+	}
+)
+
+// internalOnly reports whether a tracked path is internal process and never ships. It is total: a
+// path is either shipped or internal-only, never both and never neither, which is what lets the
+// scan assert that scanned + excluded is the tracked set.
+func internalOnly(rel string) bool {
+	for _, tree := range vocabularyExcludedTrees {
+		if strings.HasPrefix(rel, tree) {
+			return true
+		}
+	}
+	if !strings.HasPrefix(rel, "docs/") {
+		return false
+	}
+	for _, shipped := range vocabularyShippedDocs {
+		if rel == shipped || (strings.HasSuffix(shipped, "/") && strings.HasPrefix(rel, shipped)) {
+			return false
+		}
+	}
+	return true
+}
+
+// trackedPaths is the repository's answer to "what is in this tree", sorted. A list passed in wins
+// (`make gate` passes one from the host, because a linked worktree's git dir is outside the
+// container's mount); otherwise git is asked. Failing to learn the tracked set is an error and not
+// an empty surface: a scan over nothing prints green and proves nothing.
+func trackedPaths(root, list string) ([]string, error) {
+	if list != "" {
+		raw, err := os.ReadFile(list)
+		if err != nil {
+			return nil, fmt.Errorf("read the tracked-file list %s: %w", list, err)
+		}
+		return splitPaths(string(raw))
+	}
+	// -C so the answer is about the tree being graded, not the process's working directory.
+	out, err := exec.Command("git", "-c", "safe.directory=*", "-C", root, "ls-files", "-z").Output()
+	if err != nil {
+		return nil, fmt.Errorf("no tracked-file list was given and git cannot list %s: %w (run make gate, which passes the list in from the host)", root, err)
+	}
+	return splitPaths(string(out))
+}
+
+// splitPaths parses a newline- or NUL-separated path list. A duplicate is an error: two entries for
+// one path would count it twice and let a third path go unread without changing either total.
+func splitPaths(raw string) ([]string, error) {
+	paths := strings.FieldsFunc(raw, func(r rune) bool { return r == '\n' || r == '\x00' })
+	sort.Strings(paths)
+	for i := 1; i < len(paths); i++ {
+		if paths[i] == paths[i-1] {
+			return nil, fmt.Errorf("the tracked-file list names %s twice", paths[i])
+		}
+	}
+	if len(paths) == 0 {
+		return nil, fmt.Errorf("the tracked-file list is empty; a surface of nothing proves nothing")
+	}
+	return paths, nil
+}
 
 var (
 	rulingRefRe = regexp.MustCompile(`\bD[0-9]{2,3}\b`)
@@ -82,59 +162,59 @@ type vocabFixture struct {
 	Files map[string]vocabCounts `json:"files"`
 }
 
-// walkShipped enumerates the shipped surface and hands each file's bytes to visit, once. It is the
-// single place the surface is realised, so both rules grade the same files: a scope entry is
-// stat'd, a regular entry is read whole, a directory is walked. Nothing is filtered - a pin or a
-// prohibition that quietly ignored *.md or testdata would be a guard with a hole shaped like
-// itself. Returns the number of files visited.
-func walkShipped(root string, visit func(rel string, body []byte)) (int, error) {
-	seen := 0
-	for _, entry := range vocabularyScope {
-		full := filepath.Join(root, entry)
-		info, err := os.Stat(full)
-		if err != nil {
-			return seen, fmt.Errorf("scope entry %s: %w", entry, err)
-		}
-		if !info.IsDir() {
-			body, err := os.ReadFile(full)
-			if err != nil {
-				return seen, err
-			}
-			seen++
-			visit(entry, body)
-			continue
-		}
-		err = filepath.WalkDir(full, func(path string, d os.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() {
-				return nil
-			}
-			body, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			rel, err := filepath.Rel(root, path)
-			if err != nil {
-				return err
-			}
-			seen++
-			visit(filepath.ToSlash(rel), body)
-			return nil
-		})
-		if err != nil {
-			return seen, err
-		}
-	}
-	return seen, nil
+// surfaceScan is what one walk measured: the tracked paths it read and the tracked paths it left
+// out because they are internal-only. Both are printed and both are checked against the tracked
+// set, so "scanned 199" is never mistaken for the whole tree.
+type surfaceScan struct {
+	Scanned  int
+	Excluded int
+	// paths is the scanned set itself. checkVocabulary needs it to tell a pinned file whose
+	// references all went away (a fall, which must fail) from a pinned file this tree does not
+	// carry (not on the surface, which is a different thing).
+	paths map[string]bool
 }
 
-// scanVocabulary walks the shipped scope and counts the two ratchet token families per file.
-func scanVocabulary(root string) (map[string]vocabCounts, int, error) {
+// carries reports whether this tree scanned the path.
+func (s surfaceScan) carries(rel string) bool { return s.paths[rel] }
+
+// walkShipped enumerates the shipped surface and hands each file's bytes to visit, once. It is the
+// single place the surface is realised, so both rules grade the same files. Nothing is filtered
+// beyond the internal-only rule: a pin or a prohibition that quietly ignored *.md or testdata would
+// be a guard with a hole shaped like itself, and binary assets are scanned as bytes for the same
+// reason - the walk has no opinion about types.
+func walkShipped(root, tracked string, visit func(rel string, body []byte)) (surfaceScan, error) {
+	paths, err := trackedPaths(root, tracked)
+	if err != nil {
+		return surfaceScan{}, err
+	}
+	surface := surfaceScan{paths: map[string]bool{}}
+	for _, rel := range paths {
+		if internalOnly(rel) {
+			surface.Excluded++
+			continue
+		}
+		body, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			return surface, fmt.Errorf("tracked path %s: %w", rel, err)
+		}
+		surface.Scanned++
+		surface.paths[rel] = true
+		visit(rel, body)
+	}
+	// The assertion the two counts exist for: every tracked path was either read or deliberately
+	// left out, so no file can fall outside both. It holds by construction today; it is checked
+	// anyway, because the way this guard failed before was a path nobody had put in either set.
+	if got, want := surface.Scanned+surface.Excluded, len(paths); got != want {
+		return surface, fmt.Errorf("surface does not partition the tracked set: %d scanned + %d excluded = %d, but the tree tracks %d paths", surface.Scanned, surface.Excluded, got, want)
+	}
+	return surface, nil
+}
+
+// scanVocabulary walks the shipped surface and counts the two ratchet token families per file.
+func scanVocabulary(root, tracked string) (map[string]vocabCounts, int, surfaceScan, error) {
 	out := map[string]vocabCounts{}
 	total := 0
-	_, err := walkShipped(root, func(rel string, body []byte) {
+	surface, err := walkShipped(root, tracked, func(rel string, body []byte) {
 		d := len(rulingRefRe.FindAllIndex(body, -1))
 		a := len(adrRefRe.FindAllIndex(body, -1))
 		if d == 0 && a == 0 {
@@ -144,9 +224,9 @@ func scanVocabulary(root string) (map[string]vocabCounts, int, error) {
 		total += d + a
 	})
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, surface, err
 	}
-	return out, total, nil
+	return out, total, surface, nil
 }
 
 // vocabHit is one forbidden token in one place. It is a location, not a count: the message names
@@ -193,27 +273,27 @@ func scanBody(rel string, body []byte) []vocabHit {
 
 // scanForbidden is rule 1: every hit in the shipped surface, in one pass over the same files the
 // ratchet counts. All hits are returned rather than the first, because a gate that reports one
-// violation per run costs a cycle per violation. The second return is the file count, so a clean
-// run can say what it actually looked at instead of reporting silence.
-func scanForbidden(root string) ([]vocabHit, int, error) {
+// violation per run costs a cycle per violation. The second return is the surface measurement, so a
+// clean run can say what it actually looked at instead of reporting silence.
+func scanForbidden(root, tracked string) ([]vocabHit, surfaceScan, error) {
 	var hits []vocabHit
-	scanned, err := walkShipped(root, func(rel string, body []byte) {
+	surface, err := walkShipped(root, tracked, func(rel string, body []byte) {
 		hits = append(hits, scanBody(rel, body)...)
 	})
 	if err != nil {
-		return nil, scanned, err
+		return nil, surface, err
 	}
-	return hits, scanned, nil
+	return hits, surface, nil
 }
 
-// writeVocabulary writes the pin. Deterministic by construction: a fixed scope list, map keys sorted
+// writeVocabulary writes the pin. Deterministic by construction: the surface rule, map keys sorted
 // by encoding/json, two-space indent, one trailing newline.
-func writeVocabulary(root, outPath string) error {
-	files, total, err := scanVocabulary(root)
+func writeVocabulary(root, outPath, tracked string) error {
+	files, total, _, err := scanVocabulary(root, tracked)
 	if err != nil {
 		return err
 	}
-	fx := vocabFixture{Scope: vocabularyScope, Total: total, Files: files}
+	fx := vocabFixture{Scope: vocabularySurface, Total: total, Files: files}
 	body, err := json.MarshalIndent(fx, "", "  ")
 	if err != nil {
 		return err
@@ -230,7 +310,12 @@ func writeVocabulary(root, outPath string) error {
 // no longer describes the tree, so a later change could climb back to the old allowance unseen. A
 // sweep is never blocked - it regenerates the pin in the same change, and the lower number is the
 // new floor.
-func checkVocabulary(root, pinPath string) (failures []string, notes []string, err error) {
+//
+// A pinned path that this tree does not carry contributes nothing: the surface is what THIS
+// checkout ships, and an internal and a public tree of one revision legitimately differ outside it
+// (the internal tree's extra documents are excluded, the public tree's extra sources are not). A
+// path that IS on this tree carrying references with no pin entry is a rise from zero and fails.
+func checkVocabulary(root, pinPath, tracked string) (failures []string, notes []string, err error) {
 	raw, err := os.ReadFile(pinPath)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the pin %s: %w — a missing fixture is a failure, not a skip", pinPath, err)
@@ -239,23 +324,30 @@ func checkVocabulary(root, pinPath string) (failures []string, notes []string, e
 	if err := json.Unmarshal(raw, &pin); err != nil {
 		return nil, nil, fmt.Errorf("decode the pin %s: %w", pinPath, err)
 	}
-	actual, total, err := scanVocabulary(root)
+	actual, total, surface, err := scanVocabulary(root, tracked)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	paths := make([]string, 0, len(actual)+len(pin.Files))
+	// Compare over the pins this tree can answer for: every pinned path that is in the scanned
+	// set, plus every path that carries references here. A pinned path that is not on the surface
+	// at all is counted and reported instead, because a public and an internal tree of one
+	// revision legitimately carry different paths outside the shipped set.
 	seen := map[string]bool{}
+	paths := make([]string, 0, len(actual)+len(pin.Files))
 	for p := range actual {
-		if !seen[p] {
-			paths = append(paths, p)
-			seen[p] = true
-		}
+		paths = append(paths, p)
+		seen[p] = true
 	}
+	offSurface := 0
 	for p := range pin.Files {
-		if !seen[p] {
+		switch {
+		case seen[p]:
+		case surface.carries(p):
 			paths = append(paths, p)
 			seen[p] = true
+		default:
+			offSurface++
 		}
 	}
 	sort.Strings(paths)
@@ -282,7 +374,11 @@ func checkVocabulary(root, pinPath string) (failures []string, notes []string, e
 		}
 	}
 	if !moved {
-		notes = append(notes, fmt.Sprintf("ok: the tree matches the pin exactly (%d references, pinned %d, falls %d)", total, pin.Total, falls))
+		absent := ""
+		if offSurface > 0 {
+			absent = fmt.Sprintf(", %d pinned path(s) not carried by this tree", offSurface)
+		}
+		notes = append(notes, fmt.Sprintf("ok: the tree matches the pin exactly (%d references, pinned %d, falls %d%s)", total, pin.Total, falls, absent))
 	}
 	return failures, notes, nil
 }
@@ -291,18 +387,18 @@ func checkVocabulary(root, pinPath string) (failures []string, notes []string, e
 // both rules: the prohibition first (it is absolute and needs no fixture), then the ratchet. Both
 // report in one run - a gate that stops at the first failing rule wastes the same cycle per rule
 // that reporting one hit per run wastes per hit.
-func runVocabulary(root, outPath, checkPath string) error {
+func runVocabulary(root, outPath, checkPath, tracked string) error {
 	switch {
 	case outPath != "" && checkPath != "":
 		return fmt.Errorf("-vocab-out and -vocab-check are different operations; give one")
 	case outPath != "":
-		return writeVocabulary(root, outPath)
+		return writeVocabulary(root, outPath, tracked)
 	case checkPath != "":
-		hits, scanned, err := scanForbidden(root)
+		hits, surface, err := scanForbidden(root, tracked)
 		if err != nil {
 			return err
 		}
-		ratchet, notes, err := checkVocabulary(root, checkPath)
+		ratchet, notes, err := checkVocabulary(root, checkPath, tracked)
 		if err != nil {
 			return err
 		}
@@ -312,7 +408,8 @@ func runVocabulary(root, outPath, checkPath string) error {
 		}
 		failures = append(failures, ratchet...)
 		if len(hits) == 0 {
-			notes = append([]string{fmt.Sprintf("ok: no forbidden vocabulary in %d shipped files (review identifiers, lane-log names, lane paths)", scanned)}, notes...)
+			notes = append([]string{fmt.Sprintf("ok: no forbidden vocabulary in %d of %d tracked paths (%d internal-only excluded; review identifiers, lane-log names, lane paths)",
+				surface.Scanned, surface.Scanned+surface.Excluded, surface.Excluded)}, notes...)
 		}
 		for _, n := range notes {
 			_, _ = fmt.Fprintln(os.Stdout, n)

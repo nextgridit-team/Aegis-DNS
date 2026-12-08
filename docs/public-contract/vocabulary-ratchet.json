@@ -1,12 +1,19 @@
 {
   "scope": [
-    "cmd",
-    "internal",
-    "docs/openapi.json",
-    "docs/building.md"
+    "git-tracked (or the list make gate passes in), minus internal-only",
+    "excluded trees: .githooks/ scripts/transcripts/",
+    "docs/ ships only: docs/building.md docs/media/ docs/openapi.json docs/public-contract/"
   ],
-  "total": 318,
+  "total": 357,
   "files": {
+    ".golangci.yml": {
+      "d": 0,
+      "adr": 14
+    },
+    "Dockerfile.build": {
+      "d": 1,
+      "adr": 2
+    },
     "cmd/aegis-dns/main.go": {
       "d": 20,
       "adr": 0
@@ -353,6 +360,22 @@
     },
     "internal/storage/syncs.go": {
       "d": 1,
+      "adr": 0
+    },
+    "make/vars.mk": {
+      "d": 0,
+      "adr": 6
+    },
+    "scripts/bench.sh": {
+      "d": 0,
+      "adr": 2
+    },
+    "scripts/gate.sh": {
+      "d": 1,
+      "adr": 1
+    },
+    "test/acceptance/drain_exit_test.go": {
+      "d": 12,
       "adr": 0
     }
   }
