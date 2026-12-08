@@ -216,9 +216,17 @@ func TestContractVersionAgreesAcrossAllCarriers(t *testing.T) {
 		}
 	}
 	if len(bad) > 0 {
-		t.Fatalf("contract version %q is not carried everywhere (%d of %d carriers disagree): %s",
-			want, len(bad), len(carriers)-1, strings.Join(bad, "; "))
+		t.Fatalf("contract version %q is not carried everywhere (%d of the %d other carriers disagree%s): %s",
+			want, len(bad), len(carriers)-1, plural(len(bad)), strings.Join(bad, "; "))
 	}
+}
+
+// plural returns "s" for anything but one, so a single disagreeing carrier reads as a sentence.
+func plural(n int) string {
+	if n == 1 {
+		return "s"
+	}
+	return ""
 }
 
 // parityAuditPath is the second published fixture: the route↔tool mapping, which carries the same
