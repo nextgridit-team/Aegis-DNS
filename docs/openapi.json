@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Aegis DNS management API",
-    "version": "1.0.65",
+    "version": "1.0.66",
     "description": "The REST face of the single app.Services layer (ADR-0003, D68(a)). Every route here has exactly one service method behind it, and MCP exposes the same methods."
   },
   "servers": [
@@ -1281,6 +1281,7 @@
           "dropped",
           "window_seconds",
           "top_blocked",
+          "verify_answered",
           "verify_failed",
           "verify_dropped"
         ],
@@ -1310,6 +1311,10 @@
             "items": {
               "$ref": "#/components/schemas/NameCount"
             }
+          },
+          "verify_answered": {
+            "type": "integer",
+            "description": "Policy probes that produced an observation the caller could use: the answer arrived, echoed this request's id and digest, carried the result set it was asked for, and named a verdict. Read with `verify_failed` and `verify_dropped`, which are the other two outcomes of the same probe: every probe ends in exactly one of the three, with `verify_dropped` counting one per unusable answer where more than one arrived."
           },
           "verify_failed": {
             "type": "integer",
