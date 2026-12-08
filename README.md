@@ -1,17 +1,6 @@
 # Aegis DNS
 
-**Product page:** <https://www.nextgridit.com/products/aegis-dns/> — what this is, who it is for, and how it is
-positioned. This repository is the implementation: source, a tested quick start, and the checks below.
-
-Aegis DNS is a self-hosted **DNS firewall**. It checks each DNS question against a local policy snapshot. A matching block rule can return `NXDOMAIN` immediately. Permitted questions follow the configured upstream route over UDP or TCP.
-
-The project is building a management API and a Model Context Protocol (MCP) interface so an authorized AI agent can update DNS policy as an incident unfolds. For example, when a defender identifies a suspicious domain, an agent could request a scoped block, check the resolver's answer, and reverse the change if the indicator was wrong. DNS is one layer of that response alongside application and endpoint controls.
-
-**What you can verify today.** The quick start demonstrates DNS enforcement using a supplied policy snapshot; the walkthrough below shows an allowed name and a blocked name over both transports. The REST management API is implemented and is what the repository's acceptance test drives end to end. The **MCP interface is still under development**, so agent operation over MCP is a design commitment rather than something you can exercise from this branch today.
-
-[![Watch the 20-second DNS filtering walkthrough](docs/media/dns-demo-poster.png)](docs/media/dns-demo.mp4)
-
-[Watch the walkthrough (MP4)](docs/media/dns-demo.mp4) · [Read the transcript](docs/media/dns-demo.md)
+Aegis DNS is a self-hosted DNS firewall. This guide runs a development build on loopback, sends one allowed query and one blocked query, and shows how to verify the answers. See the [product page](https://www.nextgridit.com/products/aegis-dns/) for use cases and availability.
 
 ## Try the resolver
 
@@ -33,22 +22,23 @@ The first query returns `192.0.2.7`. The second returns `status: NXDOMAIN`. Appe
 docker compose -f examples/local-demo/compose.yaml down
 ```
 
-## What the published revision is checked against
+## Verify a policy change
 
-Every revision published to this branch carries two status checks, run against that revision deployed on our own
-infrastructure rather than against a local build:
+Install the Go version declared in [go.mod](go.mod) and run the REST acceptance test from the repository root. The [build guide](docs/building.md) also covers the full containerized test suite.
 
-- **Nexus / DNS deployment** — the resolver is deployed from this revision and answers both ways: an allowed name
-  returns the expected address and a blocked name returns `NXDOMAIN`, over **UDP and TCP**. This is a semantic
-  check on enforcement, not a performance or throughput claim.
-- **Nexus / Management API** — the management surface is reachable: the capabilities endpoint answers, and policy
-  access requires authentication.
+```sh
+go test -v -count=1 -run '^TestAuthorisedAgentDrivesResolutionOnBothTransports$' ./test/acceptance
+```
 
-What those checks do **not** cover: a full agent-driven policy change in the deployed environment. The end-to-end
-agent loop — an authorised caller applies a scoped change, observes the resolver's answer on both transports, sees
-the audit record naming the actor and policy, and reverses it, plus refused out-of-scope writes — is exercised by
-the repository's acceptance test (`test/acceptance`) against local binaries. Extending the deployed checks to the
-management surfaces is planned, not done.
+The test starts an isolated resolver and upstream. A scoped client applies a block over REST, checks the blocked and control answers over UDP and TCP, verifies the audit record, then reverses the change and checks that the name resolves again. The expected result is `PASS`. [Test implementation](test/acceptance/authorised_agent_test.go)
+
+The [integration PR](https://github.com/nextgridit-team/Aegis-DNS/pull/1) reports three checks for tested revisions. **Nexus / DNS deployment** verifies the allowed and blocked answers on both transports. **Nexus / Management API** verifies capability discovery and authentication. **Nexus / REST policy lifecycle** runs the synthetic apply, verify and reverse test on Nexus against the GitHub revision.
+
+## Watch the DNS queries
+
+[![Watch the 20-second DNS filtering walkthrough](docs/media/dns-demo-poster.png)](docs/media/dns-demo.mp4)
+
+[Watch the walkthrough (MP4)](docs/media/dns-demo.mp4) · [Read the transcript](docs/media/dns-demo.md)
 
 ## How a question travels
 
