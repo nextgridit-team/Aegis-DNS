@@ -60,7 +60,10 @@ func scratchTree(t *testing.T, files map[string]string) (root, tracked string) {
 	}
 	sort.Strings(names)
 	tracked = filepath.Join(t.TempDir(), "tracked")
-	if err := os.WriteFile(tracked, []byte(strings.Join(names, "\n")+"\n"), 0o644); err != nil {
+	// The list is written the way `git ls-files -z` writes it: one path per NUL, terminator
+	// included. A line-separated list cannot express a path that contains a newline, which is the
+	// defect the split on newline had - so the tests speak the format the gate feeds.
+	if err := os.WriteFile(tracked, []byte(strings.Join(names, "\x00")+"\x00"), 0o644); err != nil {
 		t.Fatalf("write tracked list: %v", err)
 	}
 	return root, tracked
@@ -475,7 +478,7 @@ func TestInternalOnlyDocsAreNotScanned(t *testing.T) {
 // a skip. Otherwise a deleted or unreadable file would quietly leave the surface.
 func TestSurfaceRefusesAnUnreadableTrackedPath(t *testing.T) {
 	root, tracked := scratchTree(t, nil)
-	if err := os.WriteFile(tracked, []byte("cmd/keep/main.go\ncmd/gone/main.go\n"), 0o644); err != nil {
+	if err := os.WriteFile(tracked, []byte("cmd/keep/main.go\x00cmd/gone/main.go\x00"), 0o644); err != nil {
 		t.Fatalf("rewrite tracked list: %v", err)
 	}
 	if _, _, err := scanForbidden(root, tracked); err == nil {
@@ -496,11 +499,72 @@ func TestSurfaceRefusesAnEmptyOrDuplicateTrackedSet(t *testing.T) {
 		t.Fatalf("an empty tracked list gave %v, want a refusal that says why", err)
 	}
 	dup := filepath.Join(t.TempDir(), "dup")
-	if err := os.WriteFile(dup, []byte("cmd/keep/main.go\ncmd/keep/main.go\n"), 0o644); err != nil {
+	if err := os.WriteFile(dup, []byte("cmd/keep/main.go\x00cmd/keep/main.go\x00"), 0o644); err != nil {
 		t.Fatalf("write duplicate list: %v", err)
 	}
 	if _, _, err := scanForbidden(root, dup); err == nil || !strings.Contains(err.Error(), "twice") {
 		t.Fatalf("a duplicated tracked path gave %v, want a refusal", err)
+	}
+}
+
+// TestTrackedListMustBeNULSeparated is the shape of the defect that got a green gate over a
+// forbidden file: the list is the set of paths, and only NUL can separate paths, because a path may
+// contain a newline.
+func TestTrackedListMustBeNULSeparated(t *testing.T) {
+	root, _ := scratchTree(t, nil)
+	// A line-separated list is refused, not reinterpreted: splitting it on newlines is what turned
+	// one path into two.
+	lines := filepath.Join(t.TempDir(), "lines")
+	if err := os.WriteFile(lines, []byte("cmd/keep/main.go\ndocs/building.md\n"), 0o644); err != nil {
+		t.Fatalf("write line list: %v", err)
+	}
+	if _, _, err := scanForbidden(root, lines); err == nil {
+		t.Fatal("a line-separated tracked list was accepted; it cannot distinguish a separator from a path")
+	} else if !strings.Contains(err.Error(), "NUL") {
+		t.Fatalf("the refusal does not name the format: %v", err)
+	}
+	// Truncation is refused too: a missing terminator cannot be told from a partial final path.
+	truncated := filepath.Join(t.TempDir(), "truncated")
+	if err := os.WriteFile(truncated, []byte("cmd/keep/main.go\x00docs/building.md"), 0o644); err != nil {
+		t.Fatalf("write truncated list: %v", err)
+	}
+	if _, _, err := scanForbidden(root, truncated); err == nil {
+		t.Fatal("a list with no final NUL was accepted; its last entry may be half a path")
+	}
+}
+
+// TestTrackedPathWithANewlineIsOnePath is the blocking case, at the unit level: a path that contains
+// a newline stays ONE path, so it is scanned like any other and its tokens fail the gate. The
+// version that split on newline produced the probe file and a phantom path into the internal lane
+// directory - the second excluded by tree, the first read from an untracked shadow - and graded
+// neither real file.
+func TestTrackedPathWithANewlineIsOnePath(t *testing.T) {
+	weird := "internal/zz_probe.go" + "\n" + ref("docs/", "lanes/") + "x.md"
+	root, _ := scratchTree(t, map[string]string{
+		weird: "package main\n\n// " + ref("REVIEW-", "146") + " " + ref("CODER", "-LOG") + " " + ref("docs/", "lanes/") + "\n",
+	})
+	// The shadow the old split resolved the first half to: a benign file at that exact path.
+	if err := os.WriteFile(filepath.Join(root, "internal/zz_probe.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatalf("write shadow: %v", err)
+	}
+	tracked := filepath.Join(t.TempDir(), "tracked")
+	if err := os.WriteFile(tracked, []byte(weird+"\x00docs/building.md\x00cmd/keep/main.go\x00internal/keep/a.go\x00docs/openapi.json\x00"), 0o644); err != nil {
+		t.Fatalf("write tracked list: %v", err)
+	}
+	hits, surface, err := scanForbidden(root, tracked)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if surface.Scanned+surface.Excluded != 5 {
+		t.Fatalf("surface = %d scanned + %d excluded, want the 5 paths the index names", surface.Scanned, surface.Excluded)
+	}
+	if len(hits) != 3 {
+		t.Fatalf("hits = %d, want 3 in the one path with the newline in its name: %s", len(hits), hitLines(hits))
+	}
+	for _, h := range hits {
+		if h.File != weird {
+			t.Fatalf("hit is reported against %q, want the one tracked path %q", h.File, weird)
+		}
 	}
 }
 

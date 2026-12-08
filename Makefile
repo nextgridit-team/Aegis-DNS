@@ -173,8 +173,11 @@ gate: image ## THE gate: build+vet+test+lint+fmt in one container invocation
 	@### stages then gates would get a green over a tree it had already changed.
 	@### If the host has no repository the file stays empty and the gate reports an exported tree
 	@### instead of pretending to have checked.
+	@### The list is written as `git ls-files -z` writes it: NUL-terminated, with NO `tr`. A path may
+	@### contain a newline, so `tr '\0' '\n'` split one tracked path into two and the gate graded
+	@### neither of them ("204 of 205" over a committed file carrying every forbidden token).
 	@TRACKED=$$(mktemp) && trap 'rm -f "$$TRACKED"' EXIT && \
-		git -c safe.directory='*' ls-files -z 2>/dev/null | tr '\0' '\n' > "$$TRACKED" || true; \
+		git -c safe.directory='*' ls-files -z 2>/dev/null > "$$TRACKED" || true; \
 		IMG_ID=$$(docker image inspect --format '{{.Id}}' $(BUILDER_TAG)) && \
 		GATE_IMAGE_ID=$$IMG_ID $(DOCKER_RUN) -v "$$TRACKED":/tmp/gate-tracked:ro \
 		-e GATE_IMAGE_ID=$$IMG_ID -e GATE_TRACKED=/tmp/gate-tracked \

@@ -66,7 +66,10 @@ and has to be either clean or named in that list by hand. A directory is named t
 collection grows by round (the lane records, the acceptance records, the ADRs); a single document is
 named as a document. The set itself is the **git index**, which is what the next commit will carry,
 or under `make gate` the list the host hands the container — a linked worktree's git directory is
-outside the container's mount, so the question is asked where it can be answered. That is the
+outside the container's mount, so the question is asked where it can be answered. That list is
+`git ls-files -z` verbatim: one path per NUL, NUL-terminated, with no `tr` and no line splitting,
+because git allows a newline in a path and a list split on newlines would grade two paths that are
+not in the index instead of the one that is. That is the
 repository's own answer to "what is in this tree": a new file joins the surface by existing, not by
 being added to a list, and a hand-picked subset is exactly what let a planted token sit in
 `Makefile` and pass.

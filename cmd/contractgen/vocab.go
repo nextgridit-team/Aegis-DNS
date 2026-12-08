@@ -65,6 +65,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -173,18 +174,43 @@ func trackedPaths(root, list string) ([]string, error) {
 	return splitPaths(string(out))
 }
 
-// splitPaths parses a newline- or NUL-separated path list. A duplicate is an error: two entries for
-// one path would count it twice and let a third path go unread without changing either total.
+// splitPaths parses the NUL-separated path list `git ls-files -z` writes. NUL is the ONLY
+// separator, and that is the whole point: a path may contain a newline, so a line-separated list
+// cannot say where one path ends and the next begins. The version this replaced split on newline as
+// well as NUL, and `make gate` fed it `git ls-files -z | tr '\0' '\n'`; one tracked path whose name
+// contained a newline became two phantom paths, one read from an untracked shadow of its first half
+// and one excluded by tree, so a full gate passed over a committed file carrying every forbidden
+// token while reporting "204 of 205". The stream is unambiguous as git writes it - NUL cannot occur
+// in a path - so a list is refused rather than guessed at when it arrives in any other shape:
+//
+//   - no NUL at all is the old line-oriented list, and it is rejected with the command to run;
+//   - a truncated list (no trailing NUL) cannot be told from one whose last path is fine, so the
+//     terminator is required;
+//   - an empty entry is a path that does not exist, listed as if it did;
+//   - a duplicate is an error: two entries for one path would count it twice and let a third path go
+//     unread without changing either total.
 func splitPaths(raw string) ([]string, error) {
-	paths := strings.FieldsFunc(raw, func(r rune) bool { return r == '\n' || r == '\x00' })
+	if raw == "" {
+		return nil, fmt.Errorf("the tracked-file list is empty; a surface of nothing proves nothing")
+	}
+	if !strings.Contains(raw, "\x00") {
+		return nil, fmt.Errorf("the tracked-file list is not NUL-separated: a path may contain a newline, so a newline-separated list cannot say where one path ends and the next begins (write `git ls-files -z` to it, with no `tr`)")
+	}
+	entries := strings.Split(raw, "\x00")
+	if last := entries[len(entries)-1]; last != "" {
+		return nil, fmt.Errorf("the tracked-file list is truncated: it ends with %q, not with the NUL that terminates a path, so the last entry cannot be trusted to be whole", last)
+	}
+	paths := entries[:len(entries)-1]
+	for _, p := range paths {
+		if p == "" {
+			return nil, fmt.Errorf("the tracked-file list names an empty path; an empty entry is a path that does not exist, listed as if it did")
+		}
+	}
 	sort.Strings(paths)
 	for i := 1; i < len(paths); i++ {
 		if paths[i] == paths[i-1] {
 			return nil, fmt.Errorf("the tracked-file list names %s twice", paths[i])
 		}
-	}
-	if len(paths) == 0 {
-		return nil, fmt.Errorf("the tracked-file list is empty; a surface of nothing proves nothing")
 	}
 	return paths, nil
 }
@@ -333,9 +359,16 @@ type vocabHit struct {
 }
 
 // String is the failure line. The rule's name is stated in full on every hit, because a message
-// that says only "forbidden token" teaches the next author nothing about why it is forbidden.
+// that says only "forbidden token" teaches the next author nothing about why it is forbidden. A path
+// that contains a newline is quoted: git allows one in a filename, and a raw one would wrap the
+// failure over two lines and read as two paths - the same confusion that let the split-on-newline
+// version pass. Every other path is printed verbatim so it can be copied into a shell.
 func (h vocabHit) String() string {
-	return fmt.Sprintf("%s:%d: %s - forbidden by the published vocabulary rule: internal process vocabulary never ships", h.File, h.Line, h.Token)
+	name := h.File
+	if strings.ContainsAny(name, "\n\r	") {
+		name = strconv.Quote(name)
+	}
+	return fmt.Sprintf("%s:%d: %s - forbidden by the published vocabulary rule: internal process vocabulary never ships", name, h.Line, h.Token)
 }
 
 // forbiddenTokens is rule 1's token table. One table so a new forbidden token is one line here

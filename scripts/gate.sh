@@ -254,12 +254,16 @@ tracked_list="${GATE_TRACKED:-}"
 if [ -n "$tracked_list" ] && [ ! -s "$tracked_list" ]; then
 	tracked_list=""
 fi
+# The list is NUL-separated, exactly as `git ls-files -z` writes it, because a path may contain a
+# newline: a line count is not a path count and a line-prefix test is not a path-prefix test. Every
+# read below is NUL-aware for that reason - the count counts the separators, and the membership test
+# uses `grep -z`, whose `^` anchors at a record start rather than after a newline inside a path.
 git_dir="$(git -c safe.directory='*' rev-parse --git-dir 2>/dev/null || true)"
 if [ -n "$tracked_list" ] || [ -n "$git_dir" ]; then
 	provenance_bad=""
 	provenance_src=""
 	if [ -n "$tracked_list" ]; then
-		provenance_src="host list ($(wc -l <"$tracked_list" | tr -d ' ') tracked paths in the index)"
+		provenance_src="host list ($(tr -cd '\000' <"$tracked_list" | wc -c | tr -d ' ') tracked paths in the index)"
 	fi
 	for dir in $(go list -f '{{.Dir}}' ./...); do
 		rel=${dir#"$PWD"}
@@ -269,7 +273,11 @@ if [ -n "$tracked_list" ] || [ -n "$git_dir" ]; then
 			continue
 		fi
 		if [ -n "$tracked_list" ]; then
-			if ! awk -v p="$rel/" 'index($0, p) == 1 { found = 1; exit } END { exit !found }' "$tracked_list"; then
+			# `-F` is not usable here: the question is "does a RECORD begin with this directory",
+			# and grep's fixed-string mode has no anchor. Escaping the directory for the regex is
+			# exact for the characters a module path can hold.
+			escaped_rel=$(printf '%s' "$rel" | sed 's/[][\\.^$*]/\\&/g')
+			if ! grep -qz -- "^$escaped_rel/" "$tracked_list"; then
 				provenance_bad="$provenance_bad $rel"
 			fi
 		elif [ -z "$(git -c safe.directory='*' ls-files -- "$rel" | head -1)" ]; then

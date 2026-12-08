@@ -70,7 +70,7 @@ func main() {
 	auditOut := flag.String("audit-out", "", "path to write the parity-audit fixture to")
 	vocabOut := flag.String("vocab-out", "", "path to write the vocabulary-ratchet fixture to")
 	vocabCheck := flag.String("vocab-check", "", "path to the vocabulary-ratchet pin to check the tree against")
-	tracked := flag.String("tracked", "", "tracked-file list to grade (one path per line); the shipped surface is this list minus the internal-only documents (default: git ls-files)")
+	tracked := flag.String("tracked", "", "tracked-file list to grade, NUL-separated as `git ls-files -z` writes it; the shipped surface is this list minus the internal-only documents (default: git ls-files)")
 	driftOut := flag.String("drift-out", "", "regenerate both public fixtures from the internal contract documents into this directory")
 	treeModeOut := flag.Bool("tree-mode", false, "print the tree's mode (internal or public) and exit; a tree carrying some but not all of the internal documents fails")
 	internalDocs := flag.String("internal-docs", internalDocsRoot, "directory searched, by name, for the internal contract documents")
