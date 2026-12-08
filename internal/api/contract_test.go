@@ -217,12 +217,13 @@ func TestContractVersionAgreesAcrossAllCarriers(t *testing.T) {
 	}
 	if len(bad) > 0 {
 		t.Fatalf("contract version %q is not carried everywhere (%d of the %d other carriers disagree%s): %s",
-			want, len(bad), len(carriers)-1, plural(len(bad)), strings.Join(bad, "; "))
+			want, len(bad), len(carriers)-1, singularS(len(bad)), strings.Join(bad, "; "))
 	}
 }
 
-// plural returns "s" for anything but one, so a single disagreeing carrier reads as a sentence.
-func plural(n int) string {
+// singularS returns "s" only when the count is one: singularS(1) == "s" is when the verb must be
+// singular. Named for what it produces, not for the plural case it is usually called in.
+func singularS(n int) string {
 	if n == 1 {
 		return "s"
 	}
