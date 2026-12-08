@@ -90,23 +90,46 @@ func TestRatchetFailsWhenACountRises(t *testing.T) {
 	}
 }
 
-// TestRatchetAllowsACountToFall: a sweep must never be blocked by its own ratchet.
-func TestRatchetAllowsACountToFall(t *testing.T) {
+// TestRatchetFailsWhenACountFalls: a sweep is allowed, an unrecorded sweep is not. A pin that no
+// longer describes the tree is a stale measurement, and a tree could climb back to the old
+// allowance one reference at a time without ever tripping the rise check.
+func TestRatchetFailsWhenACountFalls(t *testing.T) {
 	root := scratchTree(t, map[string]string{
 		"internal/keep/a.go": "package keep\n",
 	})
 	pin := writePin(t, map[string]vocabCounts{"internal/keep/a.go": {Rulings: 4, ADRs: 1}}, 5)
 
-	failures, notes, err := checkVocabulary(root, pin)
+	failures, _, err := checkVocabulary(root, pin)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(failures) != 2 {
+		t.Fatalf("a fall produced %d failures, want 2 (one per token kind): %v", len(failures), failures)
+	}
+	joined := strings.Join(failures, "\n")
+	for _, want := range []string{"fell from 4 to 0", "fell from 1 to 0", "regenerate the pin in this change"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("failure message %q does not name %q", joined, want)
+		}
+	}
+}
+
+// TestRatchetAcceptsARegeneratedPin: the fix the failure message prescribes has to work.
+func TestRatchetAcceptsARegeneratedPin(t *testing.T) {
+	root := scratchTree(t, map[string]string{
+		"internal/keep/a.go": "package keep\n",
+	})
+	lowered := writePin(t, map[string]vocabCounts{"internal/keep/a.go": {Rulings: 0, ADRs: 0}}, 0)
+
+	failures, notes, err := checkVocabulary(root, lowered)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
 	if len(failures) != 0 {
-		t.Fatalf("a fall produced failures: %v", failures)
+		t.Fatalf("a regenerated pin still failed: %v", failures)
 	}
-	joined := strings.Join(notes, "\n")
-	if !strings.Contains(joined, "fell from 4 to 0") {
-		t.Fatalf("notes do not report the fall: %v", notes)
+	if !strings.Contains(strings.Join(notes, "\n"), "matches the pin exactly") {
+		t.Fatalf("notes do not report the match: %v", notes)
 	}
 }
 
@@ -131,7 +154,7 @@ func TestRatchetCountsOnlyRulingIdentifiers(t *testing.T) {
 	if len(failures) != 0 {
 		t.Fatalf("prose without identifiers tripped the ratchet: %v", failures)
 	}
-	if !strings.Contains(strings.Join(notes, "\n"), "no file gained a ruling reference") {
+	if !strings.Contains(strings.Join(notes, "\n"), "matches the pin exactly") {
 		t.Fatalf("notes do not report the clean tree: %v", notes)
 	}
 }

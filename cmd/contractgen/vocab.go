@@ -121,8 +121,11 @@ func writeVocabulary(root, outPath string) error {
 	return os.WriteFile(outPath, body, 0o644)
 }
 
-// checkVocabulary compares the tree against the pin and returns the report lines. A rise is a
-// failure; a fall is reported as an allowance, because a sweep must never be blocked by the ratchet.
+// checkVocabulary compares the tree against the pin and returns the report lines. Both directions
+// fail: a rise means a published sentence may now depend on an identifier, and a fall means the pin
+// no longer describes the tree, so a later change could climb back to the old allowance unseen. A
+// sweep is never blocked - it regenerates the pin in the same change, and the lower number is the
+// new floor.
 func checkVocabulary(root, pinPath string) (failures []string, notes []string, err error) {
 	raw, err := os.ReadFile(pinPath)
 	if err != nil {
@@ -153,7 +156,7 @@ func checkVocabulary(root, pinPath string) (failures []string, notes []string, e
 	}
 	sort.Strings(paths)
 
-	rose := false
+	moved, falls := false, 0
 	for _, p := range paths {
 		was, is := pin.Files[p], actual[p]
 		for _, kind := range []struct {
@@ -165,15 +168,17 @@ func checkVocabulary(root, pinPath string) (failures []string, notes []string, e
 		} {
 			switch {
 			case kind.now > kind.was:
-				rose = true
+				moved = true
 				failures = append(failures, fmt.Sprintf("%s: %s count rose from %d to %d (pin %d)", p, kind.name, kind.was, kind.now, kind.was))
 			case kind.now < kind.was:
-				notes = append(notes, fmt.Sprintf("%s: %s count fell from %d to %d", p, kind.name, kind.was, kind.now))
+				moved = true
+				falls++
+				failures = append(failures, fmt.Sprintf("%s: %s count fell from %d to %d — regenerate the pin in this change (make contract-fixture) so the lower number becomes the floor", p, kind.name, kind.was, kind.now))
 			}
 		}
 	}
-	if !rose {
-		notes = append(notes, fmt.Sprintf("ok: no file gained a ruling reference (%d now, pinned %d; falls: %d)", total, pin.Total, len(notes)))
+	if !moved {
+		notes = append(notes, fmt.Sprintf("ok: the tree matches the pin exactly (%d references, pinned %d, falls %d)", total, pin.Total, falls))
 	}
 	return failures, notes, nil
 }
@@ -195,7 +200,7 @@ func runVocabulary(root, outPath, checkPath string) error {
 		}
 		if len(failures) > 0 {
 			_, _ = fmt.Fprintln(os.Stderr, strings.Join(failures, "\n"))
-			return fmt.Errorf("vocabulary ratchet: %d count(s) rose above the pin", len(failures))
+			return fmt.Errorf("vocabulary ratchet: %d count(s) moved away from the pin", len(failures))
 		}
 		return nil
 	}
