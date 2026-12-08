@@ -745,6 +745,86 @@ func TestLanePathMatchesEveryPOSIXSpelling(t *testing.T) {
 	}
 }
 
+// TestLanePathSurvivesAParentComponentThatWouldEraseIt is the hole the normaliser opened: it drops
+// a "component/.." pair by deleting the component in front of it, and that component can be the very
+// name the rule is about. Every case below names a forbidden token in text a reader can see, and the
+// rewritten spelling names neither - so a scan that graded only the rewrite returned zero hits on a
+// line carrying two. The line number is asserted too: the raw text is graded on the same line the
+// reader's editor shows.
+func TestLanePathSurvivesAParentComponentThatWouldEraseIt(t *testing.T) {
+	lane := ref("docs/", "lanes")
+	review := ref("REVIEW-", "146")
+	for _, c := range []struct {
+		name string
+		body string
+		want []string
+	}{
+		{"a parent component that pops the lane directory", "see " + lane + "/../status.md for the note.", []string{lanePathToken}},
+		{"a review record popped by two parent components", "and " + review + "/../../zz, which is nothing.", []string{review}},
+		{"a lane path popped two levels", "see " + lane + "/../../docs/status.md, the same document.", []string{lanePathToken}},
+		{"both names on the one line", "see " + lane + "/../status.md and " + review + "/../../zz", []string{review, lanePathToken}},
+		{"a name both texts can see is reported once", "see " + lane + "/x.md and docs//y", []string{lanePathToken}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root, tracked := scratchTree(t, map[string]string{
+				"internal/keep/a.go": "package keep\n\n// " + c.body + "\n",
+			})
+			hits, _, err := scanForbidden(root, tracked)
+			if err != nil {
+				t.Fatalf("scan: %v", err)
+			}
+			if len(hits) != len(c.want) {
+				t.Fatalf("%q produced %d hits, want %d: the rewrite deleted a name a reader can see: %s",
+					c.body, len(hits), len(c.want), hitLines(hits))
+			}
+			for i, want := range c.want {
+				if hits[i].Token != want {
+					t.Fatalf("hit %d token = %q, want %q: %s", i, hits[i].Token, want, hitLines(hits))
+				}
+				if hits[i].Line != 3 {
+					t.Fatalf("hit %d line = %d, want 3", i, hits[i].Line)
+				}
+				if hits[i].File != "internal/keep/a.go" {
+					t.Fatalf("hit %d file = %q, want the real index path: a rewrite may not move the finding", i, hits[i].File)
+				}
+			}
+		})
+	}
+}
+
+// TestEveryPOSIXSpellingStillFailsOnce is the other direction of the same commit: grading the raw
+// text as well as the rewritten one may not turn one occurrence into two findings, and it may not
+// stop the spellings the rewrite exists for. Each line has exactly one spelling of the directory and
+// must produce exactly one hit, printed against the file's real path.
+func TestEveryPOSIXSpellingStillFailsOnce(t *testing.T) {
+	lane := ref("docs/", "lanes")
+	for _, body := range []string{
+		"see " + lane + "/x.md",
+		"see docs/./" + lane + "/x.md",
+		"see docs//" + lane + "/x.md",
+		"see docs/../docs/" + lane + "/x.md",
+		"see a/../" + lane + "/x.md",
+		"nothing here opens " + lane + ":",
+	} {
+		root, tracked := scratchTree(t, map[string]string{
+			"internal/keep/a.go": "package keep\n\n// " + body + "\n",
+		})
+		hits, _, err := scanForbidden(root, tracked)
+		if err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		if len(hits) != 1 {
+			t.Fatalf("%q produced %d hits, want 1: %s", body, len(hits), hitLines(hits))
+		}
+		if got, want := hits[0].Token, lanePathToken; got != want {
+			t.Fatalf("%q printed token %q, want the canonical %q", body, got, want)
+		}
+		if got := hits[0].String(); !strings.HasPrefix(got, "internal/keep/a.go:3: ") {
+			t.Fatalf("%q printed %q, want the real index path and line", body, got)
+		}
+	}
+}
+
 // TestNormaliseSpellingsCannotInventAName is the guard on the rewrite: collapsing a line may join
 // text, never split it, and it may not turn a name that is not the directory into one. The
 // component boundary survives normalisation, which is what keeps the two halves of the rule - the

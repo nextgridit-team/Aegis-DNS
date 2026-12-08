@@ -427,17 +427,49 @@ func normaliseSpellings(line string) string {
 // scanBody is the scan itself: one split per file, then three cheap regexps per line. No
 // per-file process, no second read, no allocation beyond the lines themselves - the scan is a walk
 // over bytes already in hand, which is why it costs milliseconds over the whole surface.
+//
+// BOTH TEXTS ARE GRADED, and the raw one is not optional. The rewrite only ever ADDS a spelling of
+// the directory - it is here to see docs/./<dir>, docs//<dir> and docs/../docs/<dir> - but a
+// "component/.." pair is dropped by deleting the component in front of it, and that deletion can be
+// the token: "docs/<dir>/../status.md" collapses to "docs/status.md" and
+// "<review identifier>/../../zz" collapses to "zz", so a line a reader can see carried two
+// forbidden names while its rewritten spelling carries neither. A normaliser must never remove text
+// a reader can see, so the matcher runs over the line AS WRITTEN as well as over the rewritten
+// spelling and the hits are unioned, at the price of the raw pass being able to produce a hit the
+// rewrite already produced. That cost - a line reported twice - is the accepted one: the rewrite
+// REPLACING the raw text was a four-character suffix ("/..") that put every token in the table past
+// the guard. The union is deduplicated by token and by occurrence, so the occurrence both texts can
+// see is reported once and the finding stays on the line and the file the reader has open.
 func scanBody(rel string, body []byte) []vocabHit {
 	var hits []vocabHit
 	for i, line := range strings.Split(string(body), "\n") {
-		// One rewrite, before the one match, and only on a line that can be hiding a name: a line
-		// with no "//" and no "/." is already in the spelling the pattern was written for.
+		// A line with no "//" and no "/." is already in the spelling the pattern was written for,
+		// so it has one text. Only a line that can be hiding a name has a second, and it is a
+		// second text, never a replacement.
+		raw, rewritten := line, ""
 		if strings.Contains(line, "//") || strings.Contains(line, "/.") {
-			line = normaliseSpellings(line)
+			if n := normaliseSpellings(line); n != line {
+				rewritten = n
+			}
 		}
 		for _, tok := range forbiddenTokens {
-			for _, found := range tok.re.FindAllString(line, -1) {
-				hits = append(hits, vocabHit{File: rel, Line: i + 1, Token: tok.name(found)})
+			// Every hit in the line as written. These are the findings: they are the text a
+			// reader sees, and no rewrite of it may take one away.
+			onRaw := tok.re.FindAllStringIndex(raw, -1)
+			for _, at := range onRaw {
+				hits = append(hits, vocabHit{File: rel, Line: i + 1, Token: tok.name(raw[at[0]:at[1]])})
+			}
+			if rewritten == "" {
+				continue
+			}
+			// The rewritten spelling contributes only the occurrences the raw line did not
+			// already carry: it exists to see a spelling the pattern was not written for, so an
+			// occurrence it shares with the raw line is the same one, and reporting it twice
+			// would double the hit count for every Go comment that names the directory.
+			onRewritten := tok.re.FindAllStringIndex(rewritten, -1)
+			for j := len(onRaw); j < len(onRewritten); j++ {
+				at := onRewritten[j]
+				hits = append(hits, vocabHit{File: rel, Line: i + 1, Token: tok.name(rewritten[at[0]:at[1]])})
 			}
 		}
 	}
