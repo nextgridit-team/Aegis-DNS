@@ -1,0 +1,35 @@
+# Build output
+/dist/
+
+# Test and coverage artifacts
+*.test
+*.out
+coverage.*
+
+# Local runtime state: compiled snapshots and SQLite files are never committed
+/snapshots/
+*.db
+*.db-wal
+*.db-shm
+
+# Bootstrap output: `make bootstrap` writes an admin token here, and it must never be committed
+/admin.json
+*.token
+
+# Make state
+/.make-state/
+.worktrees/
+.gate/
+
+# `go build ./cmd/xxx` writes ./xxx into the working directory; only `go build ./cmd/...` writes nothing.
+# A compiled binary is not evidence and must not be committed: it drifts, it is not reproducible from
+# its own name, and every clone pays for it. The gate names its output with -o for exactly this reason.
+# One line per cmd/ target, because the binary lands at the root under the package's own name.
+/contractgen
+/aegis-dns
+/aegisctl
+/aegisd
+/genlist
+/gensnap
+/memprobe
+/stub-upstream

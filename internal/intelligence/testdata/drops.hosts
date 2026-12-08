@@ -1,0 +1,13 @@
+# a comment line
+
+0.0.0.0 127.0.0.1
+0.0.0.0 2001:db8::1
+0.0.0.0 /ads/banner.js
+0.0.0.0 example.com:8080
+0.0.0.0 co.uk
+0.0.0.0 com
+0.0.0.0 localhost
+0.0.0.0 bad..example.com
+0.0.0.0 example^bad.com
+0.0.0.0
+0.0.0.0 ok.example.com

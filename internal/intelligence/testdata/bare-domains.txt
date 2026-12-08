@@ -1,0 +1,4 @@
+example.com
+blocked.example.net.
+UPPER.example.org
+sub.bare.example

@@ -1,0 +1,116 @@
+# Aegis DNS
+
+Aegis DNS is a self-hosted DNS firewall: a resolver that answers permitted names from an upstream
+and refuses blocked ones, driven from policy snapshots you can change at runtime through a REST API
+or an MCP server. It runs as a container, keeps working while its management surface is down, and
+records every change in an audit chain you can verify.
+
+Use cases and availability: [nextgridit.com/products/aegis-dns](https://www.nextgridit.com/products/aegis-dns/).
+
+This page takes you from nothing to a resolver answering real queries, then through one scoped
+policy change with its expected answer and its reversal. Everything below was verified against the tree
+this page is published from; the published branch can lag this page by a commit, so where a quote and
+your output disagree, this tree is the authority.
+
+## Quick start
+
+You need Docker with Compose and `dig`. The example binds `127.0.0.1`, so it cannot answer queries
+from your network and does not change your device's DNS settings.
+
+```sh
+git clone --branch main https://github.com/nextgridit-team/Aegis-DNS.git
+cd Aegis-DNS
+docker compose -f examples/local-demo/compose.yaml up --build -d
+```
+
+The example carries one rule (`blocked.test`) and a synthetic upstream that answers `192.0.2.7`
+for anything else. Ask both paths:
+
+```sh
+dig @127.0.0.1 -p 15353 ok.test A +short                 # 192.0.2.7
+dig @127.0.0.1 -p 15353 blocked.test A +noall +comments  # status: NXDOMAIN
+```
+
+Append `+tcp` to either command to check the TCP listener; both transports answer identically:
+
+```sh
+dig @127.0.0.1 -p 15353 +tcp ok.test A +short            # 192.0.2.7
+dig @127.0.0.1 -p 15353 +tcp blocked.test A +noall +comments
+```
+
+Three things worth noticing: the permitted name is answered from the upstream, the blocked name is
+refused without reaching it, and the refusal is `NXDOMAIN` — the client is told the name does not
+exist, not handed a forged address. If port 15353 is taken, start Compose with `AEGIS_DEMO_PORT` and
+use that port in the queries.
+
+Tear down with `docker compose -f examples/local-demo/compose.yaml down`.
+
+## A scoped policy change, with its reversal
+
+The demo stack is data-plane only; applying a policy is a management-API operation. The acceptance
+test drives exactly that loop against an isolated resolver and a synthetic upstream on ephemeral
+ports, using a scoped API token, so it is safe to run beside anything else on the machine.
+
+```sh
+go test -v -count=1 -run '^TestAuthorisedAgentDrivesResolutionOnBothTransports$' ./test/acceptance
+```
+
+What it does, in order, and what you should see:
+
+1. A scoped agent creates a permanent enforce policy for `blocked.synthetic.test`. Because it is
+   permanent, it arrives as `pending_approval` — the creating credential cannot activate it.
+2. A second, distinct admin approves it. The approval itself compiles the new policy generation; the
+explicit publish that follows then reports `unchanged: true`, because there is nothing left to
+compile - `unchanged` is the publish finding the work already done, not a refusal to do it.
+3. The agent queries the resolver. Expected, on **both** transports:
+
+   ```
+   udp: blocked.synthetic.test. -> NXDOMAIN, control.synthetic.test. -> NOERROR [192.0.2.7]
+   tcp: blocked.synthetic.test. -> NXDOMAIN, control.synthetic.test. -> NOERROR [192.0.2.7]
+   ```
+
+   The control name is the part that matters: the block is scoped to one name, and the sibling name
+   still resolves.
+4. The agent reads the audit chain and verifies it: `entries: 5, intact: true`, with the create,
+   the approval and the queries attributable to their actors and tokens.
+5. **Reversal.** The same agent deletes the policy, and the name resolves again from the upstream.
+
+Expected final line: `--- PASS: TestAuthorisedAgentDrivesResolutionOnBothTransports`, in about two
+and a half seconds. The [test source](test/acceptance/authorised_agent_test.go) is short enough to
+read as the specification of the loop.
+
+`go test` needs the Go version declared in [go.mod](go.mod); the [build guide](docs/building.md)
+covers the containerized suite if you would rather not install a toolchain.
+
+## What these checks do and do not prove
+
+Proven by the two commands above: the container builds and starts with no network and no external
+services; both listeners answer; a block is scoped rather than global; a permanent policy needs a
+second principal; the audit chain over the window verifies intact; a reversal restores resolution.
+
+Not proven, and not implied: no latency or throughput claim (nothing here is benchmarked), no
+independent security review, no load test beyond the synthetic fixtures, no multi-node or HA
+behaviour, no upgrade path from an earlier dataset, and no real-upstream behaviour beyond the stub
+the example ships. Treat this as a working demonstration of the enforcement and audit design, not
+as a production sign-off.
+
+## Watch the walkthrough
+
+[![Watch the 20-second DNS filtering walkthrough](docs/media/dns-demo-poster.png)](docs/media/dns-demo.mp4)
+
+[Watch the walkthrough (MP4)](docs/media/dns-demo.mp4) · [Read the transcript](docs/media/dns-demo.md)
+
+## How a question travels
+
+```mermaid
+flowchart LR
+    Client["DNS client"] -->|"UDP or TCP"| Resolver["Aegis DNS"]
+    Policy["Local policy snapshot"] --> Resolver
+    Resolver -->|"Blocked name"| Block["NXDOMAIN to client"]
+    Resolver -->|"Permitted name"| Upstream["Configured upstream"]
+    Upstream -->|"Answer"| Client
+```
+
+The example upstream serves synthetic answers. For a real deployment, configure the resolver,
+policy snapshots and upstreams for your network — review the [example
+configuration](examples/local-demo/config.json) and the [license](LICENSE) first.

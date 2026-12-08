@@ -1,0 +1,27 @@
+services:
+  # The smoke stack's only upstream and only feed origin. It exists so you can exercise the
+  # deployment with no external service and no network: the resolver forwards to this stub,
+  # and aegisd syncs a feed from its HTTP handler.
+  fixture:
+    image: aegis-dns-fixture:${AEGIS_TAG:-dev}
+    build:
+      # Relative to the project directory (the first compose file), not this file.
+      context: .
+      target: fixture
+      args:
+        GO_IMAGE: ${GO_IMAGE:-golang:1.27.4}
+        RUNTIME_IMAGE: ${RUNTIME_IMAGE:-gcr.io/distroless/static-debian12:nonroot}
+    restart: "no"
+    ports:
+      # Published only so the transcript can wait on it: a sync that fails because the
+      # origin was not up yet would be attributed to the wrong component.
+      - "${AEGIS_FIXTURE_PORT:-18081}:8080"
+    security_opt:
+      - no-new-privileges:true
+
+  resolver:
+    # Point the default upstream at the fixture instead of the internet. Everything else
+    # about the resolver service is the deployment's: same image, same ports, same volume,
+    # same read-only mount of the state volume.
+    volumes:
+      - ./deploy/smoke/resolver.json:/etc/aegis/resolver.json:ro

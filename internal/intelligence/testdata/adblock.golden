@@ -1,0 +1,3 @@
+example.com	subdomains	nxdomain	-	etag-77	3
+example.net	subdomains	nxdomain	-	etag-77	4
+bare.example.com	subdomains	nxdomain	-	etag-77	7

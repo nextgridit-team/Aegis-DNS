@@ -1,0 +1,303 @@
+package verify
+
+// The management plane's end: ask the resolver's live rule table what it observes, with a deadline,
+// and report a typed failure when there is nothing to ask.
+//
+// This end is the reason the channel is request/response. A probe is a caller that has already
+// agreed to wait — an agent asked a question and is holding the answer open — so waiting is
+// correct here and forbidden at the other end of the same socket pair. Every request carries a
+// deadline computed from this caller's own timeout, clamped by whatever deadline its caller set;
+// every answer must carry the request's id before it is read as the answer.
+//
+// Nothing here caches. Each Verify is one datagram out and one in, because verified_blocking names
+// one probe at one time against one generation: an answer kept from an earlier probe would let a
+// policy read as verified after the generation moved, which is the one thing a verification channel
+// must not do.
+//
+// The client owns one bound socket for the process and serialises requests on it. A bound address
+// is required (an unbound caller gets an abstract one and a reply no one can name in a log); one
+// socket rather than one per request keeps the runtime volume free of a file per probe.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/nextgridit-team/aegis-dns/internal/dns"
+	"github.com/nextgridit-team/aegis-dns/internal/policy"
+	"github.com/nextgridit-team/aegis-dns/internal/unixgram"
+)
+
+// DefaultTimeout is how long one probe may take when the caller configures nothing: long enough for
+// a resolver under load to answer, short enough that an absent resolver is reported inside a
+// management request rather than hanging it.
+const DefaultTimeout = 2 * time.Second
+
+// clientSeq makes each client in a process bind a distinct socket name, so a test with two clients
+// and a process that restarts a client do not collide.
+var clientSeq atomic.Uint64
+
+// Client asks one resolver's verification socket.
+type Client struct {
+	path  string
+	local string
+	conn  *net.UnixConn
+	log   *slog.Logger
+
+	// mu serialises request/response on the one socket: a datagram carries no conversation id
+	// beyond the record's own, so two probes in flight at once would have to sort each other's
+	// answers out. A management-plane probe waits behind another one; it does not multiplex.
+	mu      sync.Mutex
+	timeout time.Duration
+	seq     atomic.Uint64
+
+	// bindErr is why this process could not open its own end of the channel, if it could not.
+	// It is not fatal at construction: a management plane whose runtime directory is missing must
+	// still start and still answer its API, and a probe is then reported as unable to reach the
+	// engine rather than as an empty answer.
+	bindErr error
+
+	failed   atomic.Uint64 // requests that produced no observation
+	dropped  atomic.Uint64 // answers that arrived and could not be used
+	lastNote atomic.Int64  // unix nanos of the last warning
+}
+
+// NewClient binds this process's end of the channel. It does not require the resolver to be
+// running: an unbound verification socket is a per-request failure (FaultUnreachable), because a
+// management plane whose resolver is restarting must still start and still answer its API.
+//
+// Nor does it require this process's own runtime directory to be usable. A bind failure here is
+// remembered and reported per probe, for the same reason the resolver keeps resolving when its
+// socket cannot open: a channel between two processes must not decide whether either of them runs.
+func NewClient(path string, timeout time.Duration, log *slog.Logger) (*Client, error) {
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	c := &Client{path: path, log: log, timeout: timeout}
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return c.unbound(fmt.Errorf("verify: create %s: %w", dir, err)), nil
+		}
+	}
+	local := unixgram.RequesterName(path, os.Getpid(), clientSeq.Add(1))
+	if len(local) > unixgram.MaxPath {
+		// The answer to "does this socket path leave room for the caller's own address" is a
+		// measurement, not an assumption: the config loader rejects a path that cannot, and this
+		// catches a process whose pid or sequence pushed the derived name over the line anyway.
+		return c.unbound(fmt.Errorf("verify: the address this process must bind beside %s is %q, "+
+			"%d bytes against the kernel's %d: a probe cannot be asked from a socket that has no name",
+			path, local, len(local), unixgram.MaxPath)), nil
+	}
+	if info, err := os.Lstat(local); err == nil && info.Mode()&os.ModeSocket != 0 {
+		_ = os.Remove(local) // a stale address from a crashed process with the same pid
+	}
+	conn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: local, Net: "unixgram"})
+	if err != nil {
+		return c.unbound(fmt.Errorf("verify: bind client socket %s: %w", local, err)), nil
+	}
+	c.local, c.conn = local, conn
+	return c, nil
+}
+
+// unbound records why this process cannot open its end of the channel and returns the client as it
+// is: probes will report the engine unreachable, which is the truth a caller can act on.
+func (c *Client) unbound(err error) *Client {
+	c.bindErr = err
+	if c.log != nil {
+		c.log.Warn("verification channel unavailable: policy probes will report the engine "+
+			"unreachable until this process can open its end of the socket", "socket", c.path, "err", err)
+	}
+	return c
+}
+
+// Bound reports whether this process opened its own end of the channel.
+func (c *Client) Bound() bool { return c.conn != nil }
+
+// Path is the resolver socket this client asks.
+func (c *Client) Path() string { return c.path }
+
+// Failed is how many requests produced no observation, for any reason that is not an answer: the
+// engine could not be reached, the request could not be sent, no answer arrived inside the
+// deadline, or the engine answered that it could not serve the request.
+func (c *Client) Failed() uint64 { return c.failed.Load() }
+
+// Dropped is how many answers arrived for a request and were discarded: a stale id, a reply that
+// echoes a different request's digest, a per-pattern result set that is not the one asked for, a
+// record this build cannot read, an oversized one. It is counted separately from Failed because it
+// is evidence of a live engine answering badly, not of an absent one.
+//
+// The two counters are exclusive per request, and this is the precedence that makes them so: a
+// request whose answers arrived but were unusable counts under Dropped (one per answer) and never
+// under Failed, and a request with no usable answer at all counts under Failed. An operator reading
+// one number moving therefore learns which of the two things happened instead of having to guess
+// from their sum.
+func (c *Client) Dropped() uint64 { return c.dropped.Load() }
+
+// Verify asks the live rule table to probe each pattern against expected.
+func (c *Client) Verify(ctx context.Context, patterns []string, expected policy.Action) ([]dns.Verification, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(c.timeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	id := fmt.Sprintf("%x-%d", time.Now().UnixNano(), c.seq.Add(1))
+	req := Request{ID: id, Deadline: deadline, Patterns: patterns, Expected: actionToken(expected)}
+	buf, err := encodeRequest(&req)
+	if err != nil {
+		c.failed.Add(1)
+		return nil, &Error{Fault: FaultOversized, Path: c.path, Err: err}
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	// want is the digest of exactly what this request asks. Every answer must echo it, so a
+	// reply that names a different question is refused before anything in it is read; the
+	// resolver's own side computes it from the request it decoded, so an honest answer cannot
+	// fail this without the two ends disagreeing about what was asked.
+	//
+	// This binds the question, not the answer. It cannot tell whether the peer told the truth
+	// about the patterns that were asked: who may answer is decided by the socket's peer
+	// credentials and its path's permissions, and a peer that owns the socket can report any
+	// verdict and any generation for this request. What it does guarantee is that no answer is
+	// ever attributed to a question that was not asked.
+	want := req.digest()
+
+	if c.conn == nil {
+		c.failed.Add(1)
+		c.note("verification request not sent", c.bindErr)
+		return nil, &Error{Fault: FaultUnreachable, Path: c.path, Err: c.bindErr}
+	}
+	if err := c.conn.SetWriteDeadline(deadline); err != nil {
+		c.failed.Add(1)
+		return nil, &Error{Fault: FaultUnreachable, Path: c.path, Err: err}
+	}
+	if _, err := c.conn.WriteToUnix(buf, &net.UnixAddr{Name: c.path, Net: "unixgram"}); err != nil {
+		c.failed.Add(1)
+		c.note("verification request not sent", err)
+		return nil, &Error{Fault: faultFor(err), Path: c.path, Err: err}
+	}
+
+	runt := make([]byte, MaxRecord+1)
+	// unusable counts the answers that arrived for this request and could not be read as its
+	// observation. It is what makes the two counters exclusive: once anything arrived, the
+	// outcome of this request is "answers arrived and were unusable" (Dropped, counted per
+	// answer) and never also "nothing was reachable" (Failed).
+	unusable := 0
+	for {
+		// The read deadline is re-set each pass, so a stream of stale answers cannot hold the
+		// caller past the deadline it agreed to.
+		if err := c.conn.SetReadDeadline(deadline); err != nil {
+			if unusable > 0 {
+				return nil, &Error{Fault: FaultMalformed, Path: c.path, Err: fmt.Errorf(
+					"%d answer(s) arrived for this request and none was usable: %w", unusable, err)}
+			}
+			c.failed.Add(1)
+			return nil, &Error{Fault: FaultUnreachable, Path: c.path, Err: err}
+		}
+		n, _, _, _, err := c.conn.ReadMsgUnix(runt, nil)
+		if err != nil {
+			if unusable > 0 {
+				// No counter moves here: each unusable answer was already counted as dropped.
+				c.note("verification answer not received", err)
+				return nil, &Error{Fault: FaultMalformed, Path: c.path, Err: fmt.Errorf(
+					"%d answer(s) arrived for this request and none was usable: %w", unusable, err)}
+			}
+			c.failed.Add(1)
+			fault := faultFor(err)
+			if isTimeout(err) {
+				fault = FaultTimeout
+			}
+			c.note("verification answer not received", err)
+			return nil, &Error{Fault: fault, Path: c.path, Err: err}
+		}
+		if n > MaxRecord {
+			c.dropped.Add(1)
+			unusable++
+			continue
+		}
+		resp, err := decodeResponse(runt[:n])
+		if err != nil {
+			c.dropped.Add(1)
+			unusable++
+			continue
+		}
+		if resp.ID != id || resp.Digest != want {
+			// An answer to a probe that is no longer waiting, or one that does not echo what this
+			// request asked: it is not this call's observation, and reading it as one would
+			// attribute one probe's evidence to another.
+			c.dropped.Add(1)
+			unusable++
+			continue
+		}
+		if resp.Error != "" {
+			// The engine answered that it could not serve the request. That is a request with
+			// no observation, so it counts under Failed - unless answers for it already arrived
+			// and were dropped, in which case this request is already filed as dropped and one
+			// probe must not be two facts.
+			if unusable == 0 {
+				c.failed.Add(1)
+			}
+			return nil, &Error{Fault: FaultRefused, Path: c.path, Err: fmt.Errorf("%s", resp.Error)}
+		}
+		if err := req.bindsTo(resp.Probes); err != nil {
+			// The id and the digest matched, so a peer did answer this request — with a result
+			// set that is not the one it was asked for. That is an answer that arrived and cannot
+			// be used: dropped, never an observation, and never repaired. Nothing more is counted
+			// here because this call ends: one answer, one counter movement.
+			c.dropped.Add(1)
+			c.note("verification answer does not answer the request", err)
+			return nil, &Error{Fault: FaultMalformed, Path: c.path, Err: err}
+		}
+		out, err := verificationsOf(resp)
+		if err != nil {
+			c.dropped.Add(1)
+			return nil, &Error{Fault: FaultMalformed, Path: c.path, Err: err}
+		}
+		return out, nil
+	}
+}
+
+// isTimeout names the read failure that means "asked, no answer in time", which is a different
+// operator fact from "there was nothing to ask".
+func isTimeout(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+// note reports a failing exchange at most once per interval, so an absent resolver during a
+// management-plane restart is one line rather than one per probe.
+func (c *Client) note(msg string, err error) {
+	if c.log == nil {
+		return
+	}
+	now := time.Now().UnixNano()
+	last := c.lastNote.Load()
+	if now-last < int64(replyNoteInterval) || !c.lastNote.CompareAndSwap(last, now) {
+		return
+	}
+	c.log.Warn(msg, "socket", c.path, "failed", c.failed.Load(), "dropped", c.dropped.Load(), "err", err)
+}
+
+// Close releases the socket and removes the address this process bound.
+func (c *Client) Close() error {
+	if c.conn == nil {
+		return nil
+	}
+	err := c.conn.Close()
+	if rmErr := os.Remove(c.local); rmErr != nil && !os.IsNotExist(rmErr) {
+		if err == nil {
+			err = rmErr
+		}
+	}
+	return err
+}

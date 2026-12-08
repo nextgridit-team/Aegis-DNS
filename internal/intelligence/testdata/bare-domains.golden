@@ -1,0 +1,4 @@
+example.com	subdomains	nxdomain	-	etag-77	1
+blocked.example.net	subdomains	nxdomain	-	etag-77	2
+upper.example.org	subdomains	nxdomain	-	etag-77	3
+sub.bare.example	subdomains	nxdomain	-	etag-77	4

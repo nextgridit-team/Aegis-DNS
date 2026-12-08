@@ -1,0 +1,463 @@
+package api_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nextgridit-team/aegis-dns/internal/app"
+	"github.com/nextgridit-team/aegis-dns/internal/policy"
+)
+
+type openAPIDoc struct {
+	OpenAPI string `json:"openapi"`
+	Info    struct {
+		Version string `json:"version"`
+	} `json:"info"`
+	Paths map[string]map[string]struct {
+		OperationID string `json:"operationId"`
+		Security    []any  `json:"security"`
+		Responses   map[string]struct {
+			Description string `json:"description"`
+		} `json:"responses"`
+	} `json:"paths"`
+	Components struct {
+		Schemas map[string]json.RawMessage `json:"schemas"`
+	} `json:"components"`
+}
+
+func loadOpenAPI(t *testing.T) openAPIDoc {
+	t.Helper()
+	raw, err := os.ReadFile("../../docs/openapi.json")
+	if err != nil {
+		t.Fatalf("read docs/openapi.json: %v", err)
+	}
+	var doc openAPIDoc
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("docs/openapi.json is not valid JSON: %v", err)
+	}
+	return doc
+}
+
+// TestOpenAPIDeclaresRouter proves the document and the router are the same surface, in both
+// directions, and that every $ref resolves.
+func TestOpenAPIDeclaresRouter(t *testing.T) {
+	doc := loadOpenAPI(t)
+	if !strings.HasPrefix(doc.OpenAPI, "3.1.") {
+		t.Fatalf("openapi = %q, want 3.1.x", doc.OpenAPI)
+	}
+	f := newFixture(t)
+
+	type key struct{ method, path string }
+	declared := map[key]bool{}
+	ids := map[string]string{}
+	var declaredRoutes []openAPIRoute
+	for path, ops := range doc.Paths {
+		if !strings.HasPrefix(path, "/") {
+			t.Fatalf("bad path key %q", path)
+		}
+		for method, op := range ops {
+			m := strings.ToUpper(method)
+			if m != "GET" && m != "POST" && m != "PUT" && m != "DELETE" && m != "PATCH" {
+				continue
+			}
+			k := key{m, path}
+			if declared[k] {
+				t.Fatalf("%s declared twice (%s)", k, op.OperationID)
+			}
+			if op.OperationID == "" {
+				t.Fatalf("%s %s has no operationId", m, path)
+			}
+			if prev, dup := ids[op.OperationID]; dup {
+				t.Fatalf("operationId %q used by %s and %s", op.OperationID, prev, k)
+			}
+			ids[op.OperationID] = fmt.Sprint(k)
+			if len(op.Responses) == 0 {
+				t.Fatalf("%s %s declares no responses", m, path)
+			}
+			for code := range op.Responses {
+				if code != "default" && (len(code) != 3 || code[0] < '1' || code[0] > '5') {
+					t.Fatalf("%s %s has a non-status response key %q", m, path, code)
+				}
+			}
+			declared[k] = true
+			declaredRoutes = append(declaredRoutes, openAPIRoute{Method: m, Path: path})
+		}
+	}
+
+	var served []routeSpec
+	for _, rt := range f.server.Routes() {
+		served = append(served, routeSpec{Method: rt.Method, Pattern: rt.Pattern})
+	}
+	for _, mm := range compareOpenAPIRouteSets(served, declaredRoutes, nil) {
+		t.Errorf("%s %s %s: %s", mm.Direction, mm.Method, mm.Path, mm.Reason)
+	}
+
+	// Unresolvable $refs are the failure mode of hand-written specs.
+	raw, _ := json.Marshal(doc)
+	missing := map[string]bool{}
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, val := range x {
+				if k == "$ref" {
+					if s, ok := val.(string); ok {
+						name := strings.TrimPrefix(s, "#/components/schemas/")
+						if _, ok := doc.Components.Schemas[name]; !ok && strings.HasPrefix(s, "#/components/schemas/") {
+							missing[name] = true
+						}
+					}
+				}
+				walk(val)
+			}
+		case []any:
+			for _, e := range x {
+				walk(e)
+			}
+		}
+	}
+	var generic any
+	_ = json.Unmarshal(raw, &generic)
+	walk(generic)
+	if len(missing) > 0 {
+		names := make([]string, 0, len(missing))
+		for n := range missing {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		t.Fatalf("unresolved schema refs: %s", strings.Join(names, ", "))
+	}
+}
+
+// TestOpenAPIStatusesAreReal exercises every route and asserts the set of statuses the
+// server actually produced equals the set the document promises. A code that is documented
+// but unreachable is a lie to clients; a code the server can return but nobody wrote down is
+// worse.
+func TestOpenAPIStatusesAreReal(t *testing.T) {
+	doc := loadOpenAPI(t)
+	f := newFixture(t)
+
+	// Readiness before a generation exists is the one documented 503.
+	fresh := newFixtureNoPublish(t)
+	if code, _, _ := fresh.do(t, "GET", "/readyz", "", nil); code != http.StatusServiceUnavailable {
+		t.Fatalf("readyz before publish = %d, want 503", code)
+	}
+
+	// The alias must report the same cold-start verdict as /readyz.
+	if code, _, _ := fresh.do(t, "GET", "/api/v1/health/ready", "", nil); code != http.StatusServiceUnavailable {
+		t.Fatalf("health/ready before publish = %d, want 503", code)
+	}
+
+	observed := map[string]map[int]bool{}
+	note := func(method, path string, code int) {
+		k := method + " " + path
+		if observed[k] == nil {
+			observed[k] = map[int]bool{}
+		}
+		observed[k][code] = true
+	}
+
+	for _, rt := range f.server.Routes() {
+		t.Run(rt.Method+" "+rt.Pattern, func(t *testing.T) {
+			// 1. No credential (401 for protected routes, success for public ones).
+			fx := f.fixtureFor(t, rt.Pattern, rt.Method)
+			code, _, _ := f.do(t, rt.Method, fx.path, "", fx.body)
+			note(rt.Method, rt.Pattern, code)
+
+			// 2. A read credential: read routes succeed, everything else is refused.
+			if !rt.Public {
+				rx := f.fixtureFor(t, rt.Pattern, rt.Method)
+				code, _, _ = f.do(t, rt.Method, rx.path, f.tokens["read"], rx.body)
+				note(rt.Method, rt.Pattern, code)
+			}
+
+			// 3. An admin credential reaches the operation.
+			ax := f.fixtureFor(t, rt.Pattern, rt.Method)
+			code, _, _ = f.do(t, rt.Method, ax.path, f.tokens["admin"], ax.body)
+			note(rt.Method, rt.Pattern, code)
+			if rt.Method == "POST" && rt.Pattern == "/api/v1/auth/tokens" {
+				// Token issue with a read credential is a documented refusal.
+				code, _, _ = f.do(t, rt.Method, rt.Pattern, f.tokens["read"], ax.body)
+				note(rt.Method, rt.Pattern, code)
+			}
+
+			// 4. A malformed body on a route that takes one is a 422.
+			if hasRequestBody(doc, rt.Pattern, rt.Method) {
+				code, body, _ := f.do(t, rt.Method, ax.path, f.tokens["admin"], json.RawMessage(`{"`))
+				note(rt.Method, rt.Pattern, code)
+				if code != http.StatusUnprocessableEntity {
+					t.Fatalf("malformed body = %d, want 422 (%s)", code, truncate(body))
+				}
+			}
+
+			// 5. An id that does not exist is a 404 on routes that name one.
+			if strings.Contains(rt.Pattern, "{id}") {
+				unknown := strings.Replace(rt.Pattern, "{id}", "no-such-id-999999", 1)
+				code, _, _ = f.do(t, rt.Method, unknown, f.tokens["admin"], fx.body)
+				note(rt.Method, rt.Pattern, code)
+				if code != http.StatusNotFound {
+					t.Fatalf("unknown id = %d, want 404", code)
+				}
+			}
+		})
+	}
+
+	// Every idempotent route documents a 409. Seed an open claim for the fixture's admin
+	// token and send the key: the middleware refuses before the handler, so the status is
+	// observed without needing a body that differs.
+	tokens, err := f.store.ListTokens(context.Background(), "bootstrap", "", 1)
+	if err != nil || len(tokens) == 0 {
+		t.Fatalf("admin token metadata: %v (%d rows)", err, len(tokens))
+	}
+	for _, rt := range f.server.Routes() {
+		if !rt.Idempotent {
+			continue
+		}
+		const key = "matrix-conflict"
+		id := tokens[0].ID + "|" + rt.Method + " " + rt.Method + " " + rt.Pattern + "|" + key
+		if _, err := f.store.ClaimIdempotent(context.Background(), id, tokens[0].ID, rt.Pattern, rt.Method, "seed"); err != nil {
+			t.Fatalf("seed claim for %s %s: %v", rt.Method, rt.Pattern, err)
+		}
+		fx := f.fixtureFor(t, rt.Pattern, rt.Method)
+		code, _, _ := f.doHeaders(t, rt.Method, fx.path, f.tokens["admin"], fx.body,
+			map[string]string{"Idempotency-Key": key})
+		note(rt.Method, rt.Pattern, code)
+		if code != http.StatusConflict {
+			t.Fatalf("%s %s with an open claim = %d, want 409", rt.Method, rt.Pattern, code)
+		}
+	}
+
+	// The active-name rule: PUT /api/v1/policies/{id} declares 409. Exercise a rename collision so the
+	// status is observed, not just documented. (POST /api/v1/policies observes its 409 in
+	// the idempotent-claim block above.)
+	collision, err := f.app.Policies.CreatePolicy(f.adminCtx(), policy.PolicySpec{
+		Name: "matrix-name-collision", Mode: policy.ModeEnforce,
+		Rules: []policy.Rule{{Pattern: "collision.example.com", Match: policy.MatchSubdomains, Action: policy.ActionNXDomain}},
+	})
+	if err != nil {
+		t.Fatalf("seed collision policy: %v", err)
+	}
+	f.activate(t, collision.ID)
+	code, _, _ := f.do(t, http.MethodPut, "/api/v1/policies/"+f.policy, f.tokens["admin"],
+		policyBody("matrix-name-collision"))
+	note("PUT", "/api/v1/policies/{id}", code)
+	if code != http.StatusConflict {
+		t.Fatalf("rename collision = %d, want 409", code)
+	}
+
+	// The active-name rule on revert: restoring a version restores its name. Rename a fresh policy, let
+	// another active policy take the old name, then revert; the restore is the documented 409.
+	revertOld := "matrix-revert-old"
+	codeR, bodyR, _ := f.do(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], policyBody(revertOld))
+	if codeR != http.StatusCreated {
+		t.Fatalf("seed revert policy = %d (%s)", codeR, truncate(bodyR))
+	}
+	var revertSeed struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(bodyR, &revertSeed); err != nil {
+		t.Fatalf("decode revert seed: %v", err)
+	}
+	f.activate(t, revertSeed.ID)
+	if codeR, bodyR, _ = f.do(t, http.MethodPut, "/api/v1/policies/"+revertSeed.ID, f.tokens["admin"], policyBody("matrix-revert-new")); codeR != http.StatusOK {
+		t.Fatalf("rename revert policy = %d (%s)", codeR, truncate(bodyR))
+	}
+	var revertHolder struct {
+		ID string `json:"id"`
+	}
+	if codeR, bodyR, _ = f.do(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], policyBody(revertOld)); codeR != http.StatusCreated {
+		t.Fatalf("seed revert holder = %d (%s)", codeR, truncate(bodyR))
+	}
+	if err := json.Unmarshal(bodyR, &revertHolder); err != nil {
+		t.Fatalf("decode revert holder: %v", err)
+	}
+	f.activate(t, revertHolder.ID)
+	codeR, bodyR, _ = f.do(t, http.MethodPost, "/api/v1/policies/"+revertSeed.ID+"/revert", f.tokens["admin"],
+		map[string]any{"version": 1})
+	note("POST", "/api/v1/policies/{id}/revert", codeR)
+	if codeR != http.StatusConflict {
+		t.Fatalf("revert name collision = %d (%s), want 409", codeR, truncate(bodyR))
+	}
+
+	// M5: the decide route's 200 and 409. 401/403/400 are observed by the loop and the
+	// self-approval probe; here a second admin approves, then deciding again is 409.
+	if _, err := f.app.Auth.IssueToken(f.adminCtx(), app.TokenRequest{AgentID: "matrix-approver", Scopes: []app.Scope{app.ScopeAdmin}}); err != nil {
+		t.Fatalf("issue approver: %v", err)
+	}
+	approver, err := f.app.Auth.IssueToken(f.adminCtx(), app.TokenRequest{AgentID: "matrix-approver-2", Scopes: []app.Scope{app.ScopeAdmin}})
+	if err != nil {
+		t.Fatalf("issue approver: %v", err)
+	}
+	codeA, bodyA, _ := f.do(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], policyBody("matrix-approval"))
+	if codeA != http.StatusCreated {
+		t.Fatalf("seed approval policy = %d (%s)", codeA, truncate(bodyA))
+	}
+	var seeded struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(bodyA, &seeded); err != nil {
+		t.Fatalf("decode seeded policy: %v", err)
+	}
+	codeL, bodyL, _ := f.do(t, http.MethodGet, "/api/v1/approvals?state=pending", f.tokens["admin"], nil)
+	if codeL != http.StatusOK {
+		t.Fatalf("list approvals = %d (%s)", codeL, truncate(bodyL))
+	}
+	var listed struct {
+		Approvals []struct {
+			ID       string `json:"id"`
+			ObjectID string `json:"object_id"`
+		} `json:"approvals"`
+	}
+	if err := json.Unmarshal(bodyL, &listed); err != nil {
+		t.Fatalf("decode approvals: %v", err)
+	}
+	approvalID := ""
+	for _, a := range listed.Approvals {
+		if a.ObjectID == seeded.ID {
+			approvalID = a.ID
+		}
+	}
+	if approvalID == "" {
+		t.Fatal("no pending approval for the seeded policy")
+	}
+	codeD, bodyD, _ := f.do(t, http.MethodPost, "/api/v1/approvals/"+approvalID+"/decide", approver.Secret,
+		map[string]any{"approve": true})
+	note("POST", "/api/v1/approvals/{id}/decide", codeD)
+	if codeD != http.StatusOK {
+		t.Fatalf("approve = %d (%s)", codeD, truncate(bodyD))
+	}
+	codeD, bodyD, _ = f.do(t, http.MethodPost, "/api/v1/approvals/"+approvalID+"/decide", approver.Secret,
+		map[string]any{"approve": true})
+	note("POST", "/api/v1/approvals/{id}/decide", codeD)
+	if codeD != http.StatusConflict {
+		t.Fatalf("decide twice = %d (%s), want 409", codeD, truncate(bodyD))
+	}
+
+	// /readyz and its alias: the documented 200 is observed by the loop; the 503 was
+	// produced against the cold fixture above.
+	note("GET", "/readyz", http.StatusServiceUnavailable)
+	note("GET", "/api/v1/health/ready", http.StatusServiceUnavailable)
+
+	// A sync that succeeds is a 200; the fixture feed points at a closed port, so exercise a
+	// real source here rather than documenting a code nothing can reach.
+	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("0.0.0.0 ads.example.com\n"))
+	}))
+	defer src.Close()
+	good, err := f.app.Intelligence.CreateFeed(f.adminCtx(), app.FeedSpec{
+		Name: "reachable", URL: src.URL, Dialect: "hosts", RefreshEvery: time.Hour,
+		License: "CC0", TermsURL: "https://example.com/terms", AckBy: "agent:test",
+	})
+	if err != nil {
+		t.Fatalf("reachable feed: %v", err)
+	}
+	code, body, _ := f.do(t, "POST", "/api/v1/feeds/"+good.ID+"/sync", f.tokens["admin"], nil)
+	note("POST", "/api/v1/feeds/{id}/sync", code)
+	if code != http.StatusOK {
+		t.Fatalf("sync reachable feed = %d (%s)", code, truncate(body))
+	}
+
+	// Revert to a generation that never existed is the documented 404.
+	code, _, _ = f.do(t, "POST", "/api/v1/publish/revert", f.tokens["admin"], map[string]any{"generation": 9999, "confirm": true})
+	note("POST", "/api/v1/publish/revert", code)
+	if code != http.StatusNotFound {
+		t.Fatalf("revert to missing generation = %d, want 404", code)
+	}
+
+	// Contract 1.0.63's two routes: the 200s are observed by the loop above (the scope matrix
+	// and the handler tests), and the codes that are only reachable on demand are produced here
+	// rather than documented blind.
+	codeS, bodyS, _ := f.do(t, http.MethodGet, "/api/v1/stats?window=nonsense", f.tokens["read"], nil)
+	note("GET", "/api/v1/stats", codeS)
+	if codeS != http.StatusUnprocessableEntity {
+		t.Fatalf("stats with a nonsense window = %d (%s), want 422", codeS, truncate(bodyS))
+	}
+	codeT, bodyT, _ := f.do(t, http.MethodPost, "/api/v1/policies/does-not-exist/test", f.tokens["read"], nil)
+	note("POST", "/api/v1/policies/{id}/test", codeT)
+	if codeT != http.StatusNotFound {
+		t.Fatalf("probe of a missing policy = %d (%s), want 404", codeT, truncate(bodyT))
+	}
+
+	for path, ops := range doc.Paths {
+		for method, op := range ops {
+			m := strings.ToUpper(method)
+			got := observed[m+" "+path]
+			want := map[int]bool{}
+			for code := range op.Responses {
+				if code == "default" {
+					continue
+				}
+				var n int
+				_, _ = fmt.Sscanf(code, "%d", &n)
+				want[n] = true
+			}
+			for code := range want {
+				if !got[code] {
+					t.Errorf("%s %s documents %d but the test never saw it", m, path, code)
+				}
+			}
+			for code := range got {
+				if !want[code] {
+					t.Errorf("%s %s returned %d, which the document does not declare", m, path, code)
+				}
+			}
+		}
+	}
+}
+
+func hasRequestBody(doc openAPIDoc, path, method string) bool {
+	raw, err := os.ReadFile("../../docs/openapi.json")
+	if err != nil {
+		return false
+	}
+	var generic struct {
+		Paths map[string]map[string]struct {
+			RequestBody any `json:"requestBody"`
+		} `json:"paths"`
+	}
+	if json.Unmarshal(raw, &generic) != nil {
+		return false
+	}
+	op, ok := generic.Paths[path][strings.ToLower(method)]
+	return ok && op.RequestBody != nil
+}
+
+// TestUndeclaredRouteIsProblemJSON is the other half of a closed surface: anything not in
+// the table is a typed 404, not the mux's plain-text default.
+func TestUndeclaredRouteIsProblemJSON(t *testing.T) {
+	f := newFixture(t)
+	for _, probe := range []struct{ method, path string }{
+		{"GET", "/api/v1/nope"},
+		{"POST", "/api/v1/feeds/1/nope"},
+		{"GET", "/api/v1/"},
+		{"DELETE", "/healthz"},
+		{"GET", "/api/v2/feeds"},
+	} {
+		code, body, hdr := f.do(t, probe.method, probe.path, f.tokens["admin"], nil)
+		if code != http.StatusNotFound && code != http.StatusMethodNotAllowed {
+			t.Errorf("%s %s = %d, want 404/405", probe.method, probe.path, code)
+		}
+		if ct := hdr.Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
+			t.Errorf("%s %s content-type = %q, want problem+json", probe.method, probe.path, ct)
+		}
+		var problem struct {
+			Code      string `json:"code"`
+			Status    int    `json:"status"`
+			RequestID string `json:"request_id"`
+		}
+		if err := json.Unmarshal(body, &problem); err != nil {
+			t.Fatalf("%s %s body is not JSON: %v (%s)", probe.method, probe.path, err, truncate(body))
+		}
+		if problem.Code == "" || problem.RequestID == "" {
+			t.Errorf("%s %s problem = %+v, want code and request_id", probe.method, probe.path, problem)
+		}
+	}
+}
