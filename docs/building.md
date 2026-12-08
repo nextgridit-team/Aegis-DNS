@@ -186,15 +186,18 @@ That smoke override swaps the upstream for a local stub, so nothing leaves the h
 
 `aegisd` also serves a read-only dashboard, off unless you name an address:
 
-    aegisd -addr 127.0.0.1:8080 -web-addr :8081          # empty host is 127.0.0.1, so loopback
-    aegisd -addr 127.0.0.1:8080 -web-addr 0.0.0.0:8081
+    aegisd -addr 127.0.0.1:8080 -snapshot-dir /var/lib/aegis -web-addr :8081
+    aegisd -addr 127.0.0.1:8080 -snapshot-dir /var/lib/aegis -web-addr 0.0.0.0:8081
+
+The first is the ordinary shape: an empty host is `127.0.0.1`, so the page is reachable only from
+this machine. The second exposes it, deliberately.
 
 The page shows the traffic figures, the most-blocked names, the first page of policies and a live
 event list. It reads through the application service layer, so what it shows and what
 `/api/v1/stats` answers come from the same calls. There is no credential of its own: blocked names
 and policy text are visible to anyone who can reach the listener, which is why the default host is
-loopback once the flag is set, and why start-up logs a warning — level `WARN`, addressed to the
-listener it bound — when the address reaches beyond this host. Bind it to `0.0.0.0` only behind
+loopback once the flag is set, and why start-up logs a warning — level `WARN`, naming the
+address you asked for rather than the form the kernel bound — when it reaches beyond this host. Bind it to `0.0.0.0` only behind
 something that authenticates. With scripting off the figures and both tables are still
 complete; only the live list stops, and the page says so.
 

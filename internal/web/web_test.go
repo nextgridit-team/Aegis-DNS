@@ -625,6 +625,10 @@ func TestPageIsCompleteWithoutScripting(t *testing.T) {
 	f := &fakeService{
 		bus: events.NewBus(8),
 		stats: app.Stats{
+			Total:         1234,
+			Blocked:       57,
+			CacheHitPct:   91.5,
+			Dropped:       3,
 			WindowSeconds: 900,
 			TopBlocked:    []app.NameCount{{Name: "ads.example", Count: 20}, {Name: "tracker.example", Count: 5}},
 		},
@@ -655,9 +659,15 @@ func TestPageIsCompleteWithoutScripting(t *testing.T) {
 
 	// Everything the page shows without a script: four figures, two table headers, one caption.
 	scriptless := stripScripts(string(body))
+	// Each figure is asserted with its own value, because a label alone can be satisfied by
+	// something else on the page: "blocked" also appears in the table caption, so deleting the
+	// blocked counter would leave a label-only check green.
 	for _, want := range []string{
-		"queries", "blocked", "cache hits", "telemetry dropped",
-		"<caption", "Policies",
+		"<strong>1,234</strong><span>queries</span>",
+		"<strong>57</strong><span>blocked</span>",
+		"<strong>91.5%</strong><span>cache hits</span>",
+		"<strong>3</strong><span>telemetry dropped</span>",
+		"Policies, first",
 		// The rows themselves, which is what "still complete" has to mean.
 		"ads.example", "tracker.example", "block the ad exchange",
 	} {

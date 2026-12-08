@@ -53,8 +53,17 @@ func TestSnapshotIsOneInstant(t *testing.T) {
 		checked++
 		select {
 		case <-all:
-			if latest != publishes {
-				t.Fatalf("latest = %d after %d publishes", latest, publishes)
+			// The writers are done, but `latest` above was read before they were: a snapshot taken
+			// just as the last publish landed is a correct snapshot, so the final count is read
+			// again rather than compared against a reading that may predate the last event. The
+			// invariant above already held for every snapshot under load, which is the property
+			// this test exists for; this is the tail check, not the proof.
+			_, final, truncated := bus.Snapshot(0)
+			if truncated {
+				t.Fatalf("a cursor below the oldest retained event was reported as truncated")
+			}
+			if final != publishes {
+				t.Fatalf("latest = %d after %d publishes", final, publishes)
 			}
 			if checked < 10 {
 				t.Fatalf("only %d snapshots observed; the check did not overlap the publisher", checked)
