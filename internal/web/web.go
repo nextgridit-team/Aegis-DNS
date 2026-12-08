@@ -137,6 +137,30 @@ func ListenAddress(addr string) (string, error) {
 	return net.JoinHostPort(host, port), nil
 }
 
+// Exposed reports whether addr names a listener that reaches beyond this host: an empty host
+// becomes loopback, so only an explicit address can be public, and the page shows blocked names
+// and policy text to whoever connects. The caller warns on a true answer rather than refusing,
+// because an operator who has put an authenticating proxy in front of the dashboard is making a
+// reasonable choice, but it must be a choice rather than an accident of a flag's default.
+func Exposed(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		// An address the caller cannot parse is not one this function can call safe.
+		return true
+	}
+	if host == "" {
+		return false
+	}
+	if host == "localhost" {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return !ip.IsLoopback()
+	}
+	// A name other than localhost may resolve anywhere, so it is treated as reachable.
+	return true
+}
+
 // Handler is the dashboard's own mux. It is mounted on a listener of its own, so its patterns
 // start at the root rather than under a path prefix.
 func (s *Server) Handler() http.Handler {

@@ -320,6 +320,14 @@ func run() error {
 			}
 			errCh <- nil
 		}()
+		if web.Exposed(dashAddr) {
+			// The page carries no credential: whoever can reach the listener reads blocked names
+			// and policy text. Saying so once at start-up is the difference between a deliberate
+			// choice and a flag whose meaning the operator misread.
+			logger.Warn("dashboard reachable beyond this host and carries no credential of its own",
+				"addr", dashAddr,
+				"advice", "put it behind an authenticating proxy, or bind loopback instead")
+		}
 		logger.Info("aegisd dashboard", "addr", wln.Addr().String())
 	}
 
@@ -335,6 +343,12 @@ func run() error {
 	logger.Info("shutting down")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), *shutdownTTL)
 	defer cancel()
+	// The dashboard's streams outlive a request until something tells them to stop, so Close
+	// comes before every server shutdown rather than between them: a failure shutting down one
+	// face must not leave the next one waiting out the deadline on an idle tab.
+	if dash != nil {
+		dash.Close()
+	}
 	if mcpHTTP != nil {
 		if err := mcpHTTP.Shutdown(shutdownCtx); err != nil {
 			return fmt.Errorf("shutdown mcp: %w", err)
@@ -343,10 +357,7 @@ func run() error {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shutdown: %w", err)
 	}
-	// The dashboard goes last: its streams outlive a request until something tells them to stop,
-	// so Close runs first and Shutdown then finds no handler holding the listener open.
 	if webHTTP != nil {
-		dash.Close()
 		if err := webHTTP.Shutdown(shutdownCtx); err != nil {
 			return fmt.Errorf("shutdown dashboard: %w", err)
 		}

@@ -58,7 +58,10 @@ func (f *fakeService) ListEvents(ctx context.Context, flt app.EventFilter) (app.
 	if f.beforeList != nil {
 		f.beforeList()
 	}
-	evs, truncated := f.bus.Since(flt.Since)
+	// One read, the way the service asks: a fake that took the window and the newest sequence in
+	// two calls would mirror a shape production no longer has, and a test built on it would let
+	// that shape come back unseen.
+	evs, latest, truncated := f.bus.Snapshot(flt.Since)
 	// The service clamps a page to the caller's limit and then to its own maximum, which is the
 	// smaller of the two and defaults to 100 — the real service's numbers, because a fake that
 	// only honoured the caller's limit let a truncation path pass that production cannot reach.
@@ -69,7 +72,7 @@ func (f *fakeService) ListEvents(ctx context.Context, flt app.EventFilter) (app.
 	if len(evs) > limit {
 		evs = evs[:limit]
 	}
-	return app.EventPage{Events: evs, Truncated: truncated, Latest: f.bus.Latest()}, nil
+	return app.EventPage{Events: evs, Truncated: truncated, Latest: latest}, nil
 }
 
 func (f *fakeService) Subscribe(ctx context.Context) (*events.Subscription, error) {
@@ -297,6 +300,30 @@ func TestStreamClosesWhenTheBusClosesTheSubscription(t *testing.T) {
 	}
 	if !strings.Contains(string(body), `"reason":"bus_closed"`) {
 		t.Fatalf("the end frame does not say why the stream ended: %q", body)
+	}
+}
+
+// TestExposedNamesWhatReachesBeyondThisHost pins the judgement the start-up warning rests on: an
+// empty host is loopback, a loopback literal is not exposed, and anything a remote client could
+// connect to is.
+func TestExposedNamesWhatReachesBeyondThisHost(t *testing.T) {
+	for _, tc := range []struct {
+		addr string
+		want bool
+	}{
+		{":8080", false},
+		{"127.0.0.1:8080", false},
+		{"[::1]:8080", false},
+		{"localhost:8080", false},
+		{"0.0.0.0:8080", true},
+		{"192.0.2.10:8080", true},
+		{"[2001:db8::1]:8080", true},
+		{"dash.example.test:8080", true},
+		{"not-an-address", true},
+	} {
+		if got := Exposed(tc.addr); got != tc.want {
+			t.Errorf("Exposed(%q) = %v, want %v", tc.addr, got, tc.want)
+		}
 	}
 }
 
@@ -584,6 +611,101 @@ func TestStreamReplayDoesNotClaimAGapWhenThereIsNone(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(r.lines, "\n"), `"sequence":4`) {
 		t.Fatalf("the first frame was not the live event: %q", strings.Join(r.lines, "\n"))
+	}
+}
+
+// TestPageIsCompleteWithoutScripting holds the promise the page makes in its own markup: the
+// figures and both tables are server-rendered, and the live list is the only part that needs a
+// script. A read-only view that only shows its data once a script has run is not read-only from
+// the reader's side, and there is no way to notice the regression except by removing the script.
+func TestPageIsCompleteWithoutScripting(t *testing.T) {
+	// The page is given rows to render, so "both tables still complete" is a statement about
+	// content and not only about a caption: a body emptied into a script leaves the caption in
+	// place, and a test that only looked for the caption would stay green over it.
+	f := &fakeService{
+		bus: events.NewBus(8),
+		stats: app.Stats{
+			Total:         1234,
+			Blocked:       57,
+			CacheHitPct:   91.5,
+			Dropped:       3,
+			WindowSeconds: 900,
+			TopBlocked:    []app.NameCount{{Name: "ads.example", Count: 20}, {Name: "tracker.example", Count: 5}},
+		},
+		policies: app.PolicyPage{Policies: []policy.Policy{{
+			ID:    "pol_1",
+			Spec:  policy.PolicySpec{Name: "block the ad exchange"},
+			State: policy.PolicyActive,
+			Enforcement: policy.EnforcementStatus{
+				State: policy.EnforcementVerifiedBlocking,
+			},
+		}}},
+	}
+	srv := httptest.NewServer(newServer(t, f).Handler())
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read page: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+
+	// Everything the page shows without a script: four figures, two table headers, one caption.
+	scriptless := stripScripts(string(body))
+	// Each figure is asserted with its own value, because a label alone can be satisfied by
+	// something else on the page: "blocked" also appears in the table caption, so deleting the
+	// blocked counter would leave a label-only check green.
+	for _, want := range []string{
+		"<strong>1,234</strong><span>queries</span>",
+		"<strong>57</strong><span>blocked</span>",
+		"<strong>91.5%</strong><span>cache hits</span>",
+		"<strong>3</strong><span>telemetry dropped</span>",
+		"Policies, first",
+		// The rows themselves, which is what "still complete" has to mean.
+		"ads.example", "tracker.example", "block the ad exchange",
+	} {
+		if !strings.Contains(scriptless, want) {
+			t.Fatalf("the page without its script no longer carries %q", want)
+		}
+	}
+	// The rehearsal of what a reader without a script sees: the notice that says so.
+	if !strings.Contains(scriptless, "Live events need scripting") {
+		t.Fatalf("the page does not tell a reader without scripting what is missing")
+	}
+	// The page carries no control at all. The day it grows one, a control that cannot be reached
+	// from a keyboard or read by a screen reader is the thing this page must not acquire silently,
+	// so this assertion is where the missing checks are noticed.
+	for _, control := range []string{"<form", "<input", "<button", "<select", "<textarea"} {
+		if strings.Contains(scriptless, control) {
+			t.Fatalf("the page grew %s; a control must be labelled and reachable from a keyboard, "+
+				"so this test needs the assertions that say so", control)
+		}
+	}
+}
+
+// stripScripts removes script elements and their contents, which is what a browser does when
+// scripting is off.
+func stripScripts(page string) string {
+	var out strings.Builder
+	for {
+		start := strings.Index(page, "<script")
+		if start < 0 {
+			out.WriteString(page)
+			return out.String()
+		}
+		out.WriteString(page[:start])
+		end := strings.Index(page[start:], "</script>")
+		if end < 0 {
+			return out.String()
+		}
+		page = page[start+end+len("</script>"):]
 	}
 }
 
