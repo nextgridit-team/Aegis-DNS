@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -159,6 +160,91 @@ func TestContractVersionMatchesFixture(t *testing.T) {
 	if doc.Info.Version != fc.ContractVersion {
 		t.Fatalf("docs/openapi.json info.version = %q, fixture = %q", doc.Info.Version, fc.ContractVersion)
 	}
+}
+
+// contractVersionCarrier is one place the contract version is written, named as a reader would
+// find it. A version bump has to touch all of them, and the failure anyone remembers is the one
+// that says which of them still disagrees.
+type contractVersionCarrier struct {
+	name  string
+	value string
+	// err is set when the carrier could not be read at all: an unreadable carrier is a
+	// disagreement reported in the same message, not a reason to stop at the first one.
+	err error
+}
+
+// TestContractVersionAgreesAcrossAllCarriers compares every carrier of the contract version and
+// reports ALL of the disagreements at once.
+//
+// The existing assertions are kept: TestContractVersionMatchesFixture ties the code constant to the
+// route fixture and the OpenAPI document, and the capability test pins the manifest to the same
+// value. Each fails at its first mismatch, which is fine for a two-way comparison and not enough
+// for four: a bump that misses one carrier surfaces as whichever test ran first, and because the
+// fixtures are generated, a half-done bump can read as a drift error rather than a version error.
+// This test answers one question — do all four carry the same number — and answers it in one line.
+//
+// It reads the artefacts as data. Nothing here regenerates anything, so the same test runs in an
+// exported tree where three of the four carriers are the only copy of the number that exists.
+func TestContractVersionAgreesAcrossAllCarriers(t *testing.T) {
+	openapi := loadOpenAPI(t)
+	fixture := loadPublicContract(t)
+
+	var audit auditVersionCarrier
+	audit.Version, audit.err = readParityAuditVersion(parityAuditPath)
+
+	carriers := []contractVersionCarrier{
+		{name: "internal/api/routes.go ContractVersion (the reference)", value: api.ContractVersion},
+		{name: "docs/openapi.json info.version", value: openapi.Info.Version},
+		{name: "docs/public-contract/route-table.json contract_version", value: fixture.ContractVersion},
+		{name: "docs/public-contract/parity-audit.json contract_version", value: audit.Version, err: audit.err},
+	}
+
+	// The code constant is the reference the other three are expected to carry: it is the value the
+	// server reports, and a fixture that disagrees with it is stale regardless of which is "right".
+	want := carriers[0].value
+	if want == "" {
+		t.Fatal("internal/api/routes.go ContractVersion is empty: there is nothing for the carriers to agree with")
+	}
+
+	var bad []string
+	for _, c := range carriers[1:] {
+		switch {
+		case c.err != nil:
+			bad = append(bad, fmt.Sprintf("%s could not be read: %v", c.name, c.err))
+		case c.value != want:
+			bad = append(bad, fmt.Sprintf("%s = %q", c.name, c.value))
+		}
+	}
+	if len(bad) > 0 {
+		t.Fatalf("contract version %q is not carried everywhere (%d of %d carriers disagree): %s",
+			want, len(bad), len(carriers)-1, strings.Join(bad, "; "))
+	}
+}
+
+// parityAuditPath is the second published fixture: the route↔tool mapping, which carries the same
+// contract version as the route table so a regeneration that refreshed one is visible.
+const parityAuditPath = "../../docs/public-contract/parity-audit.json"
+
+// auditVersionCarrier exists so an unreadable fixture and a disagreeing one take the same path
+// through the report above.
+type auditVersionCarrier struct {
+	Version string
+	err     error
+}
+
+// readParityAuditVersion reads just the version out of the parity-audit fixture.
+func readParityAuditVersion(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	var fx struct {
+		ContractVersion string `json:"contract_version"`
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		return "", fmt.Errorf("not valid JSON: %w", err)
+	}
+	return fx.ContractVersion, nil
 }
 
 // upperMethod maps an OpenAPI path-item key to a method, or "" for x-* and parameters.
