@@ -14,10 +14,10 @@ package mcp
 // exported tree. This project refuses skips, so the facts they carry were moved into the fixtures
 // (ruling D75(a)) — same facts, public home, drift-guarded the same way as the route table.
 //
-// There is deliberately no Go mapping table. REVIEW-069's defect was a test that agreed with the
-// code because a human had retyped the same list on both sides; a mapping kept in Go beside a
-// mapping kept in markdown is that defect one level down. The generated audit is the link, and when
-// it goes stale the internal gate's regeneration diff says so.
+// There is deliberately no Go mapping table. A test that agrees with the code because a human retyped
+// the same list on both sides proves only that the retyping happened twice; a mapping kept in Go beside
+// a mapping kept in markdown is the same defect one level down. The generated audit is the link, and
+// when it goes stale the regeneration diff in the gate says so.
 //
 // The comparison lives in reconcile(), a pure function over lists. Nothing in it reads a file,
 // builds a router or registers a tool, so each direction is proved by the table test at the bottom
@@ -332,9 +332,10 @@ func TestParityAcrossFixtures(t *testing.T) {
 // TestParityCounts states the size of each side, so a fixture that silently loses half its rows is
 // a failure rather than a smaller comparison that still passes.
 //
-// The counts are the substance of REVIEW-112's N1: 29 routes face 27 tools plus 2 documented route
-// exemptions. Not "29 ↔ 29": two routes genuinely have no tool, and a test that demanded a tool for
-// each would have forced a second tool over one service method, which the registry forbids.
+// The counts are stated as they are, not as symmetry would like them: 29 routes face 27 tools plus two
+// documented route exemptions. Not "29 vs 29" - two routes genuinely have no tool, and a test that
+// demanded one for each would force a second tool over a single service method, which the registry
+// forbids.
 func TestParityCounts(t *testing.T) {
 	d, fx := auditDeclaration(t)
 	contract, _ := contractRoutes(t)

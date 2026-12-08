@@ -17,7 +17,7 @@ The gate derives its mode from the files present and prints it at the top of the
 the environment block, so you can tell what it checked before reading any result:
 
     gate tree: internal (contract sources present; drift check enabled)
-    gate tree: public  (docs/service-interfaces.md and docs/lanes/CONTRACT-VERSION.md absent; drift check NOT RUN)
+    gate tree: public  (docs/service-interfaces.md, docs/lanes/CONTRACT-VERSION.md and docs/lanes/PARITY-AUDIT.md absent; drift check NOT RUN)
 
 An **internal** checkout carries the contract document and the engine contract ledger, so the
 fixture can be regenerated and compared. A **public** checkout does not carry them, so
