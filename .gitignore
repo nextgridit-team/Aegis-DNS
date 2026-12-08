@@ -1,6 +1,4 @@
 # Build output
-/aegis-dns
-/aegisd
 /dist/
 
 # Test and coverage artifacts
@@ -22,3 +20,16 @@ coverage.*
 /.make-state/
 .worktrees/
 .gate/
+
+# `go build ./cmd/xxx` writes ./xxx into the working directory; only `go build ./cmd/...` writes nothing.
+# A compiled binary is not evidence and must not be committed: it drifts, it is not reproducible from
+# its own name, and every clone pays for it. The gate names its output with -o for exactly this reason.
+# One line per cmd/ target, because the binary lands at the root under the package's own name.
+/contractgen
+/aegis-dns
+/aegisctl
+/aegisd
+/genlist
+/gensnap
+/memprobe
+/stub-upstream
