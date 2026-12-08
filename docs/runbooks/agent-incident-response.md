@@ -70,6 +70,50 @@ What it creates, all under one `mktemp -d` root that the recipe removes when it 
   never dialled), DNS over UDP and DNS over TCP, and the stub upstream (UDP and TCP on one
   number).
 
+### Reading the page the daemon serves beside its API
+
+The drill does not start the dashboard, so nothing above reaches it. `aegisd` also serves a
+read-only page, off unless an address is given with `-web-addr`; an empty host is loopback, so this
+serves it on this machine only. The directory needs `snapshots` to exist before the daemon starts —
+publishing locks it rather than creating it, so a run started without it serves the page fine and
+fails later, at a distance, on the first publish.
+
+```
+install -d /tmp/aegis-page/snapshots
+go build -o /tmp/aegis-page/ ./cmd/aegisd
+/tmp/aegis-page/aegisd -addr 127.0.0.1:8080 -web-addr 127.0.0.1:8081 \
+  -db /tmp/aegis-page/aegis.db -snapshot-dir /tmp/aegis-page/snapshots \
+  -query-log-socket /tmp/aegis-page/q.sock
+```
+
+The build is the one `make drill` makes inside its own container for its scratch root; there is no
+packaged `aegisd` on the host, so build it from the tree you are reading and have a Go toolchain on
+the host, not only the Docker the rest of this document assumes. (The drill's own ports are chosen by
+the children — see the next section — while the two here are fixed, so check they are free first.)
+
+Expected, on stderr: `{"time":"…","level":"INFO","msg":"aegisd dashboard","addr":"127.0.0.1:8081"}`
+— the time field is elided here and in the other lines quoted below. A stock run also logs a warning
+about `/run/aegis/verify.sock` it cannot create unless it runs privileged; it concerns verification,
+not the page, and the page is unaffected. `GET http://127.0.0.1:8081/` then answers 200 with no
+credential. The body carries `Figures cover the
+last 900 seconds`, both tables — the names blocked most and `Policies, first 50 by name` — and the
+notice `Live events need scripting; the figures above do not.` With scripting off the figures and
+both tables are still rendered; only the event list stops, and the page says so.
+
+Three things the page is not. It is not audited: the page reads under a synthetic principal of its
+own holding the read scope, so opening it leaves no audit entry, and an audit trail is what the rest
+of this runbook is for. It is not authenticated: an address that reaches beyond this host logs
+`WARN dashboard reachable beyond this host and carries no credential of its own`, because the page
+shows blocked names and policy text to whoever can connect — put it behind an authenticating proxy
+or leave it on loopback. And it is not a second source of truth: every figure on it comes from the
+same `Stats` call `/api/v1/stats` answers with, so the two report one number at one instant rather
+than two that agree by construction. `dropped` counts records the query-log handoff lost and is
+cumulative, not windowed like the other three.
+
+**Reversal:** stop the daemon and `rm -rf /tmp/aegis-page`. The page keeps nothing of its own; what
+the directory holds is the database its own runs created — its size grows with what it records — the
+snapshot files a publish writes under `snapshots/`, and the query-log socket.
+
 ### How the drill assigns addresses
 
 The drill never reserves a port. Each child is handed `127.0.0.1:0`; its own bind chooses the
@@ -96,7 +140,8 @@ at once reads the same way from outside: the drill waits out the 20 s and prints
 with the child's own error at the top of the log it names. A pinned
 `--api-addr`, `--mcp-addr`, `--dns-addr` or `--upstream-addr` is used verbatim instead: it is
 checked for being free before any child starts, and a child that then cannot bind it fails at
-startup with its own log.
+startup with its own log. There is no drill flag for the dashboard address, because the drill never
+starts the page; `-web-addr` is `aegisd`'s own and is set only when the page is wanted.
 
 What it leaves behind: nothing, and that is measured rather than assumed — see "What it leaves
 on disk" for the numbers and for why `docker run --rm` is not what makes it true. `TMPDIR`
