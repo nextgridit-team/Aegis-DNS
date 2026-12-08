@@ -30,8 +30,10 @@ func scratchTree(t *testing.T, files map[string]string) (root, tracked string) {
 	if files == nil {
 		files = map[string]string{}
 	}
-	// Four files, all of them shipped paths: the two trees and the two docs entries of the
-	// allowlist. Callers override the bodies they care about.
+	// Four files, all of them shipped paths: two trees and two documents that ship. Callers
+	// override the bodies they care about. Nothing here is internal-only: the exclusion list names
+	// the internal documents one at a time, so a scratch tree that does not name one scans
+	// everything it tracks.
 	base := map[string]string{
 		"docs/openapi.json":  `{"openapi":"3.1.0"}`,
 		"docs/building.md":   "build notes",
@@ -277,14 +279,21 @@ func TestSurfaceIsTheTrackedSetNotASubset(t *testing.T) {
 
 // TestSurfacePartitionsTheTrackedSet asserts the equality the two counts exist for: every tracked
 // path is either scanned or excluded, so no file can fall outside both, and both numbers are
-// reported.
+// reported. It also asserts the IDENTITY of both sides, because a swap that keeps the counts - two
+// paths trading places between the lists - would otherwise pass: the excluded side is named per
+// enumerated entry, and the scanned side is checked path by path.
+//
+// The two scripts in one directory are the granularity proof: the transcript the list names is
+// excluded, and its neighbour in the same directory is scanned. A new script there trips the guard
+// and forces an explicit entry, which is the fail-closed direction.
 func TestSurfacePartitionsTheTrackedSet(t *testing.T) {
 	root, tracked := scratchTree(t, map[string]string{
-		"docs/status.md":                  "internal status note\n",
-		"docs/adr/0001-stack-choices.md":  "internal ruling\n",
-		".githooks/pre-commit":            "#!/bin/sh\n",
-		"scripts/transcripts/drive.sh":    "#!/bin/sh\n",
-		"docs/public-contract/fresh.json": "{}\n",
+		"docs/status.md":                      "internal status note\n",
+		"docs/adr/0001-stack-choices.md":      "internal ruling\n",
+		".githooks/pre-commit":                "#!/bin/sh\n",
+		"scripts/transcripts/deploy-drive.sh": "#!/bin/sh\n",
+		"scripts/transcripts/new-drive.sh":    "#!/bin/sh\n",
+		"docs/public-contract/fresh.json":     "{}\n",
 	})
 	hits, surface, err := scanForbidden(root, tracked)
 	if err != nil {
@@ -293,14 +302,142 @@ func TestSurfacePartitionsTheTrackedSet(t *testing.T) {
 	if len(hits) != 0 {
 		t.Fatalf("a clean tree produced hits: %s", hitLines(hits))
 	}
-	// Three shipped base files, plus the Makefile-shaped nothing here: the base four, minus
-	// docs/building.md and docs/openapi.json which are counted as shipped, plus the new
-	// public-contract file. The three internal docs and the two excluded trees are not.
-	if surface.Scanned != 5 || surface.Excluded != 4 {
-		t.Fatalf("surface = %+v, want 5 scanned (four base paths plus the new fixture) and 4 excluded (two docs, the hook, the transcript)", surface)
+	// The four base paths, the new public-contract fixture and the transcript the list does not
+	// name are scanned; the mapped status note, the mapped ADR directory, the hook and the named
+	// transcript are excluded.
+	if surface.Scanned != 6 || surface.Excluded != 4 {
+		t.Fatalf("surface = %+v, want 6 scanned and 4 excluded", surface)
 	}
-	if surface.Scanned+surface.Excluded != 9 {
-		t.Fatalf("scanned %d + excluded %d is not the nine tracked paths", surface.Scanned, surface.Excluded)
+	if surface.Scanned+surface.Excluded != 10 {
+		t.Fatalf("scanned %d + excluded %d is not the ten tracked paths", surface.Scanned, surface.Excluded)
+	}
+	for _, rel := range []string{
+		"docs/openapi.json", "docs/building.md", "docs/public-contract/fresh.json",
+		"scripts/transcripts/new-drive.sh",
+	} {
+		if !surface.carries(rel) {
+			t.Fatalf("%s is tracked and not internal-only but was not scanned", rel)
+		}
+	}
+	for _, rel := range []string{
+		"docs/status.md", "docs/adr/0001-stack-choices.md", ".githooks/pre-commit",
+		"scripts/transcripts/deploy-drive.sh",
+	} {
+		if surface.carries(rel) {
+			t.Fatalf("%s is on the internal-only list but was scanned", rel)
+		}
+	}
+	named := surface.summary()
+	for _, want := range []string{"docs/status.md (1)", "docs/adr (1)", ".githooks/pre-commit (1)", "scripts/transcripts/deploy-drive.sh (1)"} {
+		if !strings.Contains(named, want) {
+			t.Fatalf("the excluded side is not named per entry: %q does not contain %q", named, want)
+		}
+	}
+}
+
+// TestNewDocumentUnderDocsIsScanned is blocker 1's unit proof. A default exclusion - "everything
+// under docs/ that is not one of these four ships" - passed a full gate over a committed
+// docs/release-notes.md carrying a review identifier, because the rule excluded it without anyone
+// naming it. The surface has no default now, so the same file is read and its token fails.
+func TestNewDocumentUnderDocsIsScanned(t *testing.T) {
+	root, tracked := scratchTree(t, map[string]string{
+		"docs/release-notes.md": "shipped notes\n\nsee " + ref("REVIEW-", "146") + " for the change\n",
+	})
+	hits, surface, err := scanForbidden(root, tracked)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if surface.carries("docs/release-notes.md") == false {
+		t.Fatal("a new document under docs/ was excluded without being named: the guard still has a default")
+	}
+	if len(hits) != 1 {
+		t.Fatalf("hits = %d, want 1 in the new document: %s", len(hits), hitLines(hits))
+	}
+	if !strings.Contains(hits[0].File, "docs/release-notes.md") {
+		t.Fatalf("hit is in %s, want docs/release-notes.md", hits[0].File)
+	}
+}
+
+// TestExclusionWidenedOverAShippedPathIsRefused is the other half of blocker 1: the partition
+// assertion is satisfied by ANY exclusion rule, so the list has to be checked against something
+// that knows what ships. The pin is that record. Widening an entry until it swallows a tracked,
+// pinned path fails and names the path.
+func TestExclusionWidenedOverAShippedPathIsRefused(t *testing.T) {
+	root, tracked := scratchTree(t, map[string]string{
+		"docs/media/demo.md": "the still (" + ref("D", "40") + ")\n",
+	})
+	pin := writePin(t, map[string]vocabCounts{"docs/media/demo.md": {Rulings: 1}}, 1)
+
+	// The control: before the widening the pin matches the tree exactly.
+	failures, notes, err := checkVocabulary(root, pin, tracked)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(failures) != 0 {
+		t.Fatalf("the un-widened tree failed the pin: %v", failures)
+	}
+	if !strings.Contains(strings.Join(notes, "\n"), "matches the pin exactly") {
+		t.Fatalf("the un-widened tree did not report a match: %v", notes)
+	}
+
+	// One entry widened to cover a directory that holds a shipped, pinned document. It does not
+	// overlap another entry, so the list-shape check passes it and only the pin can catch it.
+	prev := append([]string(nil), vocabularyExcludedTrees...)
+	vocabularyExcludedTrees = append(vocabularyExcludedTrees, "docs/media")
+	defer func() { vocabularyExcludedTrees = prev }()
+
+	failures, _, err = checkVocabulary(root, pin, tracked)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(failures) == 0 {
+		t.Fatal("an exclusion widened over a pinned shipped path passed: widening a prefix is still a way around the guard")
+	}
+	if !strings.Contains(failures[0], "docs/media/demo.md") {
+		t.Fatalf("the failure does not name the path it swallowed: %v", failures)
+	}
+	if !strings.Contains(failures[0], "may not be widened") {
+		t.Fatalf("the failure does not say an exclusion may not be widened: %v", failures)
+	}
+}
+
+// TestExclusionCannotBeWidenedToDocs is the same widening one level up: the prefix the old rule
+// used cannot even be expressed, because it would overlap the entries under it.
+func TestExclusionCannotBeWidenedToDocs(t *testing.T) {
+	prev := append([]string(nil), vocabularyExcludedTrees...)
+	vocabularyExcludedTrees = append(vocabularyExcludedTrees, "docs")
+	defer func() { vocabularyExcludedTrees = prev }()
+
+	err := validateExclusions()
+	if err == nil {
+		t.Fatal(`the internal-only list accepted "docs": that is the default exclusion this change removed`)
+	}
+	if !strings.Contains(err.Error(), "overlap") {
+		t.Fatalf("the refusal does not say why %q would swallow its neighbours: %v", "docs", err)
+	}
+}
+
+// TestExclusionListRefusesADefaultShape: the list may not carry the shapes that exclude a whole
+// tree, and two entries may not overlap. Both are list defects no count can see.
+func TestExclusionListRefusesADefaultShape(t *testing.T) {
+	for _, bad := range []string{"", ".", "/", "docs/", "/docs", "docs//adr"} {
+		prev := append([]string(nil), vocabularyExcludedTrees...)
+		vocabularyExcludedTrees = append(vocabularyExcludedTrees, bad)
+		err := validateExclusions()
+		vocabularyExcludedTrees = prev
+		if err == nil {
+			t.Fatalf("the internal-only list accepted %q; that shape excludes a whole tree", bad)
+		}
+	}
+	prev := append([]string(nil), vocabularyExcludedTrees...)
+	vocabularyExcludedTrees = append(vocabularyExcludedTrees, "docs/adr/0001-stack-choices.md")
+	err := validateExclusions()
+	vocabularyExcludedTrees = prev
+	if err == nil {
+		t.Fatal("the internal-only list accepted an entry inside another entry; the outer one could then swallow it silently")
+	}
+	if err := validateExclusions(); err != nil {
+		t.Fatalf("the list as shipped does not validate: %v", err)
 	}
 }
 

@@ -1,8 +1,8 @@
 {
   "scope": [
-    "git-tracked (or the list make gate passes in), minus internal-only",
-    "excluded trees: .githooks/ scripts/transcripts/",
-    "docs/ ships only: docs/building.md docs/media/ docs/openapi.json docs/public-contract/"
+    "every tracked path: the git index, or the list make gate passes in from the host",
+    "minus the internal-only paths enumerated in cmd/contractgen/vocab.go",
+    "no default exclusion: a path is internal-only only by being named there"
   ],
   "total": 357,
   "files": {

@@ -55,17 +55,28 @@ record, a lane log or an internal ledger, so a file that names one is citing a d
 cannot have. The gate enforces that in two rules over **one surface**, and the surface is stated
 here because both rules must agree on what they grade.
 
-The surface is **every tracked path**, minus an enumerated internal-only list: the team's git hook,
-the scripted acceptance transcripts under `scripts/transcripts/`, and the documents under `docs/`
-that do not ship (of that directory only this file, `docs/media/`, `docs/openapi.json` and
-`docs/public-contract/` are published). The set itself is the git index, or under `make gate` the
-list the host hands the container — a linked worktree's git directory is outside the container's
-mount, so the question is asked where it can be answered. That is the repository's own answer to
-"what is in this tree": a new file joins the surface by existing, not by being added to a list, and
-a hand-picked subset is exactly what let a planted token sit in `Makefile` and pass. The guard
-asserts that the scanned and excluded counts add up to the tracked set and prints both, so no path
-can fall outside both lists unnoticed. Nothing here reads an internal document or needs one to
-exist, so the same surface is graded in both tree modes.
+The surface is **every tracked path**, minus an internal-only list that names each excluded path:
+the internal contract documents, the ruling, acceptance and lane records, the status notes, the
+team's git hook and the scripted acceptance transcript. Every other path ships, `docs/` included —
+there is **no default exclusion**, so a new document under `docs/` is scanned the moment it exists
+and has to be either clean or named in that list by hand. A directory is named there only where the
+collection grows by round (the lane records, the acceptance records, the ADRs); a single document is
+named as a document. The set itself is the **git index**, which is what the next commit will carry,
+or under `make gate` the list the host hands the container — a linked worktree's git directory is
+outside the container's mount, so the question is asked where it can be answered. That is the
+repository's own answer to "what is in this tree": a new file joins the surface by existing, not by
+being added to a list, and a hand-picked subset is exactly what let a planted token sit in
+`Makefile` and pass.
+
+The guard asserts that the scanned and excluded counts add up to the tracked set, prints both, and
+prints the excluded side **by name, per entry** — a count alone cannot tell a new internal document
+from a new shipped one, since both turn `203 of 203` into `203 of 204`. That partition assertion
+cannot say *where* the line falls: it holds for any exclusion rule at all, including one widened to
+`docs/`. So the second check is the pin: a path the ratchet pin records as shipped, that this tree
+tracks and the exclusion did not read, fails the gate. Widening an entry over a shipped document
+therefore fails and names the document, and widening one over a directory that carries no pinned
+reference is visible in the printed excluded list. Nothing here reads an internal document or needs
+one to exist, so the same surface is graded in both tree modes.
 
 1. **Forbidden, with no allowance.** A review identifier (the `REVIEW-` prefix followed by a
    number), a lane-log name, or a reference into the internal lane directory fails the gate on a

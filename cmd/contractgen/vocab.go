@@ -22,16 +22,31 @@ package main
 // trees, two documents) and certified a tree it had not looked at: a token planted in the Makefile
 // passed, because the four-path subset was not the 201 tracked paths and it excluded the
 // highest-churn file in the repository. So the surface is the repository's own answer to "what is
-// in this tree" - `git ls-files`, or the list `make gate` hands the container from the host,
-// because a linked worktree's .git is outside the mount - minus the internal-only documents
-// enumerated below. scanVocabulary and scanForbidden both walk that one list, through walkShipped.
+// in this tree" - `git ls-files` (the index, which is the set the next commit carries), or the
+// list `make gate` hands the container from the host, because a linked worktree's .git is outside
+// the mount - minus the internal-only paths enumerated below. scanVocabulary and scanForbidden
+// both walk that one list, through walkShipped.
 //
-// WHY THE EXCLUSION IS A RULE AND NOT A LIST: the internal directory's own name is one of the
-// forbidden tokens (rule 1), so a shipped file that enumerated the excluded paths would trip the
-// prohibition it is implementing. It is stated instead as three named trees plus an allowlist of
-// the documents under docs/ that ship: a new internal document needs no entry, and a new document
-// that DOES ship has to be added here. That addition is visible, because every green run prints
-// both counts - scanned and excluded - and the two are asserted to be exactly the tracked set.
+// WHY THE EXCLUSION IS NAMED ONE PATH AT A TIME, AND WHY THAT IS THE RULE: the internal directory's
+// own name is one of the forbidden tokens (rule 1), so a shipped file that wrote the excluded
+// paths out as literals would trip the prohibition it is implementing; they are assembled from
+// pieces for that reason and no other. But the SHAPE of the list is the whole rule, and the shape
+// is what this guard got wrong twice. A default exclusion - "every path under docs/ that is not
+// one of these four" - is still a subset guard: a committed docs/release-notes.md carrying a
+// review identifier was excluded BY RULE without being named, and a full gate passed over it. So
+// there is no default. A path is internal-only because an entry below names it; every other path
+// in the tree, a new document under docs/ included, is scanned. A directory is named only where
+// the collection grows by round and not by decision (the lane records, the acceptance records, the
+// ADRs); a single document is named as a document.
+//
+// WHAT THE PARTITION ASSERTION CANNOT DO is decide WHERE the line falls: scanned + excluded equals
+// the tracked set for any exclusion rule at all, including one widened to "docs". So the pin is the
+// second check (checkVocabulary): a path the ratchet pin records as shipped, that this tree tracks
+// and the exclusion did not read, is a failure. That is what makes widening an entry toward the
+// root fail loudly instead of quietly moving a hundred documents to the excluded side. The one case
+// left over is an entry widened over a directory that carries no pinned reference; that one is
+// caught by the excluded side being printed BY NAME on every run that excludes anything, so a
+// widened entry costs a line in the log rather than a green.
 //
 // WHAT THE SURFACE DOES NOT DEPEND ON: no manifest, no internal document, nothing an exported tree
 // lacks. A public and an internal tree of the same revision produce the same surface for every
@@ -55,46 +70,87 @@ import (
 
 // The shipped surface, as rules over the tracked set. See the SCOPE note above.
 var (
-	// vocabularyExcludedTrees are tracked trees that are internal process and never ship: the
-	// team's git hook (the published package installs none) and the scripted acceptance
-	// transcripts that `make compose-smoke` looks for.
-	vocabularyExcludedTrees = []string{".githooks/", "scripts/transcripts/"}
+	// vocabularyExcludedPaths are the internal-only documents, named one tracked path at a time.
+	// They live under docs/ beside documents that DO ship, so none of them may be named as a
+	// directory: that is the default-exclude shape, one level down.
+	vocabularyExcludedPaths = []string{
+		"docs/architecture.md",
+		"docs/benchmarks.md",
+		"docs/feed-risk-register.md",
+		"docs/milestones.md",
+		"docs/service-interfaces.md",
+		"docs/status.md",
+		".githooks/pre-commit",
+		"scripts/transcripts/deploy-drive.sh",
+	}
 
-	// vocabularyShippedDocs is every documentation path that ships. A tracked path under docs/
-	// that is not one of these is internal process: the contract documents, the ruling records,
-	// the acceptance records, the lane records and the status notes all live there and none of
-	// them ship. The public-contract and media directories are listed whole, so a new fixture or
-	// a new asset is in scope without an edit here.
-	vocabularyShippedDocs = []string{"docs/building.md", "docs/media/", "docs/openapi.json", "docs/public-contract/"}
+	// vocabularyExcludedTrees are whole directories that are internal process and never ship, and
+	// they are named because the collection grows by round rather than by decision: one lane
+	// record, one acceptance record or one ADR per round would otherwise need an edit here, and an
+	// entry that has to be typed by hand every round is an entry that gets widened instead. Each is
+	// matched on a path-component boundary - the directory itself, or the directory plus "/" - and
+	// never as a bare string prefix, so naming the lane records does not also name
+	// docs/lanesmith.md. The internal directory's name is assembled from pieces because it is one
+	// of the tokens rule 1 forbids and this file is inside the surface it grades.
+	vocabularyExcludedTrees = []string{
+		"docs/acceptance",
+		"docs/adr",
+		"docs" + "/" + "lanes",
+	}
 
-	// vocabularySurface is what the fixture records as its scope. A copy of the tracked set in
-	// the pin would be a second list to keep in step, which is the defect this replaced, so the
-	// pin records the rule and the gate measures the set.
+	// vocabularySurface is what the fixture records as its scope. A copy of the tracked set in the
+	// pin, or a copy of the exclusion list in the pin, would be a second list to keep in step -
+	// which is the defect this replaced - so the pin records the rule and the gate measures the
+	// set. It also may not name the excluded directories: this file ships, and one of them is a
+	// forbidden token.
 	vocabularySurface = []string{
-		"git-tracked (or the list make gate passes in), minus internal-only",
-		"excluded trees: " + strings.Join(vocabularyExcludedTrees, " "),
-		"docs/ ships only: " + strings.Join(vocabularyShippedDocs, " "),
+		"every tracked path: the git index, or the list make gate passes in from the host",
+		"minus the internal-only paths enumerated in cmd/contractgen/vocab.go",
+		"no default exclusion: a path is internal-only only by being named there",
 	}
 )
 
-// internalOnly reports whether a tracked path is internal process and never ships. It is total: a
-// path is either shipped or internal-only, never both and never neither, which is what lets the
-// scan assert that scanned + excluded is the tracked set.
-func internalOnly(rel string) bool {
-	for _, tree := range vocabularyExcludedTrees {
-		if strings.HasPrefix(rel, tree) {
-			return true
+// exclusionFor returns the enumerated entry that makes a tracked path internal-only, and reports
+// whether there is one. It is total - every path is either shipped or internal-only, never both and
+// never neither, which is what lets the scan assert that scanned + excluded is the tracked set - and
+// it has NO default: a path no entry names is shipped, whether or not it sits beside one that is.
+func exclusionFor(rel string) (string, bool) {
+	for _, p := range vocabularyExcludedPaths {
+		if rel == p {
+			return p, true
 		}
 	}
-	if !strings.HasPrefix(rel, "docs/") {
-		return false
-	}
-	for _, shipped := range vocabularyShippedDocs {
-		if rel == shipped || (strings.HasSuffix(shipped, "/") && strings.HasPrefix(rel, shipped)) {
-			return false
+	for _, dir := range vocabularyExcludedTrees {
+		if rel == dir || strings.HasPrefix(rel, dir+"/") {
+			return dir, true
 		}
 	}
-	return true
+	return "", false
+}
+
+// validateExclusions refuses a list that cannot fail closed. The partition assertion below holds for
+// any exclusion rule at all, including one that names the repository root, so the list's shape is
+// checked here rather than inferred from counts: an entry is a tracked path or a directory with no
+// leading or trailing separator, and no two entries may overlap, because a path excluded by two
+// entries lets either one be widened without the logs showing a path appear from nowhere.
+func validateExclusions() error {
+	entries := make([]string, 0, len(vocabularyExcludedPaths)+len(vocabularyExcludedTrees))
+	entries = append(entries, vocabularyExcludedPaths...)
+	entries = append(entries, vocabularyExcludedTrees...)
+	seen := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e == "" || e == "." || e == "/" || strings.HasPrefix(e, "/") || strings.HasSuffix(e, "/") ||
+			strings.Contains(e, "//") || strings.Contains(e, "..") {
+			return fmt.Errorf("the internal-only list names %q: an entry is a tracked path or a directory written without a leading or trailing separator, because a bare separator excludes a whole tree", e)
+		}
+		for _, prev := range seen {
+			if prev == e || strings.HasPrefix(e, prev+"/") || strings.HasPrefix(prev, e+"/") {
+				return fmt.Errorf("the internal-only list names %q and %q, which overlap: one path would be excluded twice and widening either entry would be invisible in the counts", e, prev)
+			}
+		}
+		seen = append(seen, e)
+	}
+	return nil
 }
 
 // trackedPaths is the repository's answer to "what is in this tree", sorted. A list passed in wins
@@ -162,9 +218,11 @@ type vocabFixture struct {
 	Files map[string]vocabCounts `json:"files"`
 }
 
-// surfaceScan is what one walk measured: the tracked paths it read and the tracked paths it left
-// out because they are internal-only. Both are printed and both are checked against the tracked
-// set, so "scanned 199" is never mistaken for the whole tree.
+// surfaceScan is what one walk measured: the tracked paths it read, the tracked paths it left out
+// because they are internal-only, and which enumerated entry left each one out. Both counts are
+// printed and checked against the tracked set, so "199 scanned" is never mistaken for the whole
+// tree, and the excluded paths are named per entry, so a new internal document and a new shipped
+// one do not both read as "one more excluded".
 type surfaceScan struct {
 	Scanned  int
 	Excluded int
@@ -172,10 +230,34 @@ type surfaceScan struct {
 	// references all went away (a fall, which must fail) from a pinned file this tree does not
 	// carry (not on the surface, which is a different thing).
 	paths map[string]bool
+	// tracked is the set the walk was handed, so a later check can ask whether a path the pin
+	// records as shipped was tracked here and still not read (checkVocabulary).
+	tracked map[string]bool
+	// excludedBy is how many paths each enumerated entry excluded, so the excluded side can be
+	// printed by name and not only by size.
+	excludedBy map[string]int
 }
 
 // carries reports whether this tree scanned the path.
 func (s surfaceScan) carries(rel string) bool { return s.paths[rel] }
+
+// summary renders the excluded side by name. A count alone cannot tell a new internal document from
+// a new shipped one - both turn "203 of 203" into "203 of 204" - so every run that excludes
+// anything says which entry excluded how many paths. An entry that excludes nothing in this tree is
+// omitted: a public tree legitimately carries none of the internal documents.
+func (s surfaceScan) summary() string {
+	names := make([]string, 0, len(s.excludedBy))
+	for name, n := range s.excludedBy {
+		if n > 0 {
+			names = append(names, fmt.Sprintf("%s (%d)", name, n))
+		}
+	}
+	sort.Strings(names)
+	if len(names) == 0 {
+		return ""
+	}
+	return strings.Join(names, ", ")
+}
 
 // walkShipped enumerates the shipped surface and hands each file's bytes to visit, once. It is the
 // single place the surface is realised, so both rules grade the same files. Nothing is filtered
@@ -183,14 +265,19 @@ func (s surfaceScan) carries(rel string) bool { return s.paths[rel] }
 // be a guard with a hole shaped like itself, and binary assets are scanned as bytes for the same
 // reason - the walk has no opinion about types.
 func walkShipped(root, tracked string, visit func(rel string, body []byte)) (surfaceScan, error) {
+	if err := validateExclusions(); err != nil {
+		return surfaceScan{}, err
+	}
 	paths, err := trackedPaths(root, tracked)
 	if err != nil {
 		return surfaceScan{}, err
 	}
-	surface := surfaceScan{paths: map[string]bool{}}
+	surface := surfaceScan{paths: map[string]bool{}, tracked: map[string]bool{}, excludedBy: map[string]int{}}
 	for _, rel := range paths {
-		if internalOnly(rel) {
+		surface.tracked[rel] = true
+		if entry, excluded := exclusionFor(rel); excluded {
 			surface.Excluded++
+			surface.excludedBy[entry]++
 			continue
 		}
 		body, err := os.ReadFile(filepath.Join(root, rel))
@@ -340,7 +427,12 @@ func checkVocabulary(root, pinPath, tracked string) (failures []string, notes []
 		seen[p] = true
 	}
 	offSurface := 0
+	pinned := make([]string, 0, len(pin.Files))
 	for p := range pin.Files {
+		pinned = append(pinned, p)
+	}
+	sort.Strings(pinned)
+	for _, p := range pinned {
 		switch {
 		case seen[p]:
 		case surface.carries(p):
@@ -351,6 +443,23 @@ func checkVocabulary(root, pinPath, tracked string) (failures []string, notes []
 		}
 	}
 	sort.Strings(paths)
+
+	// The exclusion rule may not swallow a path the pin records as shipped. The partition assertion
+	// in walkShipped holds for ANY exclusion rule - scanned + excluded is the tracked set even if
+	// the rule named the repository root - so it cannot say where the line falls and was never
+	// meant to. This can: the pin is the record of what ships with a ruling reference in it, and a
+	// pinned path this tree tracks but did not read means an entry was widened over a shipped
+	// document. It fails here rather than printing falls, because nothing was swept.
+	excludedShipped := 0
+	for _, p := range pinned {
+		if surface.tracked[p] && !surface.carries(p) {
+			excludedShipped++
+			failures = append(failures, fmt.Sprintf("%s: the pin records this path as shipped and this tree tracks it, but the internal-only list excluded it from the scan - an exclusion entry may not be widened over a document the pin counts", p))
+		}
+	}
+	if excludedShipped > 0 {
+		return failures, notes, nil
+	}
 
 	moved, falls := false, 0
 	for _, p := range paths {
@@ -408,8 +517,15 @@ func runVocabulary(root, outPath, checkPath, tracked string) error {
 		}
 		failures = append(failures, ratchet...)
 		if len(hits) == 0 {
-			notes = append([]string{fmt.Sprintf("ok: no forbidden vocabulary in %d of %d tracked paths (%d internal-only excluded; review identifiers, lane-log names, lane paths)",
-				surface.Scanned, surface.Scanned+surface.Excluded, surface.Excluded)}, notes...)
+			line := []string{fmt.Sprintf("ok: no forbidden vocabulary in %d of %d tracked paths (%d internal-only excluded; review identifiers, lane-log names, lane paths)",
+				surface.Scanned, surface.Scanned+surface.Excluded, surface.Excluded)}
+			// The identity of the excluded side, not just its size: a new internal document and a
+			// new shipped one both read as "+1 excluded" in the line above, and only this line can
+			// tell a reader which one moved.
+			if named := surface.summary(); named != "" {
+				line = append(line, "internal-only, by enumerated entry: "+named)
+			}
+			notes = append(line, notes...)
 		}
 		for _, n := range notes {
 			_, _ = fmt.Fprintln(os.Stdout, n)
