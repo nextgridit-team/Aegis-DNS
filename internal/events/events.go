@@ -201,6 +201,22 @@ func (b *Bus) deliver(s *Subscription, ev Event) {
 func (b *Bus) Since(after uint64) ([]Event, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.sinceLocked(after)
+}
+
+// Snapshot is Since with the newest sequence read under the same lock. A caller comparing what it
+// received against what exists needs both from one instant, or a publish that lands between two
+// reads looks like a gap that was never there: the count of events after a cursor is only
+// meaningful against the sequence the same read reached.
+func (b *Bus) Snapshot(after uint64) ([]Event, uint64, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	evs, truncated := b.sinceLocked(after)
+	return evs, b.next - 1, truncated
+}
+
+// sinceLocked is Since's body, for callers already holding the lock.
+func (b *Bus) sinceLocked(after uint64) ([]Event, bool) {
 	if len(b.ring) == 0 {
 		return nil, false
 	}
@@ -215,7 +231,8 @@ func (b *Bus) Since(after uint64) ([]Event, bool) {
 }
 
 // Latest is the sequence of the most recently published event, zero when nothing has been
-// published yet.
+// published yet. A caller that also wants the retained window should use Snapshot: two reads are
+// two instants.
 func (b *Bus) Latest() uint64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()

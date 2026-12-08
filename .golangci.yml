@@ -40,3 +40,13 @@ linters:
             # dns.ClientResolver, never by importing the clients package.
             - pkg: "github.com/nextgridit-team/aegis-dns/internal/clients"
               desc: "ADR-0002 rule 8: dns declares ClientResolver; it must not import clients"
+
+        # The dashboard reads the running system through the application service layer. It names
+        # the calls it may make as interfaces of its own, and it must not reach past them to
+        # storage: a page holding a storage handle could write, and no interface would record it.
+        dashboard-reads-through-app:
+          files:
+            - "**/internal/web/**"
+          deny:
+            - pkg: "github.com/nextgridit-team/aegis-dns/internal/storage"
+              desc: "the dashboard reads events and policies through the service layer, never from storage"
