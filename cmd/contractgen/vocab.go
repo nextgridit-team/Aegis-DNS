@@ -574,7 +574,7 @@ func checkVocabulary(root, pinPath, tracked string) (failures []string, notes []
 		// a shipped document. It fails here rather than printing falls, because nothing was swept.
 		if entry, excluded := exclusionFor(p); surface.tracked[p] && excluded {
 			excludedShipped++
-			failures = append(failures, fmt.Sprintf("%s: the pin records this path as shipped and this tree tracks it, but the internal-only entry %q excluded it from the scan - an exclusion entry may not be widened over a document the pin counts", p, entry))
+			failures = append(failures, fmt.Sprintf("%s: the pin records this path as shipped and this tree tracks it, but the internal-only entry %q excluded it from the scan - an exclusion entry may not be widened over a document the pin counts; remove %q from vocabularyExcludedPaths in cmd/contractgen/vocab.go so the file is scanned again", p, entry, entry))
 			widened = append(widened, fmt.Sprintf("entry %q covers %s", entry, p))
 			continue
 		}

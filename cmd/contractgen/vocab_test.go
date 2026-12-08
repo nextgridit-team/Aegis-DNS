@@ -480,6 +480,14 @@ func TestExclusionWidenedOverAShippedPathIsRefused(t *testing.T) {
 	if !strings.Contains(failures[0], "may not be widened") {
 		t.Fatalf("the failure does not say an exclusion may not be widened: %v", failures)
 	}
+	// The remedy, in the message: the vanished failure next door says what to do (restore it, or
+	// regenerate the pin in the change that removes it), so this one has to as well - and it has
+	// to name the list the entry lives in, because "remove the entry" is unactionable without it.
+	for _, want := range []string{`remove "docs/media" from vocabularyExcludedPaths`, "cmd/contractgen/vocab.go"} {
+		if !strings.Contains(failures[0], want) {
+			t.Fatalf("the failure %q does not carry the remedy %q", failures[0], want)
+		}
+	}
 
 	// The run's last line must name the rule that failed. It used to say "vocabulary ratchet: 1
 	// count(s) moved away from the pin", which describes a measurement that did not move.
