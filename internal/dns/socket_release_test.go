@@ -44,14 +44,18 @@ func rebindPort(proto Protocol, addr string) error {
 //   - the query was actually in flight when Shutdown returned, so the overrun subtest
 //     exercised the override path and not the clean one;
 //   - Shutdown still reports the deadline — a "fix" that returned nil in order to close
-//     sockets would break the exit status the binary derives from this return value, and
-//     fails here;
+//     sockets fails here, because this return value is the reported outcome. It is not
+//     what sets the binary's exit status: that comes from counting what is still in flight
+//     after Shutdown returns, so a swallowed overrun would still exit 1 while losing the
+//     reason;
 //   - the same port rebinds on the same transport.
 //
 // TCP is driven as well as UDP because the two are independently wired (a PacketConn and
-// a Listener): a UDP-only rebind passes while TCP leaks. The clean case sits in the same
-// table because the release is one shared step — when it breaks, both must fail, and that
-// is what shows the test covers the shared guard rather than one branch of it.
+// a Listener): a UDP-only rebind passes while TCP leaks. The clean subtests pin the nil
+// return and the TCP clean release. They do not prove coverage of the explicit close: with
+// every other release removed, udp-clean still passes, because UDP has a deferred close
+// that runs after the handler returns. A passing clean case is therefore not evidence that
+// the shared guard was exercised — the overrun cases are.
 func TestShutdownReleasesListeningSockets(t *testing.T) {
 	const drainTimeout = time.Second // smallest value limits.drain_timeout accepts (config/load.go:176)
 
