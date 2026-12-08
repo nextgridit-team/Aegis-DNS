@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Aegis DNS management API",
-    "version": "1.0.61",
+    "version": "1.0.62",
     "description": "The REST face of the single app.Services layer (ADR-0003, D68(a)). Every route here has exactly one service method behind it, and MCP exposes the same methods."
   },
   "servers": [
@@ -2168,6 +2168,7 @@
       "get": {
         "operationId": "listPolicies",
         "summary": "List policies",
+        "description": "List policies. An expired temporary policy is returned with state active and contributes no rules, so a client that keys on state alone sees less than the resolver does: compare expires_at with the clock, and expect two rows that both read active for a name whose live holder is not the expired one.",
         "tags": [
           "policies"
         ],
@@ -2316,7 +2317,8 @@
           {
             "bearerAuth": []
           }
-        ]
+        ],
+        "description": "Create a policy. A body with a ttl and incident_id creates a temporary policy, which is active on creation in any mode \u2014 the respond fast path includes enforce, so a responder can block immediately for the TTL (clamped by policy.max_temp_ttl). Without a ttl the policy is permanent; an enforce permanent policy is stored pending_approval until a second admin approves it."
       }
     },
     "/api/v1/policies/preview": {
