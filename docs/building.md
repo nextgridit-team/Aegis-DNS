@@ -129,8 +129,8 @@ one to exist, so the same surface is graded in both tree modes.
    and quotes them all, whether the writer joined them with punctuation or with the word that
    belongs between the last two, with or without the comma a careful writer puts before it. The
    cost is stated rather than hidden: a sentence that puts the word in front of "200 lines" is
-   refused, because 200 is inside the range. A rule that
-   cannot tell a count from a citation has to pick one.
+   refused, because 200 is inside the range. A rule that cannot tell a count from a citation has to
+   pick one.
 2. **Ratcheted.** Ruling references (`Dnn`, `ADR-nnnn`) are usually a parenthesis after a sentence
    that already states the rule, and no grep can tell that from a citation the sentence depends on.
    So they are counted per file against `docs/public-contract/vocabulary-ratchet.json`: a count
