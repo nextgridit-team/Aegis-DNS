@@ -593,10 +593,13 @@ func checkVocabulary(root, pinPath, tracked string) (failures []string, notes []
 	}
 	sort.Strings(paths)
 
-	if excludedShipped > 0 || vanished > 0 {
-		return failures, nil, widened, nil
-	}
-
+	// Both sides of an accounting failure are reported in one run, and the arrival side is why.
+	// This used to return here when a pinned path had vanished, which told a rename - or a pin
+	// whose path was mistyped - as a simple disappearance, and told it with advice ("restore it")
+	// that is wrong in two of the three cases. The comparison below is over the paths this tree
+	// still answers for, so it prints the new spelling's "count rose from 0 to N (pin 0)" beside
+	// the vanished line: together they read "this moved", which is the diagnosis an operator needs
+	// and the one piece of evidence the early return suppressed.
 	moved, falls := false, 0
 	for _, p := range paths {
 		was, is := pin.Files[p], actual[p]
@@ -618,7 +621,7 @@ func checkVocabulary(root, pinPath, tracked string) (failures []string, notes []
 			}
 		}
 	}
-	if !moved {
+	if !moved && len(failures) == 0 {
 		notes = append(notes, fmt.Sprintf("ok: the tree matches the pin exactly (%d references, pinned %d, falls %d)", total, pin.Total, falls))
 	}
 	return failures, notes, widened, nil

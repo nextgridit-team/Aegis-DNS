@@ -176,6 +176,54 @@ func TestPinnedPathThatVanishedFails(t *testing.T) {
 	}
 }
 
+// TestRenameReportsBothSides: a rename, a deletion and a mistyped pin all look alike from the
+// vanished side - and the one line that tells them apart is the arrival side. A rename must produce
+// the vanished line for the old path AND the "count rose from 0" line for the new one, in one run:
+// together they are the diagnosis, and stopping at the first is what made the message read
+// "restore a file that has moved".
+func TestRenameReportsBothSides(t *testing.T) {
+	refs := ref("D", "40") + "\n" + ref("D", "71") + "\n" + ref("ADR-", "0001") + "\n"
+	for _, c := range []struct {
+		name string
+		pin  map[string]vocabCounts
+		body map[string]string
+	}{
+		{"a rename",
+			map[string]vocabCounts{"docs/openapi.json": {Rulings: 2, ADRs: 1}},
+			map[string]string{"docs/openapi-v2.json": refs}},
+		{"a pin whose path is mistyped",
+			map[string]vocabCounts{"docs/openapi.jsoN": {Rulings: 2, ADRs: 1}},
+			map[string]string{"docs/openapi.json": refs}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// The names the list carries are the case's own files, taken BEFORE scratchTree:
+			// it merges its placeholder documents into the map it is handed, and this case is
+			// about a path the tree does NOT carry.
+			names := make([]string, 0, len(c.body))
+			for rel := range c.body {
+				names = append(names, rel)
+			}
+			root, _ := scratchTree(t, c.body)
+			sort.Strings(names)
+			tracked := filepath.Join(t.TempDir(), "tracked")
+			if err := os.WriteFile(tracked, []byte(strings.Join(names, "\x00")+"\x00"), 0o644); err != nil {
+				t.Fatalf("write tracked list: %v", err)
+			}
+			failures, _, _, err := checkVocabulary(root, writePin(t, c.pin, 3), tracked)
+			if err != nil {
+				t.Fatalf("check: %v", err)
+			}
+			joined := strings.Join(failures, "\n")
+			if !strings.Contains(joined, "this tree does not carry it") {
+				t.Fatalf("the vanished side is missing: %v", failures)
+			}
+			if !strings.Contains(joined, "count rose from 0 to") {
+				t.Fatalf("the arrival side is missing, so a rename reads as a disappearance: %v", failures)
+			}
+		})
+	}
+}
+
 // TestPinnedPathOnASweptTreeStillMatches: the control for the check above. A pin that describes the
 // tree exactly - every pinned path present, every count equal - still passes, so the new failure is
 // about absence and not about pinning at all.
