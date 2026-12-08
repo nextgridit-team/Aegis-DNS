@@ -102,7 +102,7 @@ as a production sign-off.
 
 [![Watch the 20-second DNS filtering walkthrough](docs/media/dns-demo-poster.png)](docs/media/dns-demo.mp4)
 
-[Watch the walkthrough (MP4)](docs/media/dns-demo.mp4) · [Read the transcript](docs/media/dns-demo.md)
+[Watch the narrated walkthrough (MP4)](docs/media/dns-demo.mp4) · [Read the transcript](docs/media/dns-demo.md) · [Download subtitles](docs/media/dns-demo.srt)
 
 ## How a question travels
 

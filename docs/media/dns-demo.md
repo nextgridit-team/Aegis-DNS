@@ -1,6 +1,6 @@
 # Aegis DNS filtering walkthrough
 
-The 20-second silent clip reproduces terminal output captured from [the tested GitHub revision](https://github.com/nextgridit-team/Aegis-DNS/commit/73fd77283a6bfeeadbbf4cb3661728fa0a39b23a). It uses two synthetic names. `$DNS` and `$PORT` stand for the test endpoint.
+The 20-second walkthrough narrated by Lenore reproduces terminal output captured from [the tested GitHub revision](https://github.com/nextgridit-team/Aegis-DNS/commit/73fd77283a6bfeeadbbf4cb3661728fa0a39b23a). It uses two synthetic names. `$DNS` and `$PORT` stand for the test endpoint.
 
 | Time | DNS question | Observed answer |
 | --- | --- | --- |
@@ -10,3 +10,12 @@ The 20-second silent clip reproduces terminal output captured from [the tested G
 | 15–20 s | Repeat the blocked query over TCP. | `NXDOMAIN`. |
 
 [Run the same checks locally](../../README.md#try-the-resolver).
+
+## Spoken narration
+
+- 0.1s — Over UDP, the first name resolves to the test address.
+- 5.1s — A local rule blocks the second name.
+- 10.1s — Switch to TCP. The allowed name still resolves.
+- 15.1s — The same rule blocks the second name on both transports.
+
+[Download the narration subtitles](dns-demo.srt).

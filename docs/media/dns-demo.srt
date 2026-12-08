@@ -1,0 +1,18 @@
+1
+00:00:00,120 --> 00:00:03,793
+Over UDP, the first name resolves to the
+test address.
+
+2
+00:00:05,120 --> 00:00:07,192
+A local rule blocks the second name.
+
+3
+00:00:10,120 --> 00:00:13,420
+Switch to TCP. The allowed name still
+resolves.
+
+4
+00:00:15,120 --> 00:00:18,277
+The same rule blocks the second name on both
+transports.
