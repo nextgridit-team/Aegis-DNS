@@ -23,13 +23,16 @@ the environment block, so you can tell what it checked before reading any result
 The public line names the sources by role rather than by path on purpose: this is a published
 gate printing it, and those paths point at internal documents a public reader cannot have.
 
-An **internal** checkout carries the contract document and the engine contract ledger, so the
-fixture can be regenerated and compared. A **public** checkout does not carry them, so
-regeneration drift is not checked there - the gate says so explicitly rather than skipping
-silently. Everything else runs in both modes.
+An **internal** checkout carries all three internal contract documents — the contract document, the
+engine contract ledger and the parity audit the two public fixtures are generated from — so they can
+be regenerated and compared. A **public** checkout carries none of them, so regeneration drift is
+not checked there - the gate says so explicitly rather than skipping silently. Everything else runs
+in both modes.
 
-A tree with exactly one of those two files is **partial**. The gate fails: a tree that carries
-either source must carry both.
+The three are all-or-none. A tree carrying one or two of them is **partial**, and the gate fails
+before it picks a mode: a tree that carries any of the three must carry all three, because the parity
+fixture is generated from the audit, and a fixture built from two of three inputs would grade a
+document against half of itself. `contractgen -tree-mode` says which role is missing.
 
 ## The public route fixture
 
