@@ -259,7 +259,7 @@ if [ -n "$tracked_list" ] || [ -n "$git_dir" ]; then
 	provenance_bad=""
 	provenance_src=""
 	if [ -n "$tracked_list" ]; then
-		provenance_src="host list ($(wc -l <"$tracked_list" | tr -d ' ') tracked paths at HEAD)"
+		provenance_src="host list ($(wc -l <"$tracked_list" | tr -d ' ') tracked paths in the index)"
 	fi
 	for dir in $(go list -f '{{.Dir}}' ./...); do
 		rel=${dir#"$PWD"}
@@ -316,8 +316,10 @@ run "go-test-race" go test ./... -race -count=1
 # picked set of shipped files: a subset is what let a planted token sit in the Makefile and pass.
 # The exclusion list is internal process documents that legitimately carry the vocabulary, and the
 # check asserts at run time that scanned + excluded equals the tracked set, so a new file cannot
-# fall outside both. The tracked list comes from this step's own `git ls-files` above (the
-# provenance step wrote it), so the scan grades the tree that was hashed into the header.
+# fall outside both. The tracked list is the one make gate passes in from the host, read with
+# `git ls-files`: the index, so a staged and not-yet-committed path is graded rather than the HEAD
+# tree this run may already have moved past. Bare, this step falls back to the same `git ls-files`
+# inside the container when the metadata is visible.
 #
 # Both rules run in both tree modes: an exported tree carries the same cmd/, internal/, Makefile,
 # scripts/ and docs/openapi.json, so the same pin and the same prohibition cover the same surface
