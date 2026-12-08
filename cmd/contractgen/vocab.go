@@ -333,6 +333,15 @@ func walkShipped(root, tracked string, visit func(rel string, body []byte)) (sur
 }
 
 // scanVocabulary walks the shipped surface and counts the two ratchet token families per file.
+//
+// IT COUNTS THE BODY AS WRITTEN, which makes the two rules grade the same surface and different
+// text - and that difference is deliberate, not the leftover of the rewrite rule 1 now also reads.
+// A count is a statement about what the file says, so it is taken from the file; grading the
+// rewritten spelling instead would let "<identifier>/.." - the same four-character suffix that used
+// to hide a name from rule 1 - lower a pinned number without the pin (and therefore the ratchet)
+// noticing, which is the one drop the pin exists to refuse. The families are disjoint at the top:
+// rule 1 forbids review identifiers, lane-log names and lane paths, and neither Dnn nor ADR-nnnn is
+// one of them, so no hit can escape by being in the other rule's text.
 func scanVocabulary(root, tracked string) (map[string]vocabCounts, int, surfaceScan, error) {
 	out := map[string]vocabCounts{}
 	total := 0

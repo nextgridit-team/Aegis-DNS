@@ -264,6 +264,36 @@ func TestRatchetCountsRealTokens(t *testing.T) {
 	}
 }
 
+// TestRatchetCountsTheReferenceAsWritten is the two-texts decision, asserted rather than argued.
+// Rule 1 now grades the raw line as well as the rewritten one; the ratchet counts the raw body and
+// nothing else, because a count is what the file says. The reference below wears the same "/.."
+// suffix that used to hide a name from rule 1: the ratchet must still count it (a rewrite must not
+// be able to lower a pinned number), and rule 1 must not report it (Dnn and ADR-nnnn are not its
+// tokens, so the difference between the two texts cannot swallow a hit).
+func TestRatchetCountsTheReferenceAsWritten(t *testing.T) {
+	body := "the ratio is fixed (" + ref("ADR-", "0007") + "/../x)\n"
+	root, tracked := scratchTree(t, map[string]string{"docs/media/demo.md": body})
+	pin := writePin(t, map[string]vocabCounts{"docs/media/demo.md": {ADRs: 1}}, 1)
+
+	failures, notes, _, err := checkVocabulary(root, pin, tracked)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(failures) != 0 {
+		t.Fatalf("the reference as written fell out of the ratchet: %v", failures)
+	}
+	if !strings.Contains(strings.Join(notes, "\n"), "matches the pin exactly") {
+		t.Fatalf("the pin did not match a body whose reference wears the suffix: %v", notes)
+	}
+	hits, _, err := scanForbidden(root, tracked)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if len(hits) != 0 {
+		t.Fatalf("rule 1 reported a ruling reference, which is the other rule's token: %s", hitLines(hits))
+	}
+}
+
 // TestRatchetFixtureIsDeterministic pins the property the gate's diff depends on: writing twice
 // produces the same bytes.
 func TestRatchetFixtureIsDeterministic(t *testing.T) {
