@@ -1,6 +1,10 @@
 # Aegis DNS
 
-Aegis DNS is a self-hosted filtering DNS resolver. It checks each question against a local policy snapshot. Matching block rules answer immediately. Permitted questions follow the configured upstream route. The resolver serves UDP and TCP.
+Aegis DNS is a self-hosted **DNS firewall**. It checks each DNS question against a local policy snapshot. A matching block rule can return `NXDOMAIN` immediately. Permitted questions follow the configured upstream route over UDP or TCP.
+
+The project is building a management API and a Model Context Protocol (MCP) interface so an authorized AI agent can update DNS policy as an incident unfolds. For example, when a defender identifies a suspicious domain, an agent could request a scoped block, check the resolver's answer, and reverse the change if the indicator was wrong. DNS is one layer of that response alongside application and endpoint controls.
+
+**What you can verify today.** The quick start demonstrates DNS enforcement using a supplied policy snapshot. The walkthrough below shows an allowed name and a blocked name over both transports. Agent-driven policy updates are a separate management workflow under development.
 
 [![Watch the 20-second DNS filtering walkthrough](docs/media/dns-demo-poster.png)](docs/media/dns-demo.mp4)
 
