@@ -7,22 +7,44 @@ package acceptance
 // from the config file, errDrainOverrun and os.Exit all live in cmd/aegis-dns and no test
 // ever sent a process a signal.
 //
-// Both tests here build the real daemon, start it on ephemeral ports against a stub
+// Three tests here build the real daemon, start it on ephemeral ports against a stub
 // upstream, put one exchange genuinely in flight at the upstream, and then send SIGTERM:
 //
 //	TestDrainOnSigtermExitsZero      - the client gets the upstream's answer AND the
 //	                                   process exits 0 (udp and tcp, D29(a)).
 //	TestDrainOverrunOnSigtermExitsNonZero - the exchange outlives the smallest LEGAL
-//	                                   drain_timeout, and the process exits non-zero with
-//	                                   drain_overrun in its output (D28(a)).
+//	                                   drain_timeout, and the process exits 1 with
+//	                                   drain_overrun in its output (udp and tcp, D28(a)).
+//	TestDrainOverrunHonoursAConfiguredTwoSecondTimeout - the overrun surfaces at the
+//	                                   CONFIGURED 2s, not at a 1s constant (D28(a)).
 //
 // SIGTERM is the signal the unit's ExecStop sends (main.go registers SIGINT and SIGTERM
 // through one NotifyContext), so no extra flag or second signal is needed to reach the
 // exit-code path.
 //
-// D29(b) budget: these two tests spawn a process each, build the binary once, and add
-// about three seconds of wall clock in total — under the ten-second allowance — so they
-// stay in the default suite rather than behind `make proof`.
+// D29(b) budget: these tests spawn a process each, build the binary once, and add about
+// seven seconds of wall clock — measured with -race on the host at 1.2s + 3.3s + 2.7s of
+// test time (8.1s for the whole package) after the TCP-overrun and 2s-timeout cases were
+// added; the original pair was 3.88s, measured 3.79s in the pinned builder container
+// (REVIEW-143). That is inside the ten-second allowance, so they stay in the default suite
+// rather than behind `make proof`. The allowance is spent on evidence, not margin: another
+// case here needs a re-measurement and probably a budget decision, not a quiet addition.
+//
+// The "in flight" guarantee is a 400ms hold plus an arrival event, not a handshake: the
+// signal lands ~6µs (measured) after the stub reports the query, so the window for the
+// daemon to finish the exchange before SIGTERM is real in principle and empty in practice.
+// Replacing the hold with a release channel that the test closes only after Process.Signal
+// returns is reviewed as NIT-5 and DEFERRED here deliberately: it restructures how the
+// proof works rather than tightening it, so it deserves its own review rather than riding
+// in a hygiene commit. Do not read the margin as structural.
+//
+// Still not proven here, recorded rather than faked: that the overrun path RELEASES the
+// socket while the process is still alive. Shutdown closes the listener at its deadline and
+// returns, and main exits immediately after, so the interval in which "process alive, port
+// refused" is observable is microseconds wide; an assertion made after the process has
+// exited would pass because the kernel closed the socket, whatever Shutdown did. The honest
+// place for that proof is internal/dns, where Shutdown returns before the process ends (see
+// the note on TestTCPDrainOverrunReportsAndCloses). Open, by choice.
 //
 // The stub upstream is in-process (a miekg handler with a delay) rather than
 // cmd/stub-upstream, for one reason that matters to a test about a signal: the test has
@@ -52,15 +74,42 @@ import (
 // reply.
 const stubAnswer = "192.0.2.53"
 
+// drainTempDir is the one directory drainBinary builds into. TestMain creates it and
+// removes it after m.Run, so an invocation of the package leaves no binary behind: the
+// directory holds a ~11MB executable (measured, REVIEW-143) and leaking one per run
+// accumulates without bound on a developer's host. sync.OnceValues cannot take a *testing.T,
+// so the removal cannot hang off t.Cleanup here; TestMain is the hook that owns the whole
+// test binary.
+var drainTempDir string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "aegis-dns-drain-*")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "create the drain binary dir: %v\n", err)
+		os.Exit(1)
+	}
+	drainTempDir = dir
+	code := m.Run()
+	if err := os.RemoveAll(dir); err != nil {
+		// A failed removal is a leak, and a leak is a failure: say so rather than exit 0
+		// over it. (Unlinking a still-running binary works on Linux, so this is not a
+		// false alarm for a test that leaked a process.)
+		fmt.Fprintf(os.Stderr, "remove the drain binary dir %s: %v\n", dir, err)
+		if code == 0 {
+			code = 1
+		}
+	}
+	os.Exit(code)
+}
+
 // drainBinary builds cmd/aegis-dns once per test binary. Rebuilding it for each test
 // would add a compile to the wall clock the D29(b) budget measures, and the binary does
 // not change between them.
 var drainBinary = sync.OnceValues(func() (string, error) {
-	dir, err := os.MkdirTemp("", "aegis-dns-drain-*")
-	if err != nil {
-		return "", err
+	if drainTempDir == "" {
+		return "", errors.New("drainBinary: TestMain did not create the binary dir")
 	}
-	out := filepath.Join(dir, "aegis-dns")
+	out := filepath.Join(drainTempDir, "aegis-dns")
 	cmd := exec.Command("go", "build", "-o", out, "./cmd/aegis-dns")
 	cmd.Dir = mustRepoRoot()
 	if b, err := cmd.CombinedOutput(); err != nil {
@@ -148,6 +197,17 @@ type daemon struct {
 
 // startDaemon writes one config with a single listener over the given transport, starts
 // the daemon, and waits for its "serving" line — the moment its listeners are bound.
+//
+// The listener address is 127.0.0.1:0 and the bound port is read back from the daemon's own
+// msg=serving listeners=[...] line. The alternative — probe a free port with net.Listen,
+// close it, and hand the number to the daemon — is a TOCTOU: another process can take the
+// port in the gap, and in a test whose whole subject is a socket that is the one flake
+// vector worth designing out (REVIEW-143, NIT-2). Reading the address the daemon says it is
+// serving on is also what an operator does, so the test trusts the same evidence a reader
+// of the log would. It is practical because internal/dns supports a :0 listener and
+// already retries the UDP/TCP pairing when it does (server.go Start), so the retry lives in
+// production rather than in the test. A daemon that never prints a listener address fails
+// here loudly; nothing is defaulted.
 func startDaemon(t *testing.T, transport, upstream string, drainTimeout, upstreamTimeout time.Duration) *daemon {
 	t.Helper()
 	bin, err := drainBinary()
@@ -160,8 +220,7 @@ func startDaemon(t *testing.T, transport, upstream string, drainTimeout, upstrea
 	if err := os.MkdirAll(snapDir, 0o755); err != nil {
 		t.Fatalf("mkdir snap: %v", err)
 	}
-	port := freePort(t)
-	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	addr := "127.0.0.1:0"
 
 	cfg := map[string]any{
 		"snapshot": map[string]any{"dir": snapDir, "poll_interval": "100ms"},
@@ -197,7 +256,7 @@ func startDaemon(t *testing.T, transport, upstream string, drainTimeout, upstrea
 		_ = logFile.Close()
 		t.Fatalf("start aegis-dns: %v", err)
 	}
-	d := &daemon{cmd: cmd, log: logPath, addr: addr}
+	d := &daemon{cmd: cmd, log: logPath}
 	t.Cleanup(func() {
 		if cmd.ProcessState == nil {
 			_ = cmd.Process.Kill()
@@ -212,7 +271,45 @@ func startDaemon(t *testing.T, transport, upstream string, drainTimeout, upstrea
 	waitFor(t, "the daemon to report serving on "+transport, 15*time.Second, func() bool {
 		return strings.Contains(d.output(), "msg=serving")
 	})
+	served, err := servedAddr(d.output())
+	if err != nil {
+		t.Fatalf("the daemon never reported a usable listener address: %v\n---- daemon output ----\n%s", err, d.output())
+	}
+	d.addr = served
 	return d
+}
+
+// servedAddr extracts the bound address from the daemon's own msg=serving line. The one
+// listener in this test's config makes the list a single entry; anything else is a failure
+// rather than a guess, because guessing the address is what this test no longer does.
+func servedAddr(output string) (string, error) {
+	const marker = "msg=serving"
+	for _, line := range strings.Split(output, "\n") {
+		if !strings.Contains(line, marker) {
+			continue
+		}
+		_, rest, ok := strings.Cut(line, "listeners=[")
+		if !ok {
+			return "", fmt.Errorf("the serving line carries no listeners=[...] field: %s", strings.TrimSpace(line))
+		}
+		list, _, ok := strings.Cut(rest, "]")
+		if !ok {
+			return "", fmt.Errorf("the serving line's listeners field is unterminated: %s", strings.TrimSpace(line))
+		}
+		addrs := strings.Fields(list)
+		if len(addrs) != 1 {
+			return "", fmt.Errorf("the serving line lists %d listeners, want the one this config declares: %v", len(addrs), addrs)
+		}
+		_, port, err := net.SplitHostPort(addrs[0])
+		if err != nil {
+			return "", fmt.Errorf("the serving line's listener is not host:port: %q: %w", addrs[0], err)
+		}
+		if port == "" || port == "0" {
+			return "", fmt.Errorf("the serving line's listener has no bound port: %q", addrs[0])
+		}
+		return addrs[0], nil
+	}
+	return "", errors.New("no msg=serving line with a listeners=[...] field in the daemon output")
 }
 
 // output reads the daemon's log file as it stands. Safe while the process is running
@@ -342,18 +439,63 @@ func TestDrainOnSigtermExitsZero(t *testing.T) {
 // that outlives limits.drain_timeout is not waited for forever, the process says so, and
 // it does not claim a clean stop with exit 0.
 //
+// Both transports run it. The exit path is shared in supervise, so UDP-only was not wrong,
+// but the asymmetry with the clean-drain test (which proves udp and tcp) would leave a
+// reader asking whether TCP's overrun reaches the exit code at all. It does; here is the
+// evidence rather than the argument.
+//
 // The timeout is 1s — the smallest LEGAL drain_timeout (config/load.go validates
-// [1s, 5m]) — and the upstream stalls 2.5s, so the overrun is by 1.5s. A sub-second
-// timeout here would prove a configuration no operator can run.
+// [1s, 5m]) — and the upstream holds the exchange for 1.6s, so it is still in flight 600ms
+// after the deadline: the overrun is real, not a rounding error. The hold is not longer
+// because the stub's Shutdown waits for its own sleeping handler, so every extra millisecond
+// of hold is a millisecond of wall clock after the outcome is already decided (D29(b)).
+// A sub-second timeout here would prove a configuration no operator can run. The second
+// test, TestDrainOverrunHonoursAConfiguredTwoSecondTimeout, runs the same shape at 2s so the
+// "1s" cannot be a constant in the binary.
 func TestDrainOverrunOnSigtermExitsNonZero(t *testing.T) {
-	const stall = 2500 * time.Millisecond
+	const stall = 1600 * time.Millisecond
 
-	up := startDelayedUpstream(t, stall)
-	d := startDaemon(t, "udp", up.addr, time.Second, 5*time.Second)
+	for _, transport := range []string{"udp", "tcp"} {
+		t.Run(transport, func(t *testing.T) {
+			up := startDelayedUpstream(t, stall)
+			d := startDaemon(t, transport, up.addr, time.Second, 5*time.Second)
 
-	name := "overrun.synthetic.test."
+			name := "overrun." + transport + ".synthetic.test."
+			pending := queryAsync(d.addr, name, transport)
+			if got := awaitArrival(t, up, pending); got != name {
+				t.Fatalf("the upstream was asked %q, want the test's in-flight query %q", got, name)
+			}
+			assertOverrun(t, transport, d, pending, time.Second, time.Second, 4*time.Second)
+		})
+	}
+}
+
+// TestDrainOverrunHonoursAConfiguredTwoSecondTimeout proves the drain uses the CONFIGURED
+// drain_timeout rather than a constant that happens to be 1s: with
+// 2s configured against a 2.6s hold, an overrun must surface at ~2s — still 600ms of
+// exchange open past the deadline. A hardcoded 1s fails the lower bound; any larger
+// constant fails the upper. Without this pair, "it drains at 1s" would be proved by a binary
+// that always drains at 1s, and the config would be decoration.
+func TestDrainOverrunHonoursAConfiguredTwoSecondTimeout(t *testing.T) {
+	up := startDelayedUpstream(t, 2600*time.Millisecond)
+	d := startDaemon(t, "udp", up.addr, 2*time.Second, 6*time.Second)
+
+	name := "overrun.two-second.synthetic.test."
 	pending := queryAsync(d.addr, name, "udp")
-	awaitArrival(t, up, pending)
+	if got := awaitArrival(t, up, pending); got != name {
+		t.Fatalf("the upstream was asked %q, want the test's in-flight query %q", got, name)
+	}
+	// Brackets around 2s wide enough for scheduler noise on a loaded box and far enough
+	// from both 1s and 3s that neither a 1s nor a 3s constant can pass.
+	assertOverrun(t, "udp", d, pending, 2*time.Second, 1800*time.Millisecond, 3*time.Second)
+}
+
+// assertOverrun sends SIGTERM to a daemon holding one exchange, waits for the process to
+// exit, and asserts every externally observable property of an overrun: exit status 1, the
+// drain_overrun report naming the configured deadline, the stderr reason, no clean stop, a
+// wait bracketed by [lo, hi], and a client that got no answer.
+func assertOverrun(t *testing.T, transport string, d *daemon, pending <-chan exchange, wantDrain, lo, hi time.Duration) {
+	t.Helper()
 
 	start := time.Now()
 	if err := d.cmd.Process.Signal(syscall.SIGTERM); err != nil {
@@ -363,44 +505,46 @@ func TestDrainOverrunOnSigtermExitsNonZero(t *testing.T) {
 	waited := time.Since(start)
 	out := d.output()
 
-	if code := exitCode(err); code == 0 || code == -1 || code == -2 {
-		// -1 (killed by a signal) is not a pass either: it would mean the process was
-		// stopped by something other than its own drain_timeout path.
-		t.Fatalf("a drain overrun exited %d, want a non-zero exit from errDrainOverrun\n---- daemon output ----\n%s", code, out)
-	}
+	// One assertion, not two: `code != 1` already covers 0 and -1, and exitCode returns -2
+	// only for an error that is not an *exec.ExitError (a test-setup failure), so a separate
+	// branch for those values bought a different message and no extra proof. The message
+	// keeps what mattered from it: -1 means killed by a signal, which is not a pass either.
 	if code := exitCode(err); code != 1 {
-		t.Fatalf("drain overrun exit code = %d, want 1 (main prints the error and exits 1)\n---- output ----\n%s", code, out)
+		t.Fatalf("a %s drain overrun exited %d, want 1 (main prints the error and exits 1); -1 would mean it was killed rather than exiting through its drain_timeout path\n---- daemon output ----\n%s", transport, code, out)
 	}
-	// The overrun must be REPORTED, not merely reflected in the status: an operator
-	// reads the log, and "exited 1" alone does not say which exchange or which bound.
-	for _, want := range []string{"drain_overrun", "inflight_at_deadline=1", "drain_timeout=1s"} {
+	// The overrun must be REPORTED, not merely reflected in the status: an operator reads
+	// the log, and "exited 1" alone does not say which exchange or which bound.
+	for _, want := range []string{"drain_overrun", "inflight_at_deadline=1", "drain_timeout=" + wantDrain.String()} {
 		if !strings.Contains(out, want) {
-			t.Fatalf("the overrun was not reported: output has no %q\n---- output ----\n%s", want, out)
+			t.Fatalf("the %s overrun was not reported: output has no %q\n---- output ----\n%s", transport, want, out)
 		}
 	}
 	if strings.Contains(out, "msg=stopped") {
 		t.Fatalf("an overrun also reported a clean stop\n---- output ----\n%s", out)
 	}
-	if !strings.Contains(out, "drain overrun: in-flight exchanges did not finish") {
-		t.Fatalf("the process exited without saying why\n---- output ----\n%s", out)
+	// The reason is on stderr, prefixed by main — an operator's unit log shows both streams,
+	// and "why did it exit 1" has to be answerable from them.
+	if !strings.Contains(out, "aegis-dns: drain overrun: in-flight exchanges did not finish") {
+		t.Fatalf("the %s process exited without saying why\n---- output ----\n%s", transport, out)
 	}
-	// The drain waited for its deadline and then returned; it did not hang on the
-	// stalled exchange or return instantly.
-	if waited < time.Second || waited > 4*time.Second {
-		t.Fatalf("the overrun surfaced after %v, want ~1s (the drain_timeout)", waited)
+	// The drain waited for its deadline and then returned; it did not hang on the stalled
+	// exchange or return instantly.
+	if waited < lo || waited > hi {
+		t.Fatalf("the %s overrun surfaced after %v, want ~%v (the configured drain_timeout), bracketed by [%v, %v]",
+			transport, waited, wantDrain, lo, hi)
 	}
 
-	// The client is the casualty D28(a) acknowledges: it gets no answer. Bounded at 1s
-	// because a UDP client that receives nothing simply times out at its own 6s — waiting
-	// that long to prove "nothing arrived" would add six seconds of wall clock to the
-	// D29(b) budget for no extra evidence, and the process has already exited, so a reply
-	// could only be one already sitting on loopback.
+	// The client is the casualty D28(a) acknowledges: it gets no answer. The grace is half a
+	// second, not the client's 6s timeout: the process has already exited and closed its
+	// sockets, so the only answer that could still arrive is one already queued on loopback,
+	// which the kernel delivers in microseconds. Waiting the full six would add three seconds
+	// per transport to the D29(b) budget for no extra evidence.
 	select {
 	case res := <-pending:
 		if res.err == nil {
-			t.Fatalf("the client was answered %v after the drain deadline; an overrun means it gets no answer", res.addrs)
+			t.Fatalf("the %s client was answered %v after the drain deadline; an overrun means it gets no answer", transport, res.addrs)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(500 * time.Millisecond):
 		// Still nothing: the answer never came, which is the overrun's stated cost.
 	}
 }
