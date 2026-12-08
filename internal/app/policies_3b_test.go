@@ -2,6 +2,8 @@ package app_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -207,32 +209,67 @@ func TestPublishEnforcementStateAndPreviousGeneration(t *testing.T) {
 }
 
 // TestIdempotencyReplaysPerCredential is M3.5 criterion 5: a repeated key returns the first
-// result, and the key is scoped to the credential that sent it.
+// result, the key is scoped to the credential that sent it, and the same key with a different
+// body is refused instead of replayed.
 func TestIdempotencyReplaysPerCredential(t *testing.T) {
 	h := newHarness(t)
 	ctx := h.ctx(h.admin, "POST /api/v1/policies")
 
-	if _, _, found, err := h.services.Idempotency.Replay(ctx, "key-1"); err != nil || found {
-		t.Fatalf("first replay found=%v err=%v", found, err)
-	}
 	body := []byte(`{"id":"pol_original"}`)
-	if err := h.services.Idempotency.Save(ctx, "key-1", 201, body); err != nil {
-		t.Fatalf("save: %v", err)
+	hash := fmt.Sprintf("%x", sha256.Sum256(body))
+	if b, err := h.services.Idempotency.Begin(ctx, "key-1", hash); err != nil || b.Found || b.Conflict != "" {
+		t.Fatalf("first begin = %+v err=%v", b, err)
 	}
-	status, got, found, err := h.services.Idempotency.Replay(ctx, "key-1")
-	if err != nil || !found {
-		t.Fatalf("replay found=%v err=%v", found, err)
+	if err := h.services.Idempotency.Complete(ctx, "key-1", 201, body); err != nil {
+		t.Fatalf("complete: %v", err)
 	}
-	if status != 201 || string(got) != string(body) {
-		t.Fatalf("replayed %d %s, want 201 %s", status, got, body)
+	b, err := h.services.Idempotency.Begin(ctx, "key-1", hash)
+	if err != nil || !b.Found {
+		t.Fatalf("replay = %+v err=%v", b, err)
+	}
+	if b.Status != 201 || string(b.Body) != string(body) {
+		t.Fatalf("replayed %d %s, want 201 %s", b.Status, b.Body, body)
 	}
 
-	other := h.tokenFor(t)
-	if _, _, found, _ := h.services.Idempotency.Replay(h.ctx(other, "POST /api/v1/policies"), "key-1"); found {
-		t.Fatal("a different credential replayed another credential's key")
+	// Same key, different intent: refuse, never answer with the original result.
+	other := []byte(`{"id":"pol_corrected"}`)
+	otherHash := fmt.Sprintf("%x", sha256.Sum256(other))
+	b, err = h.services.Idempotency.Begin(ctx, "key-1", otherHash)
+	if err != nil {
+		t.Fatalf("different-body begin: %v", err)
 	}
-	if _, _, _, err := h.services.Idempotency.Replay(ctx, ""); err == nil {
+	if b.Found || b.Conflict == "" {
+		t.Fatalf("different body under the same key = %+v, want a conflict and no replay", b)
+	}
+
+	// A different credential's identical key is a different scope, so it is a new key.
+	second := h.tokenFor(t)
+	if b, err := h.services.Idempotency.Begin(h.ctx(second, "POST /api/v1/policies"), "key-1", hash); err != nil || b.Found {
+		t.Fatalf("other credential begin = %+v err=%v", b, err)
+	}
+	if _, err := h.services.Idempotency.Begin(ctx, "", hash); err == nil {
 		t.Fatal("empty key was accepted")
+	}
+}
+
+// TestIdempotencyOpenClaimRefuses is the double-apply guard at the service: a claim written
+// before the effect, with no stored result, means the outcome is unknown. The retry must be
+// refused, not treated as a fresh key.
+func TestIdempotencyOpenClaimRefuses(t *testing.T) {
+	h := newHarness(t)
+	ctx := h.ctx(h.admin, "POST /api/v1/policies")
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(`{}`)))
+
+	if b, err := h.services.Idempotency.Begin(ctx, "crash-1", hash); err != nil || b.Found || b.Conflict != "" {
+		t.Fatalf("claim = %+v err=%v", b, err)
+	}
+	// The effect would have run here; the process then dies before Complete.
+	b, err := h.services.Idempotency.Begin(ctx, "crash-1", hash)
+	if err != nil {
+		t.Fatalf("retry begin: %v", err)
+	}
+	if b.Found || b.Conflict == "" {
+		t.Fatalf("retry after an open claim = %+v, want a conflict", b)
 	}
 }
 
@@ -344,4 +381,133 @@ func TestPreviewRevertIsReadOnly(t *testing.T) {
 		t.Fatalf("preview revert published: %d/%s -> %d/%s",
 			before.Generation, before.ContentHash, after.Generation, after.ContentHash)
 	}
+}
+
+// TestPolicyNameUniqueAmongActive is D74: a name identifies at most one ACTIVE policy. Create
+// and update both refuse with 409 naming the holder, the refusal mutates nothing, the attempt
+// is audited, and a soft-deleted policy does not reserve its name.
+func TestPolicyNameUniqueAmongActive(t *testing.T) {
+	h := newHarness(t)
+	createCtx := h.ctx(h.admin, "POST /api/v1/policies")
+
+	first, err := h.services.Policies.CreatePolicy(createCtx, specFor("unique-name", "a.example.com"))
+	if err != nil {
+		t.Fatalf("first create: %v", err)
+	}
+	genBefore, err := h.compiler.LatestGeneration(context.Background())
+	if err != nil {
+		t.Fatalf("generation before: %v", err)
+	}
+
+	// Create with an active name.
+	_, err = h.services.Policies.CreatePolicy(createCtx, specFor("unique-name", "b.example.com"))
+	if app.CodeOf(err) != app.CodeConflict {
+		t.Fatalf("duplicate create = %v, want conflict", err)
+	}
+	if !strings.Contains(err.Error(), first.ID) {
+		t.Fatalf("duplicate create refusal does not name %s: %v", first.ID, err)
+	}
+	if n := activeNamed(t, h, "unique-name"); n != 1 {
+		t.Fatalf("active policies named unique-name after refusal = %d, want 1", n)
+	}
+	genAfter, err := h.compiler.LatestGeneration(context.Background())
+	if err != nil {
+		t.Fatalf("generation after: %v", err)
+	}
+	if genAfter.Generation != genBefore.Generation || genAfter.ContentHash != genBefore.ContentHash {
+		t.Fatalf("refused create moved the generation: %+v -> %+v", genBefore, genAfter)
+	}
+	if !hasAudit(t, h, "policy.create", "unique-name", audit.OutcomeFailed, first.ID) {
+		t.Fatal("refused create left no failed audit entry naming the holder")
+	}
+
+	// Update that renames onto an active name.
+	second, err := h.services.Policies.CreatePolicy(createCtx, specFor("unique-other", "c.example.com"))
+	if err != nil {
+		t.Fatalf("second create: %v", err)
+	}
+	// Baseline after the legitimate second create, so the assertion isolates the refusal.
+	genBefore, err = h.compiler.LatestGeneration(context.Background())
+	if err != nil {
+		t.Fatalf("generation before rename: %v", err)
+	}
+	updateCtx := h.ctx(h.admin, "PUT /api/v1/policies/"+second.ID)
+	_, err = h.services.Policies.UpdatePolicy(updateCtx, second.ID, specFor("unique-name", "c.example.com"))
+	if app.CodeOf(err) != app.CodeConflict {
+		t.Fatalf("renaming update = %v, want conflict", err)
+	}
+	if !strings.Contains(err.Error(), first.ID) {
+		t.Fatalf("renaming update refusal does not name %s: %v", first.ID, err)
+	}
+	var still string
+	page, err := h.services.Policies.ListPolicies(createCtx, app.PolicyFilter{})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	for _, p := range page.Policies {
+		if p.ID == second.ID {
+			still = p.Spec.Name
+		}
+	}
+	if still != "unique-other" {
+		t.Fatalf("refused rename left the policy named %q, want unique-other", still)
+	}
+	if n := activeNamed(t, h, "unique-name"); n != 1 {
+		t.Fatalf("active policies named unique-name after refused rename = %d, want 1", n)
+	}
+	genAfter, err = h.compiler.LatestGeneration(context.Background())
+	if err != nil {
+		t.Fatalf("generation after rename refusal: %v", err)
+	}
+	if genAfter.Generation != genBefore.Generation || genAfter.ContentHash != genBefore.ContentHash {
+		t.Fatalf("refused rename moved the generation: %+v -> %+v", genBefore, genAfter)
+	}
+	if !hasAudit(t, h, "policy.update", second.ID, audit.OutcomeFailed, first.ID) {
+		t.Fatal("refused rename left no failed audit entry naming the holder")
+	}
+
+	// A policy does not conflict with itself.
+	if _, err := h.services.Policies.UpdatePolicy(updateCtx, second.ID, specFor("unique-other", "c.example.com")); err != nil {
+		t.Fatalf("self-named update: %v", err)
+	}
+
+	// A soft-deleted policy does not reserve its name.
+	if err := h.services.Policies.DeletePolicy(createCtx, first.ID); err != nil {
+		t.Fatalf("delete first: %v", err)
+	}
+	if _, err := h.services.Policies.CreatePolicy(createCtx, specFor("unique-name", "d.example.com")); err != nil {
+		t.Fatalf("create after soft delete: %v", err)
+	}
+	if n := activeNamed(t, h, "unique-name"); n != 1 {
+		t.Fatalf("active policies named unique-name after re-create = %d, want 1", n)
+	}
+}
+
+func activeNamed(t *testing.T, h *harness, name string) int {
+	t.Helper()
+	rows, err := h.store.ActivePolicies(context.Background())
+	if err != nil {
+		t.Fatalf("active policies: %v", err)
+	}
+	n := 0
+	for _, r := range rows {
+		if r.Name == name {
+			n++
+		}
+	}
+	return n
+}
+
+func hasAudit(t *testing.T, h *harness, action, objectID, outcome, reasonContains string) bool {
+	t.Helper()
+	page, err := h.services.Audit.ListAudit(h.ctx(h.admin, "GET /api/v1/audit"), audit.Filter{Action: action})
+	if err != nil {
+		t.Fatalf("audit: %v", err)
+	}
+	for _, e := range page.Entries {
+		if e.ObjectID == objectID && e.Outcome == outcome && strings.Contains(e.Reason, reasonContains) {
+			return true
+		}
+	}
+	return false
 }

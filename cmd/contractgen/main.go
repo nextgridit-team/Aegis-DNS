@@ -47,6 +47,10 @@ type fixtureRoute struct {
 	Scopes      []string `json:"scopes"`
 	Public      bool     `json:"public"`
 	Destructive bool     `json:"destructive"`
+	// Conflict409 records the contract's EXTRA STATUS column: this route can refuse with 409
+	// for a declared reason. Omitted when the table says "-", so the fixture diff is just the
+	// routes that gained a status.
+	Conflict409 bool `json:"conflict_409,omitempty"`
 }
 
 type fixture struct {
@@ -141,6 +145,7 @@ type appendixRow struct {
 	Method string
 	Path   string
 	Scope  string
+	Extra  string // the "EXTRA STATUS" column: "-" or a status such as "409"
 }
 
 // parseAppendixR reads the first fenced table after "## Appendix R". It accepts the exact
@@ -174,7 +179,11 @@ func parseAppendixR(path string) ([]appendixRow, error) {
 		if len(fields) < 3 || fields[0] == "METHOD" {
 			continue
 		}
-		out = append(out, appendixRow{Method: fields[0], Path: fields[1], Scope: fields[2]})
+		extra := "-"
+		if len(fields) > 3 {
+			extra = fields[3]
+		}
+		out = append(out, appendixRow{Method: fields[0], Path: fields[1], Scope: fields[2], Extra: extra})
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("%s: Appendix R parsed to zero routes", path)
@@ -200,6 +209,7 @@ func normalise(r appendixRow) fixtureRoute {
 		Scopes:      scopes,
 		Public:      public,
 		Destructive: destructive(r.Method, r.Path),
+		Conflict409: r.Extra == "409",
 	}
 }
 

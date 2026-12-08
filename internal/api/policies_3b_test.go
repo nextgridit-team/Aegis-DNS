@@ -1,7 +1,9 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -60,14 +62,17 @@ func TestHTTPIdempotentCreate(t *testing.T) {
 		t.Fatalf("audit entries for %s = %d, want 1", id.ID, entries)
 	}
 
-	// A second admin credential with the same key is a different scope, so it creates.
+	// A second admin credential with the same key is a different scope, so it creates. The
+	// name differs: D74 refuses a second active policy with the same name, so reusing it
+	// here would test the name rule instead of key scoping.
 	second, err := f.app.Auth.IssueToken(f.adminCtx(), app.TokenRequest{
 		AgentID: "other-admin", Scopes: []app.Scope{app.ScopeAdmin},
 	})
 	if err != nil {
 		t.Fatalf("issue second admin: %v", err)
 	}
-	code3, body3, _ := f.doHeaders(t, http.MethodPost, "/api/v1/policies", second.Secret, body, headers)
+	otherBody := policyBody(body["name"].(string) + "-other")
+	code3, body3, _ := f.doHeaders(t, http.MethodPost, "/api/v1/policies", second.Secret, otherBody, headers)
 	if code3 != http.StatusCreated {
 		t.Fatalf("second credential = %d (%s)", code3, truncate(body3))
 	}
@@ -264,5 +269,374 @@ func TestHTTPPreviewRevertIsReadScope(t *testing.T) {
 	}
 	if after.Generation != st.Generation {
 		t.Fatalf("preview published a generation: %d -> %d", st.Generation, after.Generation)
+	}
+}
+
+// failComplete wraps the idempotency service and makes Complete fail, simulating the process
+// dying after the effect and before the result is stored.
+type failComplete struct {
+	app.IdempotencyService
+	fail bool
+}
+
+func (w *failComplete) Complete(ctx context.Context, key string, status int, body []byte) error {
+	if w.fail {
+		return fmt.Errorf("injected: complete failed after the effect")
+	}
+	return w.IdempotencyService.Complete(ctx, key, status, body)
+}
+
+// TestHTTPIdempotencyDifferentBodyConflicts is review 100 defect 1: a key already used with a
+// different body must be refused, not answered with the stored response of the original.
+func TestHTTPIdempotencyDifferentBodyConflicts(t *testing.T) {
+	f := newFixture(t)
+	first := policyBody("idem-conflict")
+	headers := map[string]string{"Idempotency-Key": "conflict-1"}
+
+	code1, body1, _ := f.doHeaders(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], first, headers)
+	if code1 != http.StatusCreated {
+		t.Fatalf("first create = %d (%s)", code1, truncate(body1))
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(body1, &created); err != nil {
+		t.Fatalf("decode created: %v", err)
+	}
+
+	// Same key, a different intent (a different name, so the body hash differs).
+	second := policyBody("idem-conflict-corrected")
+	code2, body2, hdr2 := f.doHeaders(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], second, headers)
+	if code2 != http.StatusConflict {
+		t.Fatalf("second write with the same key and a different body = %d (%s), want 409", code2, truncate(body2))
+	}
+	var problem struct {
+		Code   string `json:"code"`
+		Detail string `json:"detail"`
+	}
+	if err := json.Unmarshal(body2, &problem); err != nil {
+		t.Fatalf("conflict body is not problem+json: %v (%s)", err, truncate(body2))
+	}
+	if problem.Code != app.CodeConflict || !strings.Contains(problem.Detail, "different request body") {
+		t.Fatalf("conflict = %+v, want code conflict naming the body mismatch", problem)
+	}
+	if hdr2.Get("Idempotent-Replayed") != "" {
+		t.Fatal("a refused different-body retry was marked as a replay")
+	}
+
+	// The second intent changed nothing: one policy, one allowed audit entry.
+	if n := countPoliciesNamed(t, f, first["name"].(string)); n != 1 {
+		t.Fatalf("policy rows named %q = %d, want 1", first["name"], n)
+	}
+	if n := countPoliciesNamed(t, f, second["name"].(string)); n != 0 {
+		t.Fatalf("the refused body created %d policy rows, want 0", n)
+	}
+	page, err := f.app.Audit.ListAudit(f.adminCtx(), audit.Filter{Action: "policy.create"})
+	if err != nil {
+		t.Fatalf("audit: %v", err)
+	}
+	allowed := 0
+	for _, e := range page.Entries {
+		if e.ObjectID == created.ID && e.Outcome == audit.OutcomeAllowed {
+			allowed++
+		}
+	}
+	if allowed != 1 {
+		t.Fatalf("audit entries for %s = %d, want 1", created.ID, allowed)
+	}
+
+	// The original body under the original key still replays the original response.
+	code3, body3, hdr3 := f.doHeaders(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], first, headers)
+	if code3 != http.StatusCreated || hdr3.Get("Idempotent-Replayed") != "true" {
+		t.Fatalf("original replay = %d (replayed=%q), want 201 replay", code3, hdr3.Get("Idempotent-Replayed"))
+	}
+	if string(body3) != string(body1) {
+		t.Fatalf("original replay body differs:\n%s\n%s", truncate(body1), truncate(body3))
+	}
+}
+
+// TestHTTPIdempotencyLostResultDoesNotDoubleApply is review 100 defect 2: the result cannot be
+// stored after the effect (crash between them). The retry must be refused as an unknown
+// outcome, not re-apply the mutation.
+func TestHTTPIdempotencyLostResultDoesNotDoubleApply(t *testing.T) {
+	f := newFixture(t)
+	f.server.Services.Idempotency = &failComplete{IdempotencyService: f.app.Idempotency, fail: true}
+
+	body := policyBody("idem-lost")
+	headers := map[string]string{"Idempotency-Key": "lost-1"}
+	code1, body1, _ := f.doHeaders(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], body, headers)
+	if code1 != http.StatusCreated {
+		t.Fatalf("first create = %d (%s)", code1, truncate(body1))
+	}
+
+	code2, body2, _ := f.doHeaders(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], body, headers)
+	if code2 != http.StatusConflict {
+		t.Fatalf("retry after a lost result = %d (%s), want 409", code2, truncate(body2))
+	}
+	var problem struct {
+		Code   string `json:"code"`
+		Detail string `json:"detail"`
+	}
+	if err := json.Unmarshal(body2, &problem); err != nil {
+		t.Fatalf("conflict body is not problem+json: %v", err)
+	}
+	if problem.Code != app.CodeConflict || !strings.Contains(problem.Detail, "outcome is unknown") {
+		t.Fatalf("conflict = %+v, want code conflict naming the unknown outcome", problem)
+	}
+
+	// One effect, not two: a second policy row or a second allowed audit entry for this
+	// policy fails this.
+	if n := countPoliciesNamed(t, f, body["name"].(string)); n != 1 {
+		t.Fatalf("policy rows named %q = %d, want 1", body["name"], n)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(body1, &created); err != nil {
+		t.Fatalf("decode created: %v", err)
+	}
+	page, err := f.app.Audit.ListAudit(f.adminCtx(), audit.Filter{Action: "policy.create"})
+	if err != nil {
+		t.Fatalf("audit: %v", err)
+	}
+	allowed := 0
+	for _, e := range page.Entries {
+		if e.ObjectID == created.ID && e.Outcome == audit.OutcomeAllowed {
+			allowed++
+		}
+	}
+	if allowed != 1 {
+		t.Fatalf("allowed policy.create audit entries for %s = %d, want 1", created.ID, allowed)
+	}
+}
+
+// TestHTTPPolicyNameUniqueAmongActive is D74 over the wire: duplicate create and rename onto
+// an active name are 409 conflict naming the holder, change nothing, and are audited; a name
+// freed by a soft delete can be used again.
+func TestHTTPPolicyNameUniqueAmongActive(t *testing.T) {
+	f := newFixture(t)
+	name := "d74-active"
+
+	code1, body1, _ := f.do(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], policyBody(name))
+	if code1 != http.StatusCreated {
+		t.Fatalf("first create = %d (%s)", code1, truncate(body1))
+	}
+	var first struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(body1, &first); err != nil {
+		t.Fatalf("decode first: %v", err)
+	}
+	genBefore := generation(t, f)
+
+	// Case 1: create with an active name.
+	code2, body2, _ := f.do(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], policyBody(name))
+	assertConflictNaming(t, code2, body2, first.ID)
+	if n := countPoliciesNamed(t, f, name); n != 1 {
+		t.Fatalf("policies named %q after refused create = %d, want 1", name, n)
+	}
+	assertGeneration(t, f, genBefore, "refused create")
+	if !hasHTTPAudit(t, f, "policy.create", name, audit.OutcomeFailed, first.ID) {
+		t.Fatal("refused create left no failed audit entry")
+	}
+
+	// Case 2: update that renames onto an active name.
+	code3, body3, _ := f.do(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], policyBody("d74-other"))
+	if code3 != http.StatusCreated {
+		t.Fatalf("second create = %d (%s)", code3, truncate(body3))
+	}
+	var second struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(body3, &second); err != nil {
+		t.Fatalf("decode second: %v", err)
+	}
+	genBefore = generation(t, f)
+	code4, body4, _ := f.do(t, http.MethodPut, "/api/v1/policies/"+second.ID, f.tokens["admin"], policyBody(name))
+	assertConflictNaming(t, code4, body4, first.ID)
+	if n := countPoliciesNamed(t, f, name); n != 1 {
+		t.Fatalf("policies named %q after refused rename = %d, want 1", name, n)
+	}
+	if n := countPoliciesNamed(t, f, "d74-other"); n != 1 {
+		t.Fatalf("the renamed policy lost its old name: %d rows named d74-other", n)
+	}
+	assertGeneration(t, f, genBefore, "refused rename")
+	if !hasHTTPAudit(t, f, "policy.update", second.ID, audit.OutcomeFailed, first.ID) {
+		t.Fatal("refused rename left no failed audit entry")
+	}
+
+	// Case 3: a soft-deleted policy does not reserve its name.
+	code5, body5, _ := f.do(t, http.MethodDelete, "/api/v1/policies/"+first.ID, f.tokens["admin"], map[string]any{"confirm": true})
+	if code5 != http.StatusNoContent {
+		t.Fatalf("delete = %d (%s)", code5, truncate(body5))
+	}
+	code6, body6, _ := f.do(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], policyBody(name))
+	if code6 != http.StatusCreated {
+		t.Fatalf("create after soft delete = %d (%s)", code6, truncate(body6))
+	}
+	if n := countActiveNamed(t, f, name); n != 1 {
+		t.Fatalf("active policies named %q after re-create = %d, want 1", name, n)
+	}
+
+	// Case 4: the same name in another body is still the refuse case (no namespace).
+	code7, body7, _ := f.do(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], policyBody(name))
+	var problem struct {
+		Code string `json:"code"`
+	}
+	if code7 != http.StatusConflict {
+		t.Fatalf("second active create = %d (%s), want 409", code7, truncate(body7))
+	}
+	_ = json.Unmarshal(body7, &problem)
+	if problem.Code != app.CodeConflict {
+		t.Fatalf("conflict code = %q, want %q", problem.Code, app.CodeConflict)
+	}
+}
+
+func countActiveNamed(t *testing.T, f *fixture, name string) int {
+	t.Helper()
+	rows, err := f.store.ActivePolicies(context.Background())
+	if err != nil {
+		t.Fatalf("active policies: %v", err)
+	}
+	n := 0
+	for _, r := range rows {
+		if r.Name == name {
+			n++
+		}
+	}
+	return n
+}
+
+func assertConflictNaming(t *testing.T, code int, body []byte, existingID string) {
+	t.Helper()
+	if code != http.StatusConflict {
+		t.Fatalf("status = %d (%s), want 409", code, truncate(body))
+	}
+	var problem struct {
+		Code   string `json:"code"`
+		Detail string `json:"detail"`
+	}
+	if err := json.Unmarshal(body, &problem); err != nil {
+		t.Fatalf("conflict body is not problem+json: %v (%s)", err, truncate(body))
+	}
+	if problem.Code != app.CodeConflict || !strings.Contains(problem.Detail, existingID) {
+		t.Fatalf("conflict = %+v, want code conflict naming %s", problem, existingID)
+	}
+}
+
+func generation(t *testing.T, f *fixture) uint64 {
+	t.Helper()
+	code, body, _ := f.do(t, http.MethodGet, "/api/v1/publish", f.tokens["admin"], nil)
+	if code != http.StatusOK {
+		t.Fatalf("publish status = %d (%s)", code, truncate(body))
+	}
+	var st struct {
+		Generation uint64 `json:"generation"`
+	}
+	if err := json.Unmarshal(body, &st); err != nil {
+		t.Fatalf("decode publish: %v", err)
+	}
+	return st.Generation
+}
+
+func assertGeneration(t *testing.T, f *fixture, want uint64, what string) {
+	t.Helper()
+	if got := generation(t, f); got != want {
+		t.Fatalf("%s moved the generation: %d -> %d", what, want, got)
+	}
+}
+
+func hasHTTPAudit(t *testing.T, f *fixture, action, objectID, outcome, reasonContains string) bool {
+	t.Helper()
+	page, err := f.app.Audit.ListAudit(f.adminCtx(), audit.Filter{Action: action})
+	if err != nil {
+		t.Fatalf("audit: %v", err)
+	}
+	for _, e := range page.Entries {
+		if e.ObjectID == objectID && e.Outcome == outcome && strings.Contains(e.Reason, reasonContains) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestHTTPTemporaryPolicyNameConflict is REVIEW-111 B1: the respond-scope temporary path is a
+// create, so it must obey D74 too.
+func TestHTTPTemporaryPolicyNameConflict(t *testing.T) {
+	f := newFixture(t)
+	name := "temp-dup"
+	code1, body1, _ := f.do(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], policyBody(name))
+	if code1 != http.StatusCreated {
+		t.Fatalf("permanent create = %d (%s)", code1, truncate(body1))
+	}
+	var first struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(body1, &first); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	genBefore := generation(t, f)
+
+	temp := policyBody(name)
+	temp["ttl"] = "1h"
+	temp["incident_id"] = "INC-1"
+	code2, body2, _ := f.do(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], temp)
+	assertConflictNaming(t, code2, body2, first.ID)
+	if n := countActiveNamed(t, f, name); n != 1 {
+		t.Fatalf("active rows named %q after refused temporary create = %d, want 1", name, n)
+	}
+	assertGeneration(t, f, genBefore, "refused temporary create")
+	if !hasHTTPAudit(t, f, "policy.create_temporary", name, audit.OutcomeFailed, first.ID) {
+		t.Fatal("refused temporary create left no failed audit entry")
+	}
+}
+
+// TestHTTPRevertPolicyNameConflict is REVIEW-111 B2: reverting a version restores its name, so
+// the revert must refuse when another active policy now holds that name.
+func TestHTTPRevertPolicyNameConflict(t *testing.T) {
+	f := newFixture(t)
+	oldName := "rev-old"
+
+	codeA, bodyA, _ := f.do(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], policyBody(oldName))
+	if codeA != http.StatusCreated {
+		t.Fatalf("create A = %d (%s)", codeA, truncate(bodyA))
+	}
+	var a struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(bodyA, &a); err != nil {
+		t.Fatalf("decode A: %v", err)
+	}
+	// Rename A so an old version still carries the name and the name is free.
+	rename := policyBody("rev-new")
+	codeR, bodyR, _ := f.do(t, http.MethodPut, "/api/v1/policies/"+a.ID, f.tokens["admin"], rename)
+	if codeR != http.StatusOK {
+		t.Fatalf("rename A = %d (%s)", codeR, truncate(bodyR))
+	}
+	// C takes the freed name.
+	codeC, bodyC, _ := f.do(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], policyBody(oldName))
+	if codeC != http.StatusCreated {
+		t.Fatalf("create C = %d (%s)", codeC, truncate(bodyC))
+	}
+	var c struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(bodyC, &c); err != nil {
+		t.Fatalf("decode C: %v", err)
+	}
+	genBefore := generation(t, f)
+
+	code, body, _ := f.do(t, http.MethodPost, "/api/v1/policies/"+a.ID+"/revert", f.tokens["admin"],
+		map[string]any{"version": 1})
+	assertConflictNaming(t, code, body, c.ID)
+	if n := countActiveNamed(t, f, oldName); n != 1 {
+		t.Fatalf("active rows named %q after refused revert = %d, want 1", oldName, n)
+	}
+	if n := countActiveNamed(t, f, "rev-new"); n != 1 {
+		t.Fatalf("A lost its current name after refused revert: %d rows named rev-new", n)
+	}
+	assertGeneration(t, f, genBefore, "refused revert")
+	if !hasHTTPAudit(t, f, "policy.revert", a.ID, audit.OutcomeFailed, c.ID) {
+		t.Fatal("refused revert left no failed audit entry naming the holder")
 	}
 }

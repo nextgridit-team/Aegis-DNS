@@ -149,11 +149,14 @@ func serviceMethods() []string {
 //     an Idempotency-Key with the call it is retrying, and the wrapper stores and replays the
 //     result. Exposing them would let a caller write somebody else's replay entry.
 var notTools = map[string]string{
-	"Auth.Authenticate":  "transport credential resolution, not an agent operation",
-	"Auth.Authorize":     "internal scope check, not an agent operation",
-	"Events.Subscribe":   "stream handle behind resources/subscribe, not a tool call",
-	"Idempotency.Save":   "mutation-wrapper bookkeeping; the caller supplies the key with its call",
-	"Idempotency.Replay": "mutation-wrapper bookkeeping; the caller supplies the key with its call",
+	"Auth.Authenticate":    "transport credential resolution, not an agent operation",
+	"Auth.Authorize":       "internal scope check, not an agent operation",
+	"Events.Subscribe":     "stream handle behind resources/subscribe, not a tool call",
+	"Idempotency.Save":     "mutation-wrapper bookkeeping; the caller supplies the key with its call",
+	"Idempotency.Replay":   "mutation-wrapper bookkeeping; the caller supplies the key with its call",
+	"Idempotency.Begin":    "mutation-wrapper bookkeeping; the key belongs to the transport call, not to a tool",
+	"Idempotency.Complete": "mutation-wrapper bookkeeping; the key belongs to the transport call, not to a tool",
+	"Idempotency.Abandon":  "mutation-wrapper bookkeeping; the key belongs to the transport call, not to a tool",
 }
 
 // coveredByTool are service methods with no tool of their own because a tool reaches them

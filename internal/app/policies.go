@@ -239,6 +239,28 @@ func (s *policyService) rulesOf(row storage.PolicyRow) ([]policy.Rule, error) {
 	return rules, err
 }
 
+// activePolicyNamed returns the active policy carrying name, ignoring excludeID. It reads
+// ActivePolicies - the same set the compiler publishes - so a soft-deleted or expired policy
+// does not reserve its name, and a policy never conflicts with itself.
+func (s *policyService) activePolicyNamed(ctx context.Context, name, excludeID string) (*storage.PolicyRow, error) {
+	rows, err := s.deps.Policies.ActivePolicies(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		if rows[i].Name == name && rows[i].ID != excludeID {
+			return &rows[i], nil
+		}
+	}
+	return nil, nil
+}
+
+// nameConflict is the one refusal shape for D74: 409 conflict naming the policy that already
+// holds the name, on both create and update.
+func nameConflict(name, existingID string) *Error {
+	return Conflict("policy name " + strconv.Quote(name) + " is already used by active policy " + existingID)
+}
+
 func (s *policyService) CreatePolicy(ctx context.Context, spec policy.PolicySpec) (policy.Policy, error) {
 	p, err := s.authorize(ctx, op{action: "policy.create", objectType: "policy", objectID: spec.Name, need: ScopeAdmin})
 	if err != nil {
@@ -248,6 +270,16 @@ func (s *policyService) CreatePolicy(ctx context.Context, spec policy.PolicySpec
 		_ = s.auditResult(ctx, p, op{action: "policy.create", objectType: "policy", objectID: spec.Name, need: ScopeAdmin},
 			audit.OutcomeFailed, err.Error())
 		return policy.Policy{}, fromPolicyError(err)
+	}
+	// D74: a name must identify at most one ACTIVE policy. An agent operating by name
+	// (which the MCP tools encourage) must never face an ambiguous name. Soft-deleted and
+	// expired policies are not active, so they do not reserve theirs.
+	if existing, err := s.activePolicyNamed(ctx, spec.Name, ""); err != nil {
+		return policy.Policy{}, Internal(err.Error())
+	} else if existing != nil {
+		_ = s.auditResult(ctx, p, op{action: "policy.create", objectType: "policy", objectID: spec.Name, need: ScopeAdmin},
+			audit.OutcomeFailed, "name in use by active policy "+existing.ID)
+		return policy.Policy{}, nameConflict(spec.Name, existing.ID)
 	}
 	now := s.now()
 	row := storage.PolicyRow{
@@ -308,6 +340,14 @@ func (s *policyService) CreateTemporary(ctx context.Context, spec policy.TempPol
 	if strings.TrimSpace(spec.IncidentID) == "" {
 		_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, "incident_id is required")
 		return policy.Policy{}, Invalid("incident_id", "a temporary policy must name the incident it responds to")
+	}
+	// D74 holds here too: a temporary policy is active, so it must not create a second
+	// active holder of the name. Same predicate, same 409, same audit.
+	if existing, err := s.activePolicyNamed(ctx, spec.Name, ""); err != nil {
+		return policy.Policy{}, Internal(err.Error())
+	} else if existing != nil {
+		_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, "name in use by active policy "+existing.ID)
+		return policy.Policy{}, nameConflict(spec.Name, existing.ID)
 	}
 	ttl := spec.TTL
 	clamped := false
@@ -383,6 +423,16 @@ func (s *policyService) UpdatePolicy(ctx context.Context, id string, spec policy
 	if row.State == policy.PolicyPendingApproval.String() {
 		return policy.Policy{}, Conflict("policy " + id + " has a pending approval; decide it before editing")
 	}
+	// D74: the update must not leave two active policies sharing a name (excluding itself,
+	// so a no-op rename is not a conflict). Checked here, in the one service both REST and
+	// MCP call, so the two faces cannot diverge.
+	if existing, err := s.activePolicyNamed(ctx, spec.Name, row.ID); err != nil {
+		return policy.Policy{}, Internal(err.Error())
+	} else if existing != nil {
+		_ = s.auditResult(ctx, p, op{action: "policy.update", objectType: "policy", objectID: id, need: ScopeAdmin},
+			audit.OutcomeFailed, "name in use by active policy "+existing.ID)
+		return policy.Policy{}, nameConflict(spec.Name, existing.ID)
+	}
 	row.Name = spec.Name
 	row.Description = spec.Description
 	row.Mode = spec.Mode.String()
@@ -429,6 +479,15 @@ func (s *policyService) RevertPolicy(ctx context.Context, ref policy.PolicyVersi
 	}
 	if err != nil {
 		return policy.Policy{}, Internal(err.Error())
+	}
+	// D74 holds on revert too: the reverted version's name becomes the head's name, so check
+	// it against the other active policies before the write (excluding this policy itself).
+	if existing, err := s.activePolicyNamed(ctx, old.Name, row.ID); err != nil {
+		return policy.Policy{}, Internal(err.Error())
+	} else if existing != nil {
+		_ = s.auditResult(ctx, p, op{action: "policy.revert", objectType: "policy", objectID: ref.PolicyID, need: ScopeAdmin},
+			audit.OutcomeFailed, "name in use by active policy "+existing.ID)
+		return policy.Policy{}, nameConflict(old.Name, existing.ID)
 	}
 	// Revert is an append, not an overwrite: the old content becomes version head+1.
 	row.Name = old.Name

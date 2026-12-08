@@ -155,7 +155,8 @@
         "admin"
       ],
       "public": false,
-      "destructive": true
+      "destructive": true,
+      "conflict_409": true
     },
     {
       "method": "POST",
@@ -191,7 +192,8 @@
         "admin"
       ],
       "public": false,
-      "destructive": true
+      "destructive": true,
+      "conflict_409": true
     },
     {
       "method": "POST",
@@ -200,7 +202,8 @@
         "admin"
       ],
       "public": false,
-      "destructive": true
+      "destructive": true,
+      "conflict_409": true
     },
     {
       "method": "GET",

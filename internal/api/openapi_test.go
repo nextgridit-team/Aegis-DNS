@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nextgridit-team/aegis-dns/internal/app"
+	"github.com/nextgridit-team/aegis-dns/internal/policy"
 )
 
 type openAPIDoc struct {
@@ -206,6 +208,73 @@ func TestOpenAPIStatusesAreReal(t *testing.T) {
 				}
 			}
 		})
+	}
+
+	// Every idempotent route documents a 409. Seed an open claim for the fixture's admin
+	// token and send the key: the middleware refuses before the handler, so the status is
+	// observed without needing a body that differs.
+	tokens, err := f.store.ListTokens(context.Background(), "bootstrap", "", 1)
+	if err != nil || len(tokens) == 0 {
+		t.Fatalf("admin token metadata: %v (%d rows)", err, len(tokens))
+	}
+	for _, rt := range f.server.Routes() {
+		if !rt.Idempotent {
+			continue
+		}
+		const key = "matrix-conflict"
+		id := tokens[0].ID + "|" + rt.Method + " " + rt.Method + " " + rt.Pattern + "|" + key
+		if _, err := f.store.ClaimIdempotent(context.Background(), id, tokens[0].ID, rt.Pattern, rt.Method, "seed"); err != nil {
+			t.Fatalf("seed claim for %s %s: %v", rt.Method, rt.Pattern, err)
+		}
+		fx := f.fixtureFor(t, rt.Pattern, rt.Method)
+		code, _, _ := f.doHeaders(t, rt.Method, fx.path, f.tokens["admin"], fx.body,
+			map[string]string{"Idempotency-Key": key})
+		note(rt.Method, rt.Pattern, code)
+		if code != http.StatusConflict {
+			t.Fatalf("%s %s with an open claim = %d, want 409", rt.Method, rt.Pattern, code)
+		}
+	}
+
+	// D74: PUT /api/v1/policies/{id} declares 409. Exercise a rename collision so the
+	// status is observed, not just documented. (POST /api/v1/policies observes its 409 in
+	// the idempotent-claim block above.)
+	if _, err := f.app.Policies.CreatePolicy(f.adminCtx(), policy.PolicySpec{
+		Name: "matrix-name-collision", Mode: policy.ModeEnforce,
+		Rules: []policy.Rule{{Pattern: "collision.example.com", Match: policy.MatchSubdomains, Action: policy.ActionNXDomain}},
+	}); err != nil {
+		t.Fatalf("seed collision policy: %v", err)
+	}
+	code, _, _ := f.do(t, http.MethodPut, "/api/v1/policies/"+f.policy, f.tokens["admin"],
+		policyBody("matrix-name-collision"))
+	note("PUT", "/api/v1/policies/{id}", code)
+	if code != http.StatusConflict {
+		t.Fatalf("rename collision = %d, want 409", code)
+	}
+
+	// D74 on revert: restoring a version restores its name. Rename a fresh policy, let
+	// another active policy take the old name, then revert; the restore is the documented 409.
+	revertOld := "matrix-revert-old"
+	codeR, bodyR, _ := f.do(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], policyBody(revertOld))
+	if codeR != http.StatusCreated {
+		t.Fatalf("seed revert policy = %d (%s)", codeR, truncate(bodyR))
+	}
+	var revertSeed struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(bodyR, &revertSeed); err != nil {
+		t.Fatalf("decode revert seed: %v", err)
+	}
+	if codeR, bodyR, _ = f.do(t, http.MethodPut, "/api/v1/policies/"+revertSeed.ID, f.tokens["admin"], policyBody("matrix-revert-new")); codeR != http.StatusOK {
+		t.Fatalf("rename revert policy = %d (%s)", codeR, truncate(bodyR))
+	}
+	if codeR, bodyR, _ = f.do(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], policyBody(revertOld)); codeR != http.StatusCreated {
+		t.Fatalf("seed revert holder = %d (%s)", codeR, truncate(bodyR))
+	}
+	codeR, bodyR, _ = f.do(t, http.MethodPost, "/api/v1/policies/"+revertSeed.ID+"/revert", f.tokens["admin"],
+		map[string]any{"version": 1})
+	note("POST", "/api/v1/policies/{id}/revert", codeR)
+	if codeR != http.StatusConflict {
+		t.Fatalf("revert name collision = %d (%s), want 409", codeR, truncate(bodyR))
 	}
 
 	// /readyz and its alias: the documented 200 is observed by the loop; the 503 was

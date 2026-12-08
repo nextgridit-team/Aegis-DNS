@@ -1546,7 +1546,11 @@
       },
       "post": {
         "operationId": "createFeed",
-        "parameters": [{"$ref": "#/components/parameters/IdempotencyKey"}],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "summary": "Register a feed",
         "tags": [
           "feeds"
@@ -1591,6 +1595,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Idempotency-Key reused with a different request body, or the previous attempt's outcome is unknown; nothing was re-applied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         },
         "requestBody": {
@@ -1613,7 +1627,11 @@
     "/api/v1/feeds/sync": {
       "post": {
         "operationId": "syncAllFeeds",
-        "parameters": [{"$ref": "#/components/parameters/IdempotencyKey"}],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "summary": "Sync every enabled feed",
         "tags": [
           "feeds"
@@ -1641,6 +1659,16 @@
           },
           "403": {
             "description": "The credential lacks the admin scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Idempotency-Key reused with a different request body, or the previous attempt's outcome is unknown; nothing was re-applied",
             "content": {
               "application/json": {
                 "schema": {
@@ -1829,6 +1857,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Idempotency-Key reused with a different request body, or the previous attempt's outcome is unknown; nothing was re-applied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         },
         "parameters": [
@@ -1840,8 +1878,11 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
-        , {"$ref": "#/components/parameters/IdempotencyKey"}],
+        ],
         "security": [
           {
             "bearerAuth": []
@@ -1852,7 +1893,11 @@
     "/api/v1/publish": {
       "post": {
         "operationId": "publishGeneration",
-        "parameters": [{"$ref": "#/components/parameters/IdempotencyKey"}],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "summary": "Compile stored rules and publish a generation",
         "tags": [
           "publish"
@@ -1880,6 +1925,16 @@
           },
           "403": {
             "description": "The credential lacks the admin scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Idempotency-Key reused with a different request body, or the previous attempt's outcome is unknown; nothing was re-applied",
             "content": {
               "application/json": {
                 "schema": {
@@ -1933,7 +1988,11 @@
     "/api/v1/publish/revert": {
       "post": {
         "operationId": "revertRuleset",
-        "parameters": [{"$ref": "#/components/parameters/IdempotencyKey"}],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "summary": "Restore the compiled set to a prior generation",
         "tags": [
           "publish"
@@ -1981,6 +2040,16 @@
           },
           "422": {
             "description": "Invalid request body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Idempotency-Key reused with a different request body, or the previous attempt's outcome is unknown; nothing was re-applied",
             "content": {
               "application/json": {
                 "schema": {
@@ -2084,7 +2153,11 @@
       },
       "post": {
         "operationId": "createPolicy",
-        "parameters": [{"$ref": "#/components/parameters/IdempotencyKey"}],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "summary": "Create a policy",
         "tags": [
           "policies"
@@ -2122,6 +2195,16 @@
           },
           "422": {
             "description": "Invalid request body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict: the policy name is already used by another active policy (the detail names it), or an Idempotency-Key was reused with a different body or an unknown outcome; nothing was applied",
             "content": {
               "application/json": {
                 "schema": {
@@ -2316,6 +2399,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict: the new name is already used by another active policy (the detail names it); the policy was not changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         },
         "parameters": [
@@ -2384,8 +2477,7 @@
                 }
               }
             }
-          }
-        ,
+          },
           "422": {
             "description": "Invalid request body or missing confirm",
             "content": {
@@ -2395,7 +2487,8 @@
                 }
               }
             }
-          }},
+          }
+        },
         "parameters": [
           {
             "name": "id",
@@ -2481,6 +2574,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict: reverting would restore a name that another active policy now holds (the detail names it); the policy was not changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         },
         "parameters": [
@@ -2492,8 +2595,11 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
-        , {"$ref": "#/components/parameters/IdempotencyKey"}],
+        ],
         "requestBody": {
           "required": true,
           "content": {

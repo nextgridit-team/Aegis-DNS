@@ -136,6 +136,21 @@ func TestPublicContractMatchesOpenAPI(t *testing.T) {
 		t.Errorf("%s %s %s: %s", m.Direction, m.Method, m.Path, m.Reason)
 	}
 
+	// The contract document's EXTRA STATUS column is carried by the fixture; every route that
+	// declares 409 there must declare it in the published spec too.
+	for _, r := range fc.Routes {
+		if !r.Conflict409 {
+			continue
+		}
+		op, ok := doc.Paths[r.Path][strings.ToLower(r.Method)]
+		if !ok {
+			continue // path/method parity is reported above
+		}
+		if _, ok := op.Responses["409"]; !ok {
+			t.Errorf("fixture declares 409 on %s %s but docs/openapi.json does not", r.Method, r.Path)
+		}
+	}
+
 	// Each exemption must actually be declared by the spec, or it is hiding a spec gap.
 	declaredKeys := map[string]bool{}
 	for _, d := range declared {

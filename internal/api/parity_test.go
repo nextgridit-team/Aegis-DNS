@@ -35,6 +35,7 @@ type publicRoute struct {
 	Scopes      []string `json:"scopes"`
 	Public      bool     `json:"public"`
 	Destructive bool     `json:"destructive"`
+	Conflict409 bool     `json:"conflict_409,omitempty"`
 }
 
 // openAPIRoute is the declared side of the public-spec comparison. Scopes and destructive are
