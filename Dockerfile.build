@@ -1,0 +1,58 @@
+# Aegis DNS builder image (ADR-0009).
+#
+# One image, one toolchain: the Go toolchain that compiles and tests the product
+# is pinned here, and golangci-lint is baked in so the gate can never grade with a
+# host binary that happens to be installed (or silently skip lint because it is
+# not). Build it through the Makefile:
+#
+#   make image        # passes GO_IMAGE/LINT_IMAGE from make/vars.mk
+#
+# The ARG defaults below are TAGS ONLY, so a bare
+# `docker build -f Dockerfile.build .` still works for a quick check. They are not
+# evidence: an unpinned base can move under us. The authoritative tag+digest pair
+# lives in make/vars.mk and nowhere else. The build log line
+# `FROM golang:1.27.4@sha256:6c84...` is the proof that the pin was applied.
+ARG GO_IMAGE=golang:1.27.4
+ARG LINT_IMAGE=golangci/golangci-lint:v2.15.0
+
+# --- golangci-lint binary, copied from the official image ---------------------
+# Not `go install`: that would compile the linter with whatever Go is in the
+# builder and produce a binary nobody can compare against ADR-0001's v2.15.0.
+FROM ${LINT_IMAGE} AS lint
+
+# --- builder ------------------------------------------------------------------
+FROM ${GO_IMAGE} AS builder
+
+# Cache locations are explicit and volume-mountable:
+#   /go/pkg/mod   module cache        -> volume $(GOMODCACHE_VOLUME)
+#   /go/cache     build + lint cache  -> volume $(GOCACHE_VOLUME)
+# A second run then re-downloads nothing and recompiles nothing it already built.
+ENV GOMODCACHE=/go/pkg/mod \
+    GOCACHE=/go/cache/go-build \
+    GOLANGCI_LINT_CACHE=/go/cache/golangci-lint \
+    # -buildvcs=false here only because the container context has no .git: a host
+    # build (make binary) keeps VCS stamping so `go version -m` names the commit (D30(a)).
+    GOFLAGS=-buildvcs=false \
+    GOPATH=/go \
+    TMPDIR=/go/cache/tmp
+
+COPY --from=lint /usr/bin/golangci-lint /usr/local/bin/golangci-lint
+
+RUN set -eu; \
+    mkdir -p "$GOMODCACHE" "$GOCACHE" "$GOLANGCI_LINT_CACHE" "$TMPDIR"; \
+    chmod -R 0777 /go; \
+    go version; \
+    golangci-lint --version
+
+# The repo is bind-mounted at /src by the Makefile; nothing is COPYed in, so the
+# image is a toolchain, not a snapshot of the tree.
+WORKDIR /src
+
+# Smoke check at build time: the linter must be runnable and the toolchain must be
+# the one go.mod asks for. A builder image that cannot lint is a broken gate, and
+# it should fail here rather than 40 minutes into a lane round.
+RUN set -eu; \
+    go env GOVERSION | grep -qx 'go1\.27\.4'; \
+    golangci-lint --version | grep -q 'version 2\.15\.0'
+
+CMD ["sh"]

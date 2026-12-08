@@ -1,0 +1,8 @@
+; an RPZ zone for the golden test
+$TTL 3600
+@ IN SOA ns.example. hostmaster.example. 1 3600 600 86400 300
+@ IN NS ns.example.
+example.com          CNAME .
+*.example.org        CNAME .
+walled.example.com   CNAME walled.example.net.
+passthru.example.org CNAME rpz-passthru.

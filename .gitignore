@@ -1,0 +1,20 @@
+# Build output
+/aegis-dns
+/aegisd
+/dist/
+
+# Test and coverage artifacts
+*.test
+*.out
+coverage.*
+
+# Local runtime state: compiled snapshots and SQLite files are never committed
+/snapshots/
+*.db
+*.db-wal
+*.db-shm
+
+# Make state (ADR-0009)
+/.make-state/
+.worktrees/
+.gate/

@@ -1,0 +1,8 @@
+[Adblock Plus 2.0]
+! a comment
+||example.com^
+||example.net^$third-party
+@@||example.org^
+example.com##.ad
+bare.example.com
+||odd.example.com^$weird-modifier
