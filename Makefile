@@ -147,11 +147,13 @@ fmt: image ## check gofmt -l is empty in the container
 # The internal documents are addressed by ROLE, never by path: contractgen finds the three of them by
 # file name under its -internal-docs directory, because a path into the internal tree is internal
 # process vocabulary and this file ships (docs/building.md, "The published vocabulary check"). The
-# presence of the contract document is the whole test for "is this an internal tree"; a ledger or
-# parity audit that is missing from one is a broken internal tree, and the generator says which role
-# it could not resolve rather than writing a half fixture.
+# generator decides the tree's mode, so the test for "is this an internal tree" is the same question
+# the gate asks instead of a path this file would have to name: all three documents present, or
+# none. A tree missing one of them fails here with the generator's own message naming the missing
+# role, rather than being regenerated from half its inputs.
 contract-fixture: ## regenerate the public fixtures (route table, parity audit, vocabulary ratchet)
-	@if [ ! -e docs/service-interfaces.md ]; then \
+	@mode=$$(go run ./cmd/contractgen -tree-mode) || exit 1; \
+	if [ "$$mode" != "internal" ]; then \
 		echo "contract-fixture: regenerates from the internal contract documents, which do not ship; the exported tree verifies docs/public-contract/*.json through 'make gate' instead."; \
 		exit 1; \
 	fi
