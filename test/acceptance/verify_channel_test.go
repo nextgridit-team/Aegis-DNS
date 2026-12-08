@@ -358,8 +358,9 @@ func TestVerifiedBlockingIsProvenAgainstTheResolver(t *testing.T) {
 	// "nothing could be probed" are distinguishable from a dashboard.
 	stats := call(t, "GET", mgmtBase+"/api/v1/stats", reader, nil).json(t)
 	failed, _ := stats["verify_failed"].(float64)
-	// Present-ness is asserted here as well as the value: an absent field reads as zero, and zero
-	// would satisfy an inequality against a zero that was never there either.
+	// The presence check is a diagnostic rather than the guard: the inequality below reddens on an
+	// omitted field too, because an absent field reads as zero. What this adds is a failure that names
+	// the omission instead of reporting a counter as unchanged.
 	answeredAfterOutage, haveAnsweredAfter := stats["verify_answered"].(float64)
 	if !haveAnsweredAfter {
 		t.Fatalf("stats carries no verify_answered after the outage: %v", stats)

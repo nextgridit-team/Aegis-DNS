@@ -1314,11 +1314,11 @@
           },
           "verify_answered": {
             "type": "integer",
-            "description": "Policy probes that produced an observation the caller could use: the answer arrived, echoed this request's id and digest, carried the result set it was asked for, and named a verdict. Exclusive with `verify_failed` - a probe produced an observation or it did not - and `verify_dropped` is exclusive with that field as well, because a probe with any answer arrived is filed as having had one. `verify_dropped` counts answers that arrived and could not be used, one per answer, so it moves beside this field and never beside `verify_failed`: a probe that discarded a stale answer and then read the honest one moves both this field and that one."
+            "description": "Policy probes that produced an observation the caller could use: the answer arrived, echoed this request's id and digest, carried the result set it was asked for, and named a verdict. Exclusive with `verify_failed` - a probe produced an observation or it did not - and `verify_dropped` is exclusive with `verify_failed` as well, because a probe with any answer arrived is filed as having had one. `verify_dropped` counts answers that arrived and could not be used, one per answer, so it moves beside this field and never beside `verify_failed`: a probe that discarded a stale answer and then read the honest one moves both this field and that one."
           },
           "verify_failed": {
             "type": "integer",
-            "description": "Policy probes that produced no observation: no resolver socket, no answer within the probe deadline, or a resolver holding no published set. Reported beside `dropped`, never silent."
+            "description": "Policy probes that produced no observation: no resolver socket, no answer within the probe deadline, or a resolver holding no published set. Reported alongside `dropped` rather than summed with it: this counter is not a total over probes, because a probe whose every answer arrived unusable is counted under `verify_dropped` and not here."
           },
           "verify_dropped": {
             "type": "integer",
