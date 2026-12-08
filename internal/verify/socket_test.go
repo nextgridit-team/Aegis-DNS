@@ -132,8 +132,11 @@ func TestProbeAnswersFromTheLiveRuleTable(t *testing.T) {
 	if c := waitForCounters(t, server, func(c Counters) bool { return c.Answered == 1 && c.Failed == 0 && c.Dropped == 0 }); c.Answered != 1 || c.Failed != 0 || c.Dropped != 0 {
 		t.Fatalf("server counters = %+v, want one answer and nothing lost", c)
 	}
-	if client.Failed() != 0 || client.Dropped() != 0 {
-		t.Fatalf("client counters = failed %d dropped %d, want 0/0", client.Failed(), client.Dropped())
+	// The third client counter is the answer itself: without it a reader of the stats route sees
+	// the losses and has to infer that anything was ever probed.
+	if client.Answered() != 1 || client.Failed() != 0 || client.Dropped() != 0 {
+		t.Fatalf("client counters = answered %d failed %d dropped %d, want 1/0/0",
+			client.Answered(), client.Failed(), client.Dropped())
 	}
 }
 
@@ -215,8 +218,14 @@ func TestRefusedProbeCarriesTheEnginesReason(t *testing.T) {
 	if want := "before any compiled set"; !strings.Contains(err.Error(), want) {
 		t.Fatalf("the engine's reason did not reach the caller: %v", err)
 	}
-	if c := server.Counters(); c.Failed != 1 || c.Answered != 0 {
-		t.Fatalf("server counters = %+v, want one refusal and no answer", c)
+	if c := server.Counters(); c.Failed != 1 || c.Answered != 0 || c.Dropped != 0 {
+		t.Fatalf("server counters = %+v, want one refusal, no answer and no dropped reply", c)
+	}
+	// The same probe, read from the caller: a refusal is not an observation, and the client's
+	// dropped counts answers that arrived and could not be used, which this is not.
+	if client.Answered() != 0 || client.Dropped() != 0 {
+		t.Fatalf("client answered %d dropped %d, want 0/0 for a refusal",
+			client.Answered(), client.Dropped())
 	}
 }
 
@@ -645,6 +654,12 @@ func TestGarbageAnswerIsDroppedNotRead(t *testing.T) {
 	if client.Failed() != 0 {
 		t.Fatalf("failed = %d beside dropped = %d: one probe moved both counters, so an operator "+
 			"reading either number cannot tell which happened", client.Failed(), client.Dropped())
+	}
+	// And the third: an answer that arrived and was unusable is not an observation either. This is
+	// the assertion that makes the published trio a partition rather than two losses and a guess.
+	if client.Answered() != 0 {
+		t.Fatalf("answered = %d beside dropped = %d: an unusable answer was counted as an observation",
+			client.Answered(), client.Dropped())
 	}
 }
 

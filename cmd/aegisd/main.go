@@ -162,15 +162,15 @@ func run() error {
 	// engine has to be a per-probe failure with a counter, because aegisd must keep serving while
 	// aegis-dns restarts, and a start-up check here would only prove the two started in some order.
 	var prober *verify.Client
-	var verifyCounters func() (failed, dropped int64)
+	var verifyCounters func() (answered, failed, dropped int64)
 	if *verifySocket != "" {
 		prober, err = verify.NewClient(*verifySocket, *verifyTTL, logger)
 		if err != nil {
 			return err
 		}
 		defer func() { _ = prober.Close() }()
-		verifyCounters = func() (int64, int64) {
-			return int64(prober.Failed()), int64(prober.Dropped())
+		verifyCounters = func() (int64, int64, int64) {
+			return int64(prober.Answered()), int64(prober.Failed()), int64(prober.Dropped())
 		}
 		logger.Info("verification channel", "socket", *verifySocket, "timeout", verifyTTL.String())
 	}

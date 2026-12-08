@@ -236,8 +236,9 @@ func TestStatsReportsTheProbeChannelBesideTheQueryLogDrops(t *testing.T) {
 		t.Fatalf("stats: %v", err)
 	}
 	// No channel wired in this harness: zero, not a guess and not an error.
-	if got.VerifyFailed != 0 || got.VerifyDropped != 0 {
-		t.Fatalf("verify counters = %d/%d with no probe channel, want 0/0", got.VerifyFailed, got.VerifyDropped)
+	if got.VerifyAnswered != 0 || got.VerifyFailed != 0 || got.VerifyDropped != 0 {
+		t.Fatalf("verify counters = %d/%d/%d with no probe channel, want 0/0/0",
+			got.VerifyAnswered, got.VerifyFailed, got.VerifyDropped)
 	}
 }
 
