@@ -290,7 +290,11 @@ var (
 	// A citation that lists two numbers is one finding, and the finding quotes both, because a
 	// report that named only the first would leave the second for the next round to find. (As
 	// ever, the comment cannot spell the example it describes.)
-	bareReviewRefRe = regexp.MustCompile(`(?i)\breviews?[-_ #/]*(?:0[0-9]{2}|1[0-9]{2}|20[0-9])(?:[-_ #/,]+(?:0[0-9]{2}|1[0-9]{2}|20[0-9]))*\b`)
+	// A list can be joined by punctuation or by the word a writer actually uses between the last
+	// two numbers - "066, 068 and 069" - so the join between numbers is either any run of
+	// separators or that word, and nothing else.
+	bareReviewRefRe = regexp.MustCompile(`(?i)\breviews?[-_ #/]*(?:0[0-9]{2}|1[0-9]{2}|20[0-9])` +
+		`(?:(?:[-_ #/,]+|\s*and\s+)(?:0[0-9]{2}|1[0-9]{2}|20[0-9]))*\b`)
 	// reviewRefExactRe is the identifier spelling reviewRefRe already reports, used only so the
 	// prose arm can stay silent on a match the identifier arm owns.
 	reviewRefExactRe = regexp.MustCompile(`^REVIEW-[0-9]+$`)

@@ -210,9 +210,23 @@ func (s *Server) serve(buf []byte, from *net.UnixAddr) {
 		_ = s.send(Response{ID: req.ID, Digest: digest, Error: err.Error()}, to)
 		return
 	}
-	if err := s.send(Response{ID: req.ID, Digest: digest, Probes: probesOf(results)}, to); err == nil {
-		s.answered.Add(1)
+	// The answer is counted before it is written, because the caller can win the race: it wakes on
+	// the datagram, returns from Verify and reads Counters() while this goroutine has not been
+	// scheduled again, and a count taken after send() is a count the caller misses. A write that
+	// fails reclassifies the datagram - dropped already carries the delivery failure, so the answer
+	// count goes back - which keeps the invariant Counters states: one datagram is answered, or
+	// failed, or dropped, never two of them.
+	s.answered.Add(1)
+	if err := s.send(Response{ID: req.ID, Digest: digest, Probes: probesOf(results)}, to); err != nil {
+		addSigned(&s.answered, -1)
 	}
+}
+
+// addSigned applies a signed delta to a counter that only counts up, because the answer has to be
+// counted before the write is attempted and uncounted when the write fails, and atomic.Uint64 has
+// no subtract.
+func addSigned(u *atomic.Uint64, delta int64) {
+	u.Add(uint64(delta))
 }
 
 // send hands one response back without waiting, to an address serve has already resolved. A full
