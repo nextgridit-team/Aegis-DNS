@@ -554,19 +554,52 @@ func TestForbiddenFailsOnLaneLog(t *testing.T) {
 }
 
 // TestForbiddenFailsOnLanePath: a path into the internal lane directory points a public reader at
-// a document they cannot have. The message prints the directory prefix, which is what a reader of
-// the rule recognises.
+// a document they cannot have. The message prints the directory, which is what a reader of the
+// rule recognises.
 func TestForbiddenFailsOnLanePath(t *testing.T) {
-	root, tracked := scratchTree(t, map[string]string{
-		"internal/keep/a.go": "package keep\n\n// read the ledger at " + ref("docs/", "lanes/") + "CONTRACT-VERSION.md.\n",
-	})
-	hits, _, err := scanForbidden(root, tracked)
-	if err != nil {
-		t.Fatalf("scan: %v", err)
+	for _, c := range []struct {
+		name string
+		body string
+	}{
+		{"with a slash", "read the ledger at " + ref("docs/", "lanes/") + "CONTRACT-VERSION.md."},
+		{"the directory name alone", "nothing here opens " + ref("docs/", "lanes") + ": internal process."},
+		{"ending a sentence", "the records live under " + ref("docs/", "lanes") + "."},
+		{"before a code span", "see `" + ref("docs/", "lanes") + "`"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root, tracked := scratchTree(t, map[string]string{
+				"internal/keep/a.go": "package keep\n\n// " + c.body + "\n",
+			})
+			hits, _, err := scanForbidden(root, tracked)
+			if err != nil {
+				t.Fatalf("scan: %v", err)
+			}
+			want := "internal/keep/a.go:3: " + lanePathToken + " - forbidden by the published vocabulary rule: internal process vocabulary never ships"
+			if got := hitLines(hits); got != want {
+				t.Fatalf("hit = %q, want %q", got, want)
+			}
+		})
 	}
-	want := "internal/keep/a.go:3: " + ref("docs/", "lanes/") + " - forbidden by the published vocabulary rule: internal process vocabulary never ships"
-	if got := hitLines(hits); got != want {
-		t.Fatalf("hit = %q, want %q", got, want)
+}
+
+// TestLanePathPatternKeepsTheComponentBoundary is the other half of the same decision: the pattern
+// may not be widened into a bare substring match. A path that merely begins with the same letters
+// is a different document and must stay clean, or the guard fails on a name it was never about.
+func TestLanePathPatternKeepsTheComponentBoundary(t *testing.T) {
+	for _, body := range []string{
+		"docs/lanestash.md is a different document.",
+		"docs/lanes-and-ties.md is too.",
+	} {
+		root, tracked := scratchTree(t, map[string]string{
+			"internal/keep/a.go": "package keep\n\n// " + body + "\n",
+		})
+		hits, _, err := scanForbidden(root, tracked)
+		if err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		if len(hits) != 0 {
+			t.Fatalf("%q matched a name that is not the lane directory: %s", body, hitLines(hits))
+		}
 	}
 }
 

@@ -9,9 +9,9 @@ package mcp
 //	docs/public-contract/parity-audit.json   the route↔tool mapping, the exemptions, generated from
 //	                                         the internal audit document
 //
-// plus the tool registry itself. Nothing here opens docs/service-interfaces.md or docs/lanes: those
-// are internal process, they do not ship, and a test that needed them would skip or fail in an
-// exported tree. This project refuses skips, so the facts they carry were moved into the fixtures
+// plus the tool registry itself. Nothing here opens an internal contract document: those are
+// internal process, they do not ship, and a test that needed one would skip or fail in an exported
+// tree. This project refuses skips, so the facts they carry were moved into the fixtures
 // (ruling D75(a)) — same facts, public home, drift-guarded the same way as the route table.
 //
 // There is deliberately no Go mapping table. A test that agrees with the code because a human retyped
