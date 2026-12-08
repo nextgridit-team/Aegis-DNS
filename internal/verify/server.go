@@ -210,12 +210,19 @@ func (s *Server) serve(buf []byte, from *net.UnixAddr) {
 		_ = s.send(Response{ID: req.ID, Digest: digest, Error: err.Error()}, to)
 		return
 	}
-	// The answer is counted before it is written, because the caller can win the race: it wakes on
-	// the datagram, returns from Verify and reads Counters() while this goroutine has not been
-	// scheduled again, and a count taken after send() is a count the caller misses. A write that
-	// fails reclassifies the datagram - dropped already carries the delivery failure, so the answer
-	// count goes back - which keeps the invariant Counters states: one datagram is answered, or
-	// failed, or dropped, never two of them.
+	// The answer is counted before it is written. A reader of Counters can win the race otherwise:
+	// it wakes on the datagram this reply carries, and while this goroutine waits to be scheduled
+	// again it sees an answer that happened and is not counted. The readers are the package tests
+	// and the CLI's verification-stopped record; none of them reads the count through the contract.
+	// The window is a few instructions wide, which is why it took a full gate run to expose and
+	// thirty attempts later could not be made to happen again - the fix rests on the ordering, not
+	// on a reproduced failure.
+	//
+	// What the counters mean when a write fails: send counts the failure in dropped, and the answer
+	// count goes back, so that datagram is accounted for once, as an answer that did not arrive.
+	// The refusal paths above are the only place a datagram is counted twice, and deliberately:
+	// failed names the outcome and dropped names what happened to the answer, because both are
+	// facts a reader wants and either one alone would hide the other.
 	s.answered.Add(1)
 	if err := s.send(Response{ID: req.ID, Digest: digest, Probes: probesOf(results)}, to); err != nil {
 		addSigned(&s.answered, -1)
