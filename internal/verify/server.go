@@ -216,8 +216,8 @@ func (s *Server) serve(buf []byte, from *net.UnixAddr) {
 	// it wakes on the datagram this reply carries, and while this goroutine waits to be scheduled
 	// again it sees an answer that happened and is not counted. The readers are the package tests
 	// and the resolver daemon's verification-channel-stopped line. The management stats route
-	// publishes a different pair: the probe client's own failures and answers it could not use,
-	// which is the caller's vantage on this channel and not a reading of these counters at all.
+	// publishes a different set: the probe client's own answers, failures and answers it could not
+	// use, which is the caller's vantage on this channel and not a reading of these counters at all.
 	// The window is a few instructions wide, which is why it took a full gate run to expose and
 	// thirty attempts later could not be made to happen again - the fix rests on the ordering, not
 	// on a reproduced failure.

@@ -124,10 +124,17 @@ func (c *Client) Bound() bool { return c.conn != nil }
 // Path is the resolver socket this client asks.
 func (c *Client) Path() string { return c.path }
 
-// Answered is how many requests produced an observation the caller could use. It is the third of
-// the three outcomes a probe can have, published so that a reader of the stats route and a reader of
-// this package think in the same set of names: every request ends in exactly one of Answered,
-// Failed and Dropped, with Dropped counting one per unusable answer where more than one arrived.
+// Answered is how many requests produced an observation the caller could use, published so that a
+// reader of the stats route and a reader of this package think in the same set of names.
+//
+// Answered and Failed are exclusive: a request produced an observation or it did not. Failed and
+// Dropped are exclusive too, and for the same reason at the other end: once anything arrived for a
+// request, that request is filed as having had an answer, so it never also counts as nothing having
+// been reachable - the `unusable` guard below is what keeps that true. Dropped therefore sits beside
+// Answered and never beside Failed: it counts answers that arrived and could not be used, one per
+// answer, so a request that discarded a stale answer and then read the honest one moves both counters.
+// A request whose every answer arrived unusable is filed under Dropped alone; a request that received
+// no answer at all is Failed, which is the difference the phrase "no usable answer" blurs.
 func (c *Client) Answered() uint64 { return c.answered.Load() }
 
 // Failed is how many requests produced no observation, for any reason that is not an answer: the
@@ -140,11 +147,12 @@ func (c *Client) Failed() uint64 { return c.failed.Load() }
 // record this build cannot read, an oversized one. It is counted separately from Failed because it
 // is evidence of a live engine answering badly, not of an absent one.
 //
-// The two counters are exclusive per request, and this is the precedence that makes them so: a
-// request whose answers arrived but were unusable counts under Dropped (one per answer) and never
-// under Failed, and a request with no usable answer at all counts under Failed. Together with
-// Answered the three are exclusive per request, so an operator reading one number move learns what
-// happened instead of having to guess from a sum.
+// Failed and Dropped are exclusive per request, and this is the precedence that makes them so: a
+// request whose every answer arrived unusable counts under Dropped and never under Failed, while a
+// request that received no answer at all - the engine unreachable, the send refused, the deadline
+// passing on an empty channel - counts under Failed and adds nothing here. Dropped is the one counter
+// that can accompany another, because it counts answers rather than requests: reading it beside
+// Answered says an answer was there and wasted, and it never sits beside Failed.
 func (c *Client) Dropped() uint64 { return c.dropped.Load() }
 
 // Verify asks the live rule table to probe each pattern against expected.

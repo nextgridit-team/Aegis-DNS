@@ -336,6 +336,13 @@ func TestStaleAnswerIsDiscardedNotMatched(t *testing.T) {
 	if client.Dropped() != 1 {
 		t.Fatalf("dropped = %d, want the stale answer counted", client.Dropped())
 	}
+	// And the same probe is an observation: the stale answer was discarded and the honest one read.
+	// This is the case that makes "one probe, one counter" false if it is said of all three, and the
+	// published field descriptions say exactly this instead.
+	if client.Answered() != 1 {
+		t.Fatalf("answered = %d beside dropped = %d, want 1/1: the honest answer arrived and was used",
+			client.Answered(), client.Dropped())
+	}
 }
 
 // TestOneDatagramFromAnUnboundPeerDoesNotKillTheResolver is the class, not the line. An AF_UNIX

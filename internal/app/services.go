@@ -163,8 +163,10 @@ type Deps struct {
 	// backpressure since start. Nil means this process carries no ingest counter and
 	// Stats reports zero — never a guess (contract 1.0.63).
 	QueryLogDropped func() int64
-	// VerifyCounters reports the probe channel's three outcomes: requests that produced an
-	// observation, requests that produced none, and answers that arrived and could not be used.
+	// VerifyCounters reports the probe channel's counters: requests that produced an observation,
+	// requests that produced none, and answers that arrived and could not be used. All three are
+	// exclusive with failure at the probe level: a probe that any answer arrived for is filed as
+	// having had one, so the third counter can accompany an observation but never a failure.
 	// They sit beside QueryLogDropped because all of them are counters of what did or did not
 	// cross a handoff - and because "no policy was ever probed" and "no policy could be probed"
 	// look identical without them. Nil means this process carries no probe channel; Stats

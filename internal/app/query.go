@@ -60,12 +60,15 @@ type Stats struct {
 	Dropped       int64       `json:"dropped"`
 	WindowSeconds int         `json:"window_seconds"`
 	TopBlocked    []NameCount `json:"top_blocked"`
-	// VerifyAnswered, VerifyFailed and VerifyDropped are the policy-probe channel's three
-	// outcomes, reported beside Dropped because they answer the same kind of question about a
-	// different handoff. VerifyAnswered counts probes that produced an observation; VerifyFailed
-	// counts probes that produced none (no resolver, no answer in time, a refusal);
-	// VerifyDropped counts answers that arrived and could not be used (a stale id, a record this
-	// build cannot read). All three come from the probe client rather than from the resolver, so
+	// VerifyAnswered, VerifyFailed and VerifyDropped are the policy-probe channel's counters,
+	// reported beside Dropped because they answer the same kind of question about a different
+	// handoff. VerifyAnswered counts probes that produced an observation; VerifyFailed counts
+	// probes that produced none (no resolver, no answer in time, a refusal); VerifyDropped counts
+	// answers that arrived and could not be used (a stale id, a record this build cannot read).
+	// Answered and Failed are exclusive, and VerifyDropped is exclusive with Failed too - a probe
+	// whose answers arrived is filed as having had one - so it moves beside Answered and never
+	// beside VerifyFailed. All three come from the
+	// probe client rather than from the resolver, so
 	// they are this process's view of the channel, not the resolver's own counters. Without them
 	// "no policy was ever probed" and "no policy could be probed" are the same visible state — a
 	// policy that never becomes verified — and an operator has no way to tell which one.
