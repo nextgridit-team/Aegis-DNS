@@ -149,14 +149,17 @@ func serviceMethods() []string {
 //     an Idempotency-Key with the call it is retrying, and the wrapper stores and replays the
 //     result. Exposing them would let a caller write somebody else's replay entry.
 var notTools = map[string]string{
-	"Auth.Authenticate":    "transport credential resolution, not an agent operation",
-	"Auth.Authorize":       "internal scope check, not an agent operation",
-	"Events.Subscribe":     "stream handle behind resources/subscribe, not a tool call",
-	"Idempotency.Save":     "mutation-wrapper bookkeeping; the caller supplies the key with its call",
-	"Idempotency.Replay":   "mutation-wrapper bookkeeping; the caller supplies the key with its call",
-	"Idempotency.Begin":    "mutation-wrapper bookkeeping; the key belongs to the transport call, not to a tool",
-	"Idempotency.Complete": "mutation-wrapper bookkeeping; the key belongs to the transport call, not to a tool",
-	"Idempotency.Abandon":  "mutation-wrapper bookkeeping; the key belongs to the transport call, not to a tool",
+	"Auth.Authenticate":  "transport credential resolution, not an agent operation",
+	"Auth.Authorize":     "internal scope check, not an agent operation",
+	"Events.Subscribe":   "stream handle behind resources/subscribe, not a tool call",
+	"Idempotency.Save":   "mutation-wrapper bookkeeping; the caller supplies the key with its call",
+	"Idempotency.Replay": "mutation-wrapper bookkeeping; the caller supplies the key with its call",
+	// The MCP transport sends no Idempotency-Key: a retried tool call is a second call, not a
+	// replay. What keeps that survivable is the service's own refusal of a duplicate policy name
+	// (409), so the gap is closed where the operation is, not by handing an agent the wrapper.
+	"Idempotency.Begin":    "bookkeeping for a key this transport never sends; a retried tool call is a second call",
+	"Idempotency.Complete": "bookkeeping for a key this transport never sends; a retried tool call is a second call",
+	"Idempotency.Abandon":  "bookkeeping for a key this transport never sends; a retried tool call is a second call",
 }
 
 // coveredByTool are service methods with no tool of their own because a tool reaches them
