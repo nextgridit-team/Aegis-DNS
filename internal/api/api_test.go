@@ -16,6 +16,7 @@ import (
 	"github.com/nextgridit-team/aegis-dns/internal/app"
 	"github.com/nextgridit-team/aegis-dns/internal/audit"
 	"github.com/nextgridit-team/aegis-dns/internal/auth"
+	"github.com/nextgridit-team/aegis-dns/internal/events"
 	"github.com/nextgridit-team/aegis-dns/internal/ingest"
 	"github.com/nextgridit-team/aegis-dns/internal/intelligence"
 	"github.com/nextgridit-team/aegis-dns/internal/policy"
@@ -28,6 +29,7 @@ type fixture struct {
 	store  *storage.Store
 	app    *app.Services
 	tokens map[string]string // scope label -> secret
+	bus    *events.Bus
 	policy string
 	feed   string
 	query  int64
@@ -43,7 +45,19 @@ func newFixtureNoPublish(t *testing.T) *fixture {
 	return newFixtureOpts(t, false, false)
 }
 
+// newFixtureBus is newFixture over a bus of the given capacity, so a test can force the
+// retention boundary without publishing thousands of events.
+func newFixtureBus(t *testing.T, capacity int) *fixture {
+	t.Helper()
+	return newFixtureFull(t, true, true, capacity)
+}
+
 func newFixtureOpts(t *testing.T, publish, seed bool) *fixture {
+	t.Helper()
+	return newFixtureFull(t, publish, seed, 128)
+}
+
+func newFixtureFull(t *testing.T, publish, seed bool, capacity int) *fixture {
 	t.Helper()
 	ctx := context.Background()
 	store, err := storage.Open(ctx, t.TempDir()+"/aegis.db")
@@ -60,18 +74,20 @@ func newFixtureOpts(t *testing.T, publish, seed bool) *fixture {
 	adapters := func(feed storage.Feed, body io.Reader) (intelligence.Adapter, error) {
 		return intelligence.NewHosts(body, intelligence.Source{ID: feed.Name}), nil
 	}
+	bus := events.NewBus(capacity)
 	svcs, err := app.New(app.Deps{
 		Feeds: store, Policies: store, Audit: store, Queries: store,
 		Tokens: store, System: store, Publisher: comp, Auth: manager,
 		Idempotency: store,
 		Syncer:      ingest.NewSyncer(store, ingest.NewFetcher("0.1.0"), adapters, now),
+		Bus:         bus,
 		Now:         now, CompilerVersion: "0.1.0",
 	})
 	if err != nil {
 		t.Fatalf("services: %v", err)
 	}
 	f := &fixture{server: api.New(svcs, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))),
-		store: store, app: svcs, tokens: map[string]string{}}
+		store: store, app: svcs, tokens: map[string]string{}, bus: bus}
 
 	admin, err := svcs.Auth.IssueToken(ctx, app.TokenRequest{AgentID: "bootstrap", Scopes: []app.Scope{app.ScopeAdmin}})
 	if err != nil {
@@ -272,6 +288,10 @@ func (f *fixture) fixtureFor(t *testing.T, pattern, method string) routeFixture 
 		return routeFixture{path: pattern, body: map[string]any{"generation": 1, "confirm": true}, status: 200}
 	case "/api/v1/queries/{id}":
 		return routeFixture{path: fmt.Sprintf("/api/v1/queries/%d", f.query), status: 200}
+	case "/api/v1/events":
+		// follow=0 answers the retained backlog and closes: a test must not hold a stream
+		// open, and the live path is covered by the MCP/REST delivery tests.
+		return routeFixture{path: "/api/v1/events?follow=0", status: 200}
 	case "/api/v1/audit/{id}":
 		page, err := f.app.Audit.ListAudit(f.adminCtx(), audit.Filter{})
 		if err != nil || len(page.Entries) == 0 {

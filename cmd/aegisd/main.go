@@ -15,10 +15,14 @@ import (
 	"syscall"
 	"time"
 
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nextgridit-team/aegis-dns/internal/api"
 	"github.com/nextgridit-team/aegis-dns/internal/app"
 	"github.com/nextgridit-team/aegis-dns/internal/auth"
+	"github.com/nextgridit-team/aegis-dns/internal/events"
+	"github.com/nextgridit-team/aegis-dns/internal/events/feedbridge"
 	"github.com/nextgridit-team/aegis-dns/internal/ingest"
+	"github.com/nextgridit-team/aegis-dns/internal/mcp"
 	"github.com/nextgridit-team/aegis-dns/internal/storage"
 )
 
@@ -46,6 +50,14 @@ func run() error {
 		maxPage     = flag.Int("max-page-size", 100, "largest page any listing will return")
 		maxTemp     = flag.Duration("max-temp-ttl", 24*time.Hour, "largest TTL a temporary policy may have")
 		logLevel    = flag.String("log-level", "info", "debug | info | warn | error")
+
+		// M4: the agent faces and the event bus.
+		mcpAddr    = flag.String("mcp-addr", "", "serve MCP over Streamable HTTP on this address (empty = off)")
+		mcpStdio   = flag.Bool("mcp-stdio", false, "also serve MCP over stdin/stdout; logs go to stderr so stdout stays protocol")
+		mcpToken   = flag.String("mcp-token", os.Getenv("AEGIS_MCP_TOKEN"), "credential a stdio MCP session acts as (env AEGIS_MCP_TOKEN)")
+		eventCap   = flag.Int("event-capacity", events.DefaultCapacity, "event retrieval window, in events")
+		staleEvery = flag.Duration("stale-interval", feedbridge.DefaultInterval,
+			"how often the stale emitter is evaluated and its verdicts published")
 	)
 	flag.Parse()
 	if *snapDir == "" {
@@ -73,6 +85,12 @@ func run() error {
 	syncer := ingest.NewSyncer(store, fetcher, adapterFor, now)
 	manager := auth.NewManager(store, *pepper, now)
 
+	// The event bus is the process's own: the stale emitter publishes into it, the REST
+	// stream and the MCP subscription read from it, and it is bounded so a subscriber that
+	// stops reading loses events instead of growing the process (M4 criterion 6).
+	bus := events.NewBus(*eventCap)
+	defer bus.Close()
+
 	services, err := app.New(app.Deps{
 		Feeds:              store,
 		Policies:           store,
@@ -83,6 +101,7 @@ func run() error {
 		Publisher:          comp,
 		Syncer:             syncer,
 		Auth:               manager,
+		Bus:                bus,
 		Idempotency:        store,
 		MaxPageSize:        *maxPage,
 		MaxTempTTL:         *maxTemp,
@@ -93,6 +112,17 @@ func run() error {
 	if err != nil {
 		return err
 	}
+
+	// The stale emitter decides; the bridge only publishes what it says is due. Running it
+	// here is what turns criterion 9's events into delivery rather than an internal verdict
+	// nobody can see (D70).
+	bridge := &feedbridge.Bridge{
+		Bus:      bus,
+		Emitter:  ingest.NewStaleEmitter(store, now),
+		Interval: *staleEvery,
+		Log:      logger,
+	}
+	go bridge.Run(ctx)
 
 	handler := api.New(services, logger)
 	srv := &http.Server{
@@ -107,7 +137,7 @@ func run() error {
 	}
 	logger.Info("aegisd serving", "addr", ln.Addr().String(), "db", *dbPath, "snapshot_dir", *snapDir)
 
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 4)
 	go func() {
 		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			errCh <- err
@@ -115,6 +145,42 @@ func run() error {
 		}
 		errCh <- nil
 	}()
+
+	// M4's two agent faces over the same services. They are optional so a deployment that
+	// wants only REST is exactly what it was before, and a failing listener is reported
+	// rather than logged and forgotten: an agent that cannot reach its interface must see
+	// the daemon fail, not discover an empty socket.
+	var mcpSrv *mcp.Server
+	var mcpHTTP *http.Server
+	if *mcpAddr != "" || *mcpStdio {
+		mcpSrv = mcp.New(services, mcp.Options{Log: logger, StdioToken: *mcpToken})
+		defer mcpSrv.Close()
+	}
+	if *mcpAddr != "" {
+		mln, err := net.Listen("tcp", *mcpAddr)
+		if err != nil {
+			return fmt.Errorf("listen %s: %w", *mcpAddr, err)
+		}
+		mcpHTTP = &http.Server{Handler: mcpSrv.HTTPHandler(), ReadHeaderTimeout: *readHeader}
+		go func() {
+			if err := mcpHTTP.Serve(mln); err != nil && err != http.ErrServerClosed {
+				errCh <- fmt.Errorf("mcp listen: %w", err)
+				return
+			}
+			errCh <- nil
+		}()
+		logger.Info("aegisd MCP over streamable HTTP", "addr", mln.Addr().String(), "tools", len(mcpSrv.Tools()))
+	}
+	if *mcpStdio {
+		// Stdout belongs to the protocol from here: the logger already writes to stderr, and
+		// nothing else in this process prints to stdout.
+		go func() {
+			if err := mcpSrv.Run(ctx, &sdk.StdioTransport{}); err != nil && ctx.Err() == nil {
+				errCh <- fmt.Errorf("mcp stdio: %w", err)
+			}
+		}()
+		logger.Info("aegisd MCP over stdio", "tools", len(mcpSrv.Tools()))
+	}
 
 	select {
 	case err := <-errCh:
@@ -128,6 +194,11 @@ func run() error {
 	logger.Info("shutting down")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), *shutdownTTL)
 	defer cancel()
+	if mcpHTTP != nil {
+		if err := mcpHTTP.Shutdown(shutdownCtx); err != nil {
+			return fmt.Errorf("shutdown mcp: %w", err)
+		}
+	}
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shutdown: %w", err)
 	}

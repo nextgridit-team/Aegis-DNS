@@ -116,6 +116,11 @@ func routes(s *Server) []route {
 		// Composite status for an agent that wants one read.
 		{Method: "GET", Pattern: "/api/v1/status", Scope: app.ScopeRead,
 			Summary: "Engine, generation and feed staleness in one payload", Handler: s.handleStatus},
+
+		// Events. The stream is a read: the backlog is app.Events.ListEvents and the live
+		// tail is app.Events.Subscribe, both scope-checked in the service layer (D70).
+		{Method: "GET", Pattern: "/api/v1/events", Scope: app.ScopeRead,
+			Summary: "Stream events (SSE); resume with Last-Event-ID or ?since", Handler: s.handleEvents},
 	}
 }
 

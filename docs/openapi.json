@@ -1114,6 +1114,57 @@
             "type": "string"
           }
         }
+      },
+      "Event": {
+        "type": "object",
+        "required": [
+          "sequence",
+          "type",
+          "at"
+        ],
+        "properties": {
+          "sequence": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "type": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "payload": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "EventPage": {
+        "type": "object",
+        "required": [
+          "events",
+          "truncated"
+        ],
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Event"
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "latest": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "dropped": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
       }
     }
   },
@@ -2892,6 +2943,86 @@
           }
         },
         "security": []
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "operationId": "streamEvents",
+        "summary": "Stream events (SSE); resume with Last-Event-ID or ?since",
+        "description": "Server-Sent Events. The first frame is `aegis.stream` (no id) reporting truncated/latest/dropped and whether the caller is following. Each event carries `id: <sequence>` so a reconnect can send Last-Event-ID. ?follow=0 returns the retained backlog and closes.",
+        "tags": [
+          "events"
+        ],
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "Return events after this sequence (same cursor as Last-Event-ID)",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "required": false,
+            "description": "Keep only events of this type, e.g. feed.stale",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Backlog page size",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "follow",
+            "in": "query",
+            "required": false,
+            "description": "1 (default) keeps the stream open; 0 returns the backlog and closes",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "0",
+                "1"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Event stream (text/event-stream)",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     }
   }

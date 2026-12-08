@@ -9,6 +9,7 @@ import (
 	"github.com/nextgridit-team/aegis-dns/internal/audit"
 	"github.com/nextgridit-team/aegis-dns/internal/auth"
 	"github.com/nextgridit-team/aegis-dns/internal/dns"
+	"github.com/nextgridit-team/aegis-dns/internal/events"
 	"github.com/nextgridit-team/aegis-dns/internal/ingest"
 	"github.com/nextgridit-team/aegis-dns/internal/policy"
 	"github.com/nextgridit-team/aegis-dns/internal/storage"
@@ -103,6 +104,11 @@ type Deps struct {
 	Syncer    Syncer
 	Engine    EngineView
 	Auth      *auth.Manager
+
+	// Bus is the event bus transports deliver from. Nil means this process has no event
+	// delivery and ListEvents answers an empty page; readiness, not a read, is where a
+	// missing component belongs.
+	Bus *events.Bus
 	// Idempotency stores retry-safe mutation results. Nil means keys are accepted but not
 	// replayed, which is a wiring defect in production and convenient in a narrow test.
 	Idempotency IdempotencyStore
@@ -133,6 +139,7 @@ type Services struct {
 	Audit        AuditService
 	Auth         AuthService
 	Health       HealthService
+	Events       EventsService
 	Idempotency  IdempotencyService
 }
 
@@ -161,6 +168,7 @@ func New(d Deps) (*Services, error) {
 		Audit:        &auditService{base: base},
 		Auth:         &authService{base: base},
 		Health:       &healthService{base: base},
+		Events:       &eventsService{base: base},
 		Idempotency:  &idempotencyService{base: base},
 	}, nil
 }

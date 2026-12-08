@@ -46,6 +46,10 @@ GATE_IMAGE_ID="${GATE_IMAGE_ID:-unknown (not passed by make gate)}"
 # were in scope before any result is read. The two internal sources are the drift check's inputs;
 # their presence is also what distinguishes an internal checkout from an exported one. Exactly one
 # present is a partial tree and the gate fails rather than choosing a mode.
+# Three internal sources feed the two fixtures: Appendix R and the ledger for the route table, the
+# parity audit and the ledger for the audit fixture. The rule is all-or-none: all three present means
+# an internal tree and the drift check runs; none means an exported tree and it says NOT RUN naming
+# what is unchecked; anything in between is a broken tree and the gate fails.
 drift_inputs=0
 if [ -e docs/service-interfaces.md ]; then
 	drift_inputs=$((drift_inputs + 1))
@@ -53,18 +57,21 @@ fi
 if [ -e docs/lanes/CONTRACT-VERSION.md ]; then
 	drift_inputs=$((drift_inputs + 1))
 fi
+if [ -e docs/lanes/PARITY-AUDIT.md ]; then
+	drift_inputs=$((drift_inputs + 1))
+fi
 case "$drift_inputs" in
-2)
+3)
 	GATE_MODE=internal
 	GATE_MODE_LINE="gate tree: internal (contract sources present; drift check enabled)"
 	;;
 0)
 	GATE_MODE=public
-	GATE_MODE_LINE="gate tree: public  (docs/service-interfaces.md and docs/lanes/CONTRACT-VERSION.md absent; drift check NOT RUN)"
+	GATE_MODE_LINE="gate tree: public  (docs/service-interfaces.md, docs/lanes/CONTRACT-VERSION.md and docs/lanes/PARITY-AUDIT.md absent; drift check NOT RUN)"
 	;;
 *)
 	GATE_MODE=partial
-	GATE_MODE_LINE="gate tree: partial (exactly one contract source present; this tree is broken and the gate will fail)"
+	GATE_MODE_LINE="gate tree: partial (${drift_inputs} of 3 contract sources present; this tree is broken and the gate will fail)"
 	;;
 esac
 
@@ -186,33 +193,43 @@ echo "ok: gofmt found nothing to fix in $(printf '%s\n' "$tracked_go" | wc -l) f
 # still there. The mode was derived once above, before the header; reuse it rather than
 # recomputing, so the mode line and this step cannot disagree.
 case "$drift_inputs" in
-2)
+3)
 	run "contract fixture drift" sh -c '
 set -eu
 tmp="$(mktemp)"
+auxtmp="$(mktemp)"
 go run ./cmd/contractgen -contract docs/service-interfaces.md -version-file docs/lanes/CONTRACT-VERSION.md -out "$tmp"
+go run ./cmd/contractgen -audit docs/lanes/PARITY-AUDIT.md -version-file docs/lanes/CONTRACT-VERSION.md -audit-out "$auxtmp"
+status=0
 if ! diff -u docs/public-contract/route-table.json "$tmp"; then
 	printf "\nFAIL: docs/public-contract/route-table.json is stale; run make contract-fixture\n"
-	rm -f "$tmp"
-	exit 1
+	status=1
 fi
-rm -f "$tmp"
-echo "ok: fixture matches a fresh generation from Appendix R"
+if ! diff -u docs/public-contract/parity-audit.json "$auxtmp"; then
+	printf "\nFAIL: docs/public-contract/parity-audit.json is stale; run make contract-fixture\n"
+	status=1
+fi
+rm -f "$tmp" "$auxtmp"
+if [ "$status" -ne 0 ]; then exit 1; fi
+echo "ok: both fixtures match a fresh generation (Appendix R and the parity audit)"
 '
 	;;
 0)
 	step "contract fixture drift"
-	printf 'NOT RUN: docs/service-interfaces.md and docs/lanes/CONTRACT-VERSION.md are both absent.\n'
-	printf '         This is the exported tree: it ships docs/public-contract/route-table.json but not\n'
-	printf '         its internal sources, so regeneration drift cannot be checked here. The fixture is\n'
-	printf '         still graded against the router (scopes, public, destructive) and docs/openapi.json\n'
-	printf '         by go test; only "regenerate from Appendix R and diff" is unchecked.\n'
+	printf 'NOT RUN: docs/service-interfaces.md, docs/lanes/CONTRACT-VERSION.md and docs/lanes/PARITY-AUDIT.md are all absent.\n'
+	printf '         This is the exported tree: it ships docs/public-contract/{route-table,parity-audit}.json\n'
+	printf '         but not their internal sources, so regeneration drift cannot be checked here. The\n'
+	printf '         route fixture is still graded against the router and docs/openapi.json by go test, and\n'
+	printf '         parity_test.go still proves the MCP/REST mapping from the shipped audit fixture; only\n'
+	printf '         "regenerate from the internal documents and diff" is unchecked.\n'
 	;;
 *)
 	step "contract fixture drift"
-	printf 'FAIL: exactly one drift input is present (docs/service-interfaces.md=%s, docs/lanes/CONTRACT-VERSION.md=%s).\n' \
+	printf 'FAIL: %s of 3 drift inputs are present (docs/service-interfaces.md=%s, docs/lanes/CONTRACT-VERSION.md=%s, docs/lanes/PARITY-AUDIT.md=%s); they are all-or-none.\n' \
+		"$drift_inputs" \
 		"$([ -e docs/service-interfaces.md ] && echo present || echo absent)" \
-		"$([ -e docs/lanes/CONTRACT-VERSION.md ] && echo present || echo absent)"
+		"$([ -e docs/lanes/CONTRACT-VERSION.md ] && echo present || echo absent)" \
+		"$([ -e docs/lanes/PARITY-AUDIT.md ] && echo present || echo absent)"
 	printf '      A tree that carries either source must carry both; removing one does not disable this check.\n'
 	exit 1
 	;;

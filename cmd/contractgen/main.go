@@ -58,11 +58,24 @@ func main() {
 	contractPath := flag.String("contract", "", "path to the contract document carrying Appendix R")
 	versionFile := flag.String("version-file", "", "path to the contract changelog (newest '## Changes in vX.Y.Z' heading wins)")
 	version := flag.String("version", "", "explicit contract version; overrides -version-file")
-	outPath := flag.String("out", "", "path to write the fixture to")
+	outPath := flag.String("out", "", "path to write the route fixture to")
+	auditPath := flag.String("audit", "", "path to the internal audit document (parity-audit.json input)")
+	auditOut := flag.String("audit-out", "", "path to write the parity-audit fixture to")
 	flag.Parse()
 
-	if *contractPath == "" || *outPath == "" {
-		fmt.Fprintln(os.Stderr, "contractgen: -contract and -out are required")
+	// Two fixtures, one binary. The route table and the parity audit are both generated from
+	// internal documents and both ship; a second generator binary would be a second place for the
+	// same normalisation rules to drift.
+	if *outPath == "" && *auditOut == "" {
+		fmt.Fprintln(os.Stderr, "contractgen: -out and/or -audit-out is required")
+		os.Exit(2)
+	}
+	if (*outPath != "") != (*contractPath != "") {
+		fmt.Fprintln(os.Stderr, "contractgen: -contract and -out go together")
+		os.Exit(2)
+	}
+	if (*auditOut != "") != (*auditPath != "") {
+		fmt.Fprintln(os.Stderr, "contractgen: -audit and -audit-out go together")
 		os.Exit(2)
 	}
 
@@ -73,6 +86,16 @@ func main() {
 			os.Exit(2)
 		}
 		v = newestVersion(*versionFile)
+	}
+
+	if *auditOut != "" {
+		if err := writeParityAudit(*auditPath, *auditOut, v); err != nil {
+			fmt.Fprintf(os.Stderr, "contractgen: %v\n", err)
+			os.Exit(1)
+		}
+	}
+	if *outPath == "" {
+		return
 	}
 
 	rows, err := parseAppendixR(*contractPath)

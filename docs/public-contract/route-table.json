@@ -64,6 +64,15 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/events",
+      "scopes": [
+        "read"
+      ],
+      "public": false,
+      "destructive": false
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/feeds",
       "scopes": [
         "read"

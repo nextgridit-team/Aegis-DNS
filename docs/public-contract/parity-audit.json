@@ -1,0 +1,309 @@
+{
+  "contract_version": "1.0.59",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/v1/audit",
+      "scope": "read",
+      "tool": "audit.list"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/audit/verify",
+      "scope": "read",
+      "tool": "audit.verify"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/audit/{id}",
+      "scope": "read",
+      "tool": "audit.get"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/tokens",
+      "scope": "admin",
+      "tool": "auth.list_tokens"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/tokens",
+      "scope": "admin-known-or-bootstrap",
+      "tool": "auth.issue_token"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/auth/tokens/{id}",
+      "scope": "admin",
+      "tool": "auth.revoke_token"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/capabilities",
+      "scope": "public",
+      "exemption": "3.2"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/events",
+      "scope": "read",
+      "tool": "events.list"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/feeds",
+      "scope": "read",
+      "tool": "feeds.list"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/feeds",
+      "scope": "admin",
+      "tool": "feeds.create"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/feeds/sync",
+      "scope": "admin",
+      "tool": "feeds.sync_all"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/feeds/{id}",
+      "scope": "admin",
+      "tool": "feeds.delete"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/feeds/{id}",
+      "scope": "read",
+      "tool": "feeds.get"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/feeds/{id}/sync",
+      "scope": "admin",
+      "tool": "feeds.sync"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/health/live",
+      "scope": "public",
+      "tool": "health.healthz"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/health/ready",
+      "scope": "public",
+      "tool": "health.readyz"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/policies",
+      "scope": "read",
+      "tool": "policies.list"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/policies",
+      "scope": "admin",
+      "tool": "policies.create"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/policies/preview",
+      "scope": "read",
+      "tool": "policies.preview"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/policies/{id}",
+      "scope": "admin",
+      "tool": "policies.delete"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/policies/{id}",
+      "scope": "read",
+      "tool": "policies.get"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/policies/{id}",
+      "scope": "admin",
+      "tool": "policies.update"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/policies/{id}/revert",
+      "scope": "admin",
+      "tool": "policies.revert"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/publish",
+      "scope": "read",
+      "tool": "rules.publish_status"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/publish",
+      "scope": "admin",
+      "tool": "rules.publish"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/publish/revert",
+      "scope": "admin",
+      "tool": "rules.revert"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/queries",
+      "scope": "read",
+      "tool": "queries.list"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/queries/{id}",
+      "scope": "read",
+      "tool": "queries.get"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/status",
+      "scope": "read",
+      "exemption": "3.1"
+    }
+  ],
+  "tools": [
+    {
+      "name": "audit.get",
+      "route": "GET /api/v1/audit/{id}"
+    },
+    {
+      "name": "audit.list",
+      "route": "GET /api/v1/audit"
+    },
+    {
+      "name": "audit.verify",
+      "route": "GET /api/v1/audit/verify"
+    },
+    {
+      "name": "auth.issue_token",
+      "route": "POST /api/v1/auth/tokens"
+    },
+    {
+      "name": "auth.list_tokens",
+      "route": "GET /api/v1/auth/tokens"
+    },
+    {
+      "name": "auth.revoke_token",
+      "route": "DELETE /api/v1/auth/tokens/{id}"
+    },
+    {
+      "name": "events.list",
+      "route": "GET /api/v1/events"
+    },
+    {
+      "name": "feeds.create",
+      "route": "POST /api/v1/feeds"
+    },
+    {
+      "name": "feeds.delete",
+      "route": "DELETE /api/v1/feeds/{id}"
+    },
+    {
+      "name": "feeds.get",
+      "route": "GET /api/v1/feeds/{id}"
+    },
+    {
+      "name": "feeds.list",
+      "route": "GET /api/v1/feeds"
+    },
+    {
+      "name": "feeds.sync",
+      "route": "POST /api/v1/feeds/{id}/sync"
+    },
+    {
+      "name": "feeds.sync_all",
+      "route": "POST /api/v1/feeds/sync"
+    },
+    {
+      "name": "health.healthz",
+      "route": "GET /api/v1/health/live"
+    },
+    {
+      "name": "health.readyz",
+      "route": "GET /api/v1/health/ready"
+    },
+    {
+      "name": "policies.create",
+      "route": "POST /api/v1/policies"
+    },
+    {
+      "name": "policies.delete",
+      "route": "DELETE /api/v1/policies/{id}"
+    },
+    {
+      "name": "policies.get",
+      "route": "GET /api/v1/policies/{id}"
+    },
+    {
+      "name": "policies.list",
+      "route": "GET /api/v1/policies"
+    },
+    {
+      "name": "policies.preview",
+      "route": "POST /api/v1/policies/preview"
+    },
+    {
+      "name": "policies.revert",
+      "route": "POST /api/v1/policies/{id}/revert"
+    },
+    {
+      "name": "policies.update",
+      "route": "PUT /api/v1/policies/{id}"
+    },
+    {
+      "name": "queries.get",
+      "route": "GET /api/v1/queries/{id}"
+    },
+    {
+      "name": "queries.list",
+      "route": "GET /api/v1/queries"
+    },
+    {
+      "name": "rules.publish",
+      "route": "POST /api/v1/publish"
+    },
+    {
+      "name": "rules.publish_status",
+      "route": "GET /api/v1/publish"
+    },
+    {
+      "name": "rules.revert",
+      "route": "POST /api/v1/publish/revert"
+    }
+  ],
+  "exemptions": [
+    {
+      "id": "3.1",
+      "kind": "route",
+      "subject": "GET /api/v1/status",
+      "title": "Route orphan: `GET /api/v1/status` — no tool. Do not add one."
+    },
+    {
+      "id": "3.2",
+      "kind": "route",
+      "subject": "GET /api/v1/capabilities",
+      "title": "Route orphan: `GET /api/v1/capabilities` — no tool, probably correctly."
+    },
+    {
+      "id": "3.3",
+      "kind": "tool",
+      "subject": "events.list",
+      "title": "Tool orphan: `events.list` — no Appendix R route. The tool stays; the table is missing the row."
+    }
+  ]
+}
