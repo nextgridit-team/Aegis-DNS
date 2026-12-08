@@ -271,7 +271,13 @@ var (
 	// source does not spell any of them next to a definite article.
 	registerNouns = []string{"ru" + "ling", "review" + "er", "block" + "er", "mile" + "stone"}
 	reviewRefRe   = regexp.MustCompile("REVIEW" + `-[0-9]+`)
-	laneLogRefRe  = regexp.MustCompile("CODER" + "-LOG")
+	// bareReviewRefRe matches the same citation written as prose: the word, then a hyphen, an
+	// underscore or a space, then a zero-padded two-digit number. The capitals-and-hyphen form above
+	// never saw it, and forty-seven shipped comments carried it. The zero padding is what keeps the
+	// rule narrow - an ordinary sentence counts files rather than citing a record, and a rule that
+	// refused the count would be turned off within a week.
+	bareReviewRefRe = regexp.MustCompile(`(?i)\breview[-_ ]?0[0-9]{2}\b`)
+	laneLogRefRe    = regexp.MustCompile("CODER" + "-LOG")
 	// lanePathRefRe matches the lane directory's name, not one spelling of a path into it: the rule
 	// is about naming a document a public reader cannot have, and the directory name with no
 	// trailing slash names it exactly as well as a path below it does. A pattern that insisted on
@@ -437,6 +443,7 @@ var forbiddenTokens = []struct {
 	name func(found string) string
 }{
 	{reviewRefRe, func(found string) string { return found }},
+	{bareReviewRefRe, func(found string) string { return found }},
 	{laneLogRefRe, func(string) string { return laneLogRefRe.String() }},
 	{lanePathRefRe, func(string) string { return lanePathToken }},
 	// The prose arm reports the phrase it matched, not a rule name: the definite form in a comment

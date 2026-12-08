@@ -15,11 +15,11 @@ import (
 
 // TestLongestPrefixWins is M1.5 criterion 1's resolution shape.
 //
-// The fixture is built through config.Load on purpose (review 041 B2 / D42): nesting is
+// The fixture is built through config.Load on purpose (D42): nesting is
 // legal, so the resolver's ordering must hold for configurations a load can produce.
 func TestLongestPrefixWins(t *testing.T) {
 	// Built through config.Load so the fixture cannot pass while being refused by the
-	// validator (review 041 B2). D42 makes nesting legal, so this config is reachable.
+	// validator. D42 makes nesting legal, so this config is reachable.
 	cfg, err := config.Decode(strings.NewReader(`{"clients":[
 	  {"id":"a","tag":"lab","prefixes":["10.0.0.0/16"]},
 	  {"id":"b","tag":"vpn","prefixes":["10.0.1.0/24"]}

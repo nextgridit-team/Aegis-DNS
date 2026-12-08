@@ -357,7 +357,7 @@ func TestDefaultIsInternallyConsistent(t *testing.T) {
 	}
 }
 
-// TestEnvOverrideIsApplied is review 018 B1: the file says one thing, the environment
+// TestEnvOverrideIsApplied pins that the file says one thing, the environment
 // says another, and the environment wins (service-interfaces.md, "defaults -> file ->
 // env overrides -> validation").
 func TestEnvOverrideIsApplied(t *testing.T) {
@@ -578,7 +578,7 @@ func TestLongTokensAreCappedExplicitly(t *testing.T) {
 	}
 }
 
-// TestEveryRuleErrorIsCapped is review 023 B1: the cap must not live only in the schema
+// TestEveryRuleErrorIsCapped pins that the cap must not live only in the schema
 // walk. A 900-character value reaches a 400 body through every string field.
 func TestEveryRuleErrorIsCapped(t *testing.T) {
 	long := strings.Repeat("x", 900)
@@ -602,7 +602,7 @@ func TestEveryRuleErrorIsCapped(t *testing.T) {
 	}
 }
 
-// TestTruncationHappensOnce is review 024 B1 / D22: the marker's one job is to name
+// TestTruncationHappensOnce pins D22: the marker's one job is to name
 // the full length, so the struct and the rendered body must agree byte for byte.
 func TestTruncationHappensOnce(t *testing.T) {
 	long := strings.Repeat("k", 4000)
@@ -646,7 +646,7 @@ func TestMultibyteMarkerNamesTheFullEscapedLength(t *testing.T) {
 	}
 }
 
-// TestMarkerShapeCannotSpoofTheCap is review 025 N1: Field is built from the raw key, so
+// TestMarkerShapeCannotSpoofTheCap pins that Field is built from the raw key, so
 // an operator key that merely ENDS in a marker shape must not be treated as truncated.
 func TestMarkerShapeCannotSpoofTheCap(t *testing.T) {
 	key := strings.Repeat("k", 300) + "…(999 bytes)"

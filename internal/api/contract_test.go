@@ -240,8 +240,8 @@ func TestContractVersionAgreesAcrossAllCarriers(t *testing.T) {
 			name: "docs/service-interfaces.md Appendix R heading", value: appendixR,
 		})
 	case errors.Is(err, fs.ErrNotExist):
-		t.Logf("not graded: %s Appendix R heading - this tree carries no contract source (a public export does not ship one); the other %d carriers are compared",
-			serviceInterfacesPath, len(carriers)-1)
+		noteToTranscript(t, fmt.Sprintf("not graded: %s Appendix R heading - this tree carries no contract source (a public export does not ship one); the other %d carriers are compared",
+			serviceInterfacesPath, len(carriers)-1))
 	default:
 		t.Fatalf("%s Appendix R heading could not be read: %v", serviceInterfacesPath, err)
 	}
@@ -330,4 +330,26 @@ func upperMethod(s string) string {
 	default:
 		return ""
 	}
+}
+
+// noteToTranscript writes a line that a PASSING run must still be able to show. The three sinks are
+// the ones the gate arranges: stderr, because `go test` passes it through on a failure; the step's
+// log via DNS_TEST_TAIL_LOG, because `go test` without -v discards t.Logf and captures whatever a
+// test writes to standard error; and t.Logf last, for the verbose reader. A notice that only reaches
+// one of them is a claim the transcript does not carry: this test is the one place that says out
+// loud that a public export graded four of the five contract carriers rather than five.
+func noteToTranscript(t *testing.T, line string) {
+	t.Helper()
+	fmt.Fprintln(os.Stderr, line)
+	if path := os.Getenv("DNS_TEST_TAIL_LOG"); path != "" {
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			t.Fatalf("cannot record %q in %q (DNS_TEST_TAIL_LOG): %v - an absent record must never be the pass case", line, path, err)
+		}
+		defer func() { _ = f.Close() }()
+		if _, err := fmt.Fprintln(f, line); err != nil {
+			t.Fatalf("cannot record %q in %q: %v", line, path, err)
+		}
+	}
+	t.Logf("%s", line)
 }

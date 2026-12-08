@@ -22,7 +22,7 @@ import (
 	// an import cycle (policy -> ingest -> dns -> policy) and the compiler refuses it. That
 	// guard is stronger than the test, and it holds only while this import is here: if the
 	// publisher ever moves to a package that does not import internal/dns, only
-	// TestPolicyPackageDoesNotLinkStorage remains (review 060 / D60).
+	// TestPolicyPackageDoesNotLinkStorage remains (D60).
 	"github.com/nextgridit-team/aegis-dns/internal/dns"
 	"github.com/nextgridit-team/aegis-dns/internal/policy"
 	"github.com/nextgridit-team/aegis-dns/internal/storage"
@@ -167,7 +167,7 @@ func (c *Compiler) write(ctx context.Context, set *policy.CompiledSet, sources [
 	// Stage names carry the pid and a nanosecond stamp: two writers on one directory must not
 	// share a staging path even though they would pick the same generation. The generation
 	// choice itself is single-writer — max(directory)+1 cannot serialise two compilers, and
-	// the lock belongs to whoever schedules compiles, not here (review 060, N2).
+	// the lock belongs to whoever schedules compiles, not here.
 	unique := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
 	stage := filepath.Join(c.dir, fmt.Sprintf(".candidate-%s-%s", unique, name))
 	// The envelope is STREAMED to the stage file rather than marshalled into a []byte first: at

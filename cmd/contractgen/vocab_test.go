@@ -864,6 +864,10 @@ func TestForbiddenFailsOnProseRegister(t *testing.T) {
 		// A no-break space between the words is still a space to a reader, so it is still a
 		// citation: the pattern covers the Zs category, not only ASCII whitespace.
 		strings.Replace(ref("the ", "milestone"), " ", "\u00a0", 1) + " had a no-break space.",
+		// The same citation without the hyphen-and-capitals form the first pattern matched: a bare
+		// zero-padded number after the word, which is how the phrase reads in ordinary prose.
+		"behaviour changed in " + ref("rev", "iew") + " 069 B1, not since.",
+		"signed off in " + ref("Rev", "iew") + "-011 N2, per the record.",
 	}
 	for _, body := range phrases {
 		root, tracked := scratchTree(t, map[string]string{
@@ -889,6 +893,8 @@ func TestProseRegisterAllowsTheIndefiniteForm(t *testing.T) {
 		"the diff for a reviewer to read.",
 		"a blocking call, not a blocker in the project sense.",
 		"this milestone-free note covers a round of work.",
+		// A plain count is not a citation: the digit width is what keeps the rule narrow.
+		"review 12 files before merging and 3 after.",
 	}
 	for _, body := range allowed {
 		root, tracked := scratchTree(t, map[string]string{

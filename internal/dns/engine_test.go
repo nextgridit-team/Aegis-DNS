@@ -18,7 +18,7 @@ func newTestEngine(t *testing.T, dir string) (*Engine, *Loader) {
 	return eng, loader
 }
 
-// TestEngineStatusCarriesInstance covers review 008 N1: InstanceID is populated by
+// TestEngineStatusCarriesInstance pins that InstanceID is populated by
 // the wiring, not left empty for every status render.
 func TestEngineStatusCarriesInstance(t *testing.T) {
 	eng, _ := newTestEngine(t, t.TempDir())
@@ -154,7 +154,7 @@ func TestEngineEvaluateHonoursContext(t *testing.T) {
 	}
 }
 
-// TestEngineReloadReportsRefusedPublish is review 016 B1. A corrupt candidate must
+// TestEngineReloadReportsRefusedPublish: a corrupt candidate must
 // leave the serving generation alone AND return a non-nil error: the reload loop reads
 // the error as "the publish was refused", and swallowing it reports success for a
 // publish that never happened.

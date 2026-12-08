@@ -92,7 +92,7 @@ func TestCompilePublishesAndIsDeterministic(t *testing.T) {
 	}
 	// tracker.example.net appears twice but in two shapes — exact in beta, subdomains in
 	// alpha — so it correctly produces two rules: dedupe is by (pattern, match), never by
-	// pattern alone (review 053).
+	// pattern alone.
 	if first.Rules != 4 {
 		t.Fatalf("compiled %d rules, want 4", first.Rules)
 	}

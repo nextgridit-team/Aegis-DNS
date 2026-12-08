@@ -655,7 +655,7 @@ func BenchmarkCriterion9(b *testing.B) {
 	})
 }
 
-// BenchmarkCriterion9HitPath closes the review-011 N2 gap: the pair above measures
+// BenchmarkCriterion9HitPath closes that gap: the pair above measures
 // only the miss path (every query reaches the upstream). Here the 250k-rule server
 // is warmed so every query is a cache hit, which isolates what a decision plus a
 // cache lookup costs against the same baseline.
@@ -703,7 +703,7 @@ func BenchmarkCriterion9HitPath(b *testing.B) {
 	})
 }
 
-// BenchmarkCriterion9MatcherMerge closes review-011 N2 properly. The pair above
+// BenchmarkCriterion9MatcherMerge closes it properly. The pair above
 // queries a name that matches no rule, so it never exercises the matcher merge; here
 // the query name matches several NESTED rules (exact, subdomain on two suffixes and
 // a wildcard), so the candidate collection and ordering run for real. The setup

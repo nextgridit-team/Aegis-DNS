@@ -168,7 +168,7 @@ func BenchmarkPoolVsDial(b *testing.B) {
 	})
 }
 
-// TestPoolSegregatesTransports is review 014 B1. A pooled UDP connection must never
+// TestPoolSegregatesTransports: a pooled UDP connection must never
 // serve a TCP exchange: mixing them turns the TC fallback into "ask the same thing
 // over UDP again", which returns a truncated answer instead of the full one.
 func TestPoolSegregatesTransports(t *testing.T) {
@@ -217,7 +217,7 @@ func TestPoolSegregatesTransports(t *testing.T) {
 	}
 }
 
-// TestServerTCFallbackThroughPoolEndToEnd is the path review 014 B1 broke, exercised
+// TestServerTCFallbackThroughPoolEndToEnd is the path that broke, exercised
 // the way it runs in production: the server asks the pool over UDP, gets a truncated
 // answer, and asks the pool again over TCP. With an unsegregated free list the second
 // ask was silently served by the pooled UDP connection and came back truncated again.
