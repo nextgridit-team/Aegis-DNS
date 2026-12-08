@@ -535,10 +535,15 @@ func runVocabulary(root, outPath, checkPath, tracked string) error {
 			}
 			notes = append(line, notes...)
 		}
-		for _, n := range notes {
-			_, _ = fmt.Fprintln(os.Stdout, n)
-		}
 		if len(failures) > 0 {
+			// A failing run prints no `ok:` line at all. The ratchet may genuinely have matched the
+			// pin while rule 1 failed - the two rules are independent - but a reader scanning a
+			// failed log must not meet a verdict before the hits, which is exactly what the old
+			// order did: "ok: the tree matches the pin exactly" was the first line of a run that
+			// exited 1. What the reader needs first is scope, stated as a measurement rather than a
+			// verdict, then every hit.
+			_, _ = fmt.Fprintf(os.Stderr, "surface: scanned %d of %d tracked paths (%d internal-only excluded)\n",
+				surface.Scanned, surface.Scanned+surface.Excluded, surface.Excluded)
 			_, _ = fmt.Fprintln(os.Stderr, strings.Join(failures, "\n"))
 			switch {
 			case len(hits) > 0 && len(ratchet) > 0:
@@ -548,6 +553,9 @@ func runVocabulary(root, outPath, checkPath, tracked string) error {
 			default:
 				return fmt.Errorf("vocabulary ratchet: %d count(s) moved away from the pin", len(ratchet))
 			}
+		}
+		for _, n := range notes {
+			_, _ = fmt.Fprintln(os.Stdout, n)
 		}
 		return nil
 	}

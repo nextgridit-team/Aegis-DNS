@@ -707,3 +707,98 @@ func TestForbiddenCheckerSourceIsClean(t *testing.T) {
 		t.Fatalf("this package fails the check it defines:\n%s", hitLines(hits))
 	}
 }
+
+// --- the report ----------------------------------------------------------------------------------
+
+// captureOutput runs f with both streams redirected to pipes and returns what each received.
+func captureOutput(t *testing.T, f func() error) (stdout, stderr string, err error) {
+	t.Helper()
+	outR, outW, pipeErr := os.Pipe()
+	if pipeErr != nil {
+		t.Fatalf("pipe: %v", pipeErr)
+	}
+	errR, errW, pipeErr := os.Pipe()
+	if pipeErr != nil {
+		t.Fatalf("pipe: %v", pipeErr)
+	}
+	prevOut, prevErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = outW, errW
+	done := make(chan [2]string, 1)
+	go func() {
+		var buf [2]string
+		buf[0] = readAll(outR)
+		buf[1] = readAll(errR)
+		done <- buf
+	}()
+	err = f()
+	os.Stdout, os.Stderr = prevOut, prevErr
+	_ = outW.Close()
+	_ = errW.Close()
+	buf := <-done
+	return buf[0], buf[1], err
+}
+
+// readAll drains a pipe to EOF.
+func readAll(r *os.File) string {
+	var sb strings.Builder
+	b := make([]byte, 4096)
+	for {
+		n, err := r.Read(b)
+		if n > 0 {
+			sb.Write(b[:n])
+		}
+		if err != nil {
+			return sb.String()
+		}
+	}
+}
+
+// TestFailingRunPrintsNoOKLine is the report's own rule: a reader scanning a failed gate must not
+// meet a verdict before the hits. The ratchet note is true on its own terms - the counts did match
+// the pin, it was rule 1 that failed - and it used to be the FIRST line of a run that exited 1.
+// What a failing run prints is scope as a measurement, then every hit.
+func TestFailingRunPrintsNoOKLine(t *testing.T) {
+	root, tracked := scratchTree(t, map[string]string{
+		"cmd/keep/main.go": "package main\n\n// " + ref("REVIEW-", "146") + "\n",
+	})
+	pin := writePin(t, map[string]vocabCounts{}, 0) // the ratchet alone would print "ok: ... matches"
+
+	stdout, stderr, err := captureOutput(t, func() error {
+		return runVocabulary(root, "", pin, tracked)
+	})
+	if err == nil {
+		t.Fatal("a tree carrying a forbidden token passed the run")
+	}
+	if strings.Contains(stdout, "ok:") {
+		t.Fatalf("a failing run printed an ok: line on stdout:\n%s", stdout)
+	}
+	if !strings.Contains(stderr, ref("REVIEW-", "146")) {
+		t.Fatalf("the failure does not carry the hit:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "surface: scanned ") {
+		t.Fatalf("the failure does not state what it scanned:\n%s", stderr)
+	}
+	if first := strings.SplitN(strings.TrimSpace(stderr), "\n", 2)[0]; !strings.HasPrefix(first, "surface: ") {
+		t.Fatalf("the first line of a failed run is %q, want the scope measurement", first)
+	}
+}
+
+// TestCleanRunStillPrintsItsOKLines: suppressing the verdict on failure must not suppress it on
+// success, or silence becomes the only report.
+func TestCleanRunStillPrintsItsOKLines(t *testing.T) {
+	root, tracked := scratchTree(t, nil)
+	pin := writePin(t, map[string]vocabCounts{}, 0)
+
+	stdout, _, err := captureOutput(t, func() error {
+		return runVocabulary(root, "", pin, tracked)
+	})
+	if err != nil {
+		t.Fatalf("a clean tree failed: %v", err)
+	}
+	joined := stdout
+	for _, want := range []string{"ok: no forbidden vocabulary in 4 of 4 tracked paths", "ok: the tree matches the pin exactly"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("a clean run does not report %q:\n%s", want, joined)
+		}
+	}
+}
