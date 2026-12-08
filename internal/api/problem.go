@@ -37,6 +37,8 @@ func statusOf(code string) int {
 		return http.StatusForbidden
 	case app.CodeNotFound:
 		return http.StatusNotFound
+	case app.CodeBadRequest:
+		return http.StatusBadRequest
 	case app.CodeConflict:
 		return http.StatusConflict
 	case app.CodeBusy, app.CodeUnavailable:
@@ -84,6 +86,8 @@ func writeProblem(w http.ResponseWriter, r *http.Request, err error) {
 		p.Title = "not found"
 	case http.StatusUnprocessableEntity:
 		p.Title = "invalid argument"
+	case http.StatusBadRequest:
+		p.Title = "bad request"
 	case http.StatusConflict:
 		p.Title = "conflict"
 	case http.StatusServiceUnavailable:

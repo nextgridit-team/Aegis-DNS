@@ -340,20 +340,20 @@ func TestParityCounts(t *testing.T) {
 	d, fx := auditDeclaration(t)
 	contract, _ := contractRoutes(t)
 
-	if len(contract) != 29 {
-		t.Errorf("route-table.json lists %d routes, want 29", len(contract))
+	if len(contract) != 31 {
+		t.Errorf("route-table.json lists %d routes, want 31", len(contract))
 	}
-	if len(fx.Routes) != 29 {
-		t.Errorf("parity-audit.json audits %d routes, want 29", len(fx.Routes))
+	if len(fx.Routes) != 31 {
+		t.Errorf("parity-audit.json audits %d routes, want 31", len(fx.Routes))
 	}
-	if len(fx.Tools) != 27 {
-		t.Errorf("parity-audit.json declares %d tools, want 27", len(fx.Tools))
+	if len(fx.Tools) != 29 {
+		t.Errorf("parity-audit.json declares %d tools, want 29", len(fx.Tools))
 	}
-	if got := len(Catalog()); got != 27 {
-		t.Errorf("the registry holds %d tools, want 27", got)
+	if got := len(Catalog()); got != 29 {
+		t.Errorf("the registry holds %d tools, want 29", got)
 	}
-	if got := len(d.routeToTool); got != 27 {
-		t.Errorf("%d routes map to a tool, want 27", got)
+	if got := len(d.routeToTool); got != 29 {
+		t.Errorf("%d routes map to a tool, want 29", got)
 	}
 
 	// Exemptions: exactly the two route-level ones, each naming a route that really has no tool,
@@ -402,8 +402,8 @@ func TestParityCounts(t *testing.T) {
 			t.Errorf("route %s is both mapped and exempted", key)
 		}
 	}
-	if total := len(d.routeToTool) + len(d.routeArgued); total != 29 {
-		t.Errorf("27 mapped + %d exempt = %d, want 27 + 2 = 29: 29 routes ↔ 27 tools + 2 exemptions", len(d.routeArgued), total)
+	if total := len(d.routeToTool) + len(d.routeArgued); total != 31 {
+		t.Errorf("29 mapped + %d exempt = %d, want 29 + 2 = 31: 31 routes ↔ 29 tools + 2 exemptions", len(d.routeArgued), total)
 	}
 }
 

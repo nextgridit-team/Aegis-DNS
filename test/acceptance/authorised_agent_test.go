@@ -321,8 +321,34 @@ func TestAuthorisedAgentDrivesResolutionOnBothTransports(t *testing.T) {
 	}
 	t.Logf("policy.create -> %d %s", create.status, create.body)
 
-	// Creating a policy already publishes, so this explicit call is a no-op on a fresh instance: it
-	// reports the generation the CREATE produced. The assertion below holds that property rather
+	// M5: a permanent enforce policy is pending_approval until a second admin decides it. The
+	// requester is the bootstrap acceptance agent; the approver is a distinct admin.
+	approver := issueToken(t, mgmtBase, adminToken, "acceptance-approver", []string{"read", "admin"})
+	list := call(t, "GET", mgmtBase+"/api/v1/approvals?state=pending", adminToken, nil)
+	if list.status != http.StatusOK {
+		t.Fatalf("list approvals: status %d: %s", list.status, list.body)
+	}
+	approvalID := ""
+	if approvals, ok := list.json(t)["approvals"].([]any); ok {
+		for _, raw := range approvals {
+			a, _ := raw.(map[string]any)
+			if a["object_id"] == policyID {
+				approvalID, _ = a["id"].(string)
+			}
+		}
+	}
+	if approvalID == "" {
+		t.Fatalf("no pending approval for policy %s: %s", policyID, list.body)
+	}
+	decide := call(t, "POST", mgmtBase+"/api/v1/approvals/"+approvalID+"/decide", approver,
+		map[string]any{"approve": true})
+	if decide.status != http.StatusOK {
+		t.Fatalf("approve policy: status %d, want 200: %s", decide.status, decide.body)
+	}
+	t.Logf("approval.decide -> %d %s", decide.status, decide.body)
+
+	// Approving the policy publishes, so this explicit call is a no-op on a fresh instance: it
+	// reports the generation the approval produced. The assertion below holds that property rather
 	// than the coincidence of it being true today.
 	publish := call(t, "POST", mgmtBase+"/api/v1/publish", adminToken, nil)
 	if publish.status != http.StatusOK {
@@ -393,7 +419,7 @@ func TestAuthorisedAgentDrivesResolutionOnBothTransports(t *testing.T) {
 	if createEntry == nil {
 		t.Fatalf("no audit entry for policy.create on %s; entries: %v", policyID, auditSummary(gatewayEntries))
 	}
-	assertAuditEntry(t, createEntry, "acceptance-agent", "policy.create", policyID)
+	assertAuditEntry(t, createEntry, "acceptance-agent", "policy.create", policyID, "pending_approval")
 
 	verify := call(t, "GET", mgmtBase+"/api/v1/audit/verify", adminToken, nil)
 	if verify.status != http.StatusOK {
@@ -434,7 +460,7 @@ func TestAuthorisedAgentDrivesResolutionOnBothTransports(t *testing.T) {
 	if delEntry == nil {
 		t.Fatalf("no audit entry for policy.delete on %s", policyID)
 	}
-	assertAuditEntry(t, delEntry, "acceptance-agent", "policy.delete", policyID)
+	assertAuditEntry(t, delEntry, "acceptance-agent", "policy.delete", policyID, "allowed")
 
 	// 9. REJECTED WRITES. A credential without the scope is refused, and the state does not move:
 	// the error alone would be proved by a refusal that still wrote.
@@ -553,13 +579,13 @@ func findAuditDenied(entries []map[string]any, action string) map[string]any {
 	return nil
 }
 
-func assertAuditEntry(t *testing.T, e map[string]any, actor, action, objectID string) {
+func assertAuditEntry(t *testing.T, e map[string]any, actor, action, objectID, outcome string) {
 	t.Helper()
 	for field, want := range map[string]string{
 		"actor_id":  actor,
 		"action":    action,
 		"object_id": objectID,
-		"outcome":   "allowed",
+		"outcome":   outcome,
 	} {
 		if got, _ := e[field].(string); got != want {
 			t.Fatalf("audit entry %s = %q, want %q: %v", field, got, want, e)

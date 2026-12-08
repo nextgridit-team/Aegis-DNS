@@ -29,6 +29,9 @@ const (
 	CodeForbidden = "forbidden"
 	// CodeNotFound is an id that names nothing (404).
 	CodeNotFound = "not_found"
+	// CodeBadRequest is a request the service refuses on policy grounds whose shape is valid
+	// and whose state is fine - a distinct principal is required, not a different value (400).
+	CodeBadRequest = "bad_request"
 	// CodeConflict is a state the request contradicts (409).
 	CodeConflict = "conflict"
 	// CodeBusy is a retryable contention, the ErrPublishBusy class (503).
@@ -110,6 +113,14 @@ func NotFound(what, id string) *Error {
 func Conflict(detail string) *Error {
 	return &Error{Code: CodeConflict, Detail: detail,
 		Hint: "re-read the object and retry with its current state"}
+}
+
+// BadRequest builds a 400-meaning error: the request is understood and the state allows it,
+// but the caller itself must behave differently (for example, a requester cannot approve its
+// own request).
+func BadRequest(detail string) *Error {
+	return &Error{Code: CodeBadRequest, Detail: detail,
+		Hint: "have a different principal decide this request"}
 }
 
 // Busy builds a retryable 503-meaning error.

@@ -255,7 +255,7 @@ func (s *policyService) activePolicyNamed(ctx context.Context, name, excludeID s
 	return nil, nil
 }
 
-// nameConflict is the one refusal shape for D74: 409 conflict naming the policy that already
+// nameConflict is the one refusal shape for the active-name rule: 409 conflict naming the policy that already
 // holds the name, on both create and update.
 func nameConflict(name, existingID string) *Error {
 	return Conflict("policy name " + strconv.Quote(name) + " is already used by active policy " + existingID)
@@ -271,7 +271,7 @@ func (s *policyService) CreatePolicy(ctx context.Context, spec policy.PolicySpec
 			audit.OutcomeFailed, err.Error())
 		return policy.Policy{}, fromPolicyError(err)
 	}
-	// D74: a name must identify at most one ACTIVE policy. An agent operating by name
+	// The active-name rule: a name must identify at most one ACTIVE policy. An agent operating by name
 	// (which the MCP tools encourage) must never face an ambiguous name. Soft-deleted and
 	// expired policies are not active, so they do not reserve theirs.
 	if existing, err := s.activePolicyNamed(ctx, spec.Name, ""); err != nil {
@@ -280,6 +280,16 @@ func (s *policyService) CreatePolicy(ctx context.Context, spec policy.PolicySpec
 		_ = s.auditResult(ctx, p, op{action: "policy.create", objectType: "policy", objectID: spec.Name, need: ScopeAdmin},
 			audit.OutcomeFailed, "name in use by active policy "+existing.ID)
 		return policy.Policy{}, nameConflict(spec.Name, existing.ID)
+	}
+	// A permanent enforce policy is a wider change than a responder may make alone: it is
+	// stored as pending_approval and only DecideApproval can activate it. Monitor policies
+	// observe without enforcing, so they stay on the immediate path.
+	// A nil approval store is a wiring defect (production wires it): keep the immediate path
+	// rather than strand a pending policy that no principal could ever decide.
+	pending := spec.Mode == policy.ModeEnforce
+	state := policy.PolicyActive.String()
+	if pending {
+		state = policy.PolicyPendingApproval.String()
 	}
 	now := s.now()
 	row := storage.PolicyRow{
@@ -290,7 +300,7 @@ func (s *policyService) CreatePolicy(ctx context.Context, spec policy.PolicySpec
 		Priority:    spec.Priority,
 		ClientIDs:   strings.Join(spec.ClientIDs, ","),
 		RulesJSON:   mustRulesJSON(spec.Rules),
-		State:       policy.PolicyActive.String(),
+		State:       state,
 		Version:     1,
 		CreatedBy:   p.AgentID,
 		CreatedAt:   now,
@@ -302,6 +312,9 @@ func (s *policyService) CreatePolicy(ctx context.Context, spec policy.PolicySpec
 		_ = s.auditResult(ctx, p, op{action: "policy.create", objectType: "policy", objectID: spec.Name, need: ScopeAdmin},
 			audit.OutcomeFailed, err.Error())
 		return policy.Policy{}, Internal(err.Error())
+	}
+	if pending {
+		return s.requestApproval(ctx, p, created, now)
 	}
 	// Persist the authoring object first, then ask the engine-facing compiler to publish.
 	// A busy publisher is not a lost policy: the row is stored and the next publish picks it
@@ -341,7 +354,7 @@ func (s *policyService) CreateTemporary(ctx context.Context, spec policy.TempPol
 		_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, "incident_id is required")
 		return policy.Policy{}, Invalid("incident_id", "a temporary policy must name the incident it responds to")
 	}
-	// D74 holds here too: a temporary policy is active, so it must not create a second
+	// The active-name rule holds here too: a temporary policy is active, so it must not create a second
 	// active holder of the name. Same predicate, same 409, same audit.
 	if existing, err := s.activePolicyNamed(ctx, spec.Name, ""); err != nil {
 		return policy.Policy{}, Internal(err.Error())
@@ -423,7 +436,15 @@ func (s *policyService) UpdatePolicy(ctx context.Context, id string, spec policy
 	if row.State == policy.PolicyPendingApproval.String() {
 		return policy.Policy{}, Conflict("policy " + id + " has a pending approval; decide it before editing")
 	}
-	// D74: the update must not leave two active policies sharing a name (excluding itself,
+	// Monitor -> enforce in place is an escalation: the policy is already active, so no
+	// approval guards the change. Refuse rather than silently re-route an operation whose 200
+	// means "updated"; the documented path is a new enforce policy that goes through approval.
+	if row.State == policy.PolicyActive.String() && row.Mode == policy.ModeMonitor.String() && spec.Mode == policy.ModeEnforce {
+		_ = s.auditResult(ctx, p, op{action: "policy.update", objectType: "policy", objectID: id, need: ScopeAdmin},
+			audit.OutcomeFailed, "monitor->enforce escalation refused: the approval path is required")
+		return policy.Policy{}, BadRequest("changing an active monitor policy to enforce is an escalation; create an enforce policy (POST /api/v1/policies) and have a second admin approve it (POST /api/v1/approvals/{id}/decide)")
+	}
+	// The active-name rule: the update must not leave two active policies sharing a name (excluding itself,
 	// so a no-op rename is not a conflict). Checked here, in the one service both REST and
 	// MCP call, so the two faces cannot diverge.
 	if existing, err := s.activePolicyNamed(ctx, spec.Name, row.ID); err != nil {
@@ -473,6 +494,14 @@ func (s *policyService) RevertPolicy(ctx context.Context, ref policy.PolicyVersi
 	if err != nil {
 		return policy.Policy{}, Internal(err.Error())
 	}
+	// A revert restores CONTENT, never state. Only an active policy can be reverted; the
+	// lifecycle column is not written here, so SetPolicyState remains the only transition
+	// writer and no revert can activate, revive or un-reject a policy.
+	if row.State != policy.PolicyActive.String() {
+		_ = s.auditResult(ctx, p, op{action: "policy.revert", objectType: "policy", objectID: ref.PolicyID, need: ScopeAdmin},
+			audit.OutcomeFailed, "revert refused: policy is "+row.State+"; a revert restores content of an active policy only")
+		return policy.Policy{}, Conflict("policy " + row.ID + " is " + row.State + "; a revert restores the content of an active policy only. To apply a prior version, submit a new policy from that version and have it approved — a rejection is final until a new request.")
+	}
 	old, err := s.deps.Policies.PolicyVersion(ctx, ref.PolicyID, int64(ref.Version))
 	if errors.Is(err, storage.ErrNoSuchPolicyVersion) {
 		return policy.Policy{}, NotFound("policy version", ref.PolicyID+"@"+strconv.FormatUint(uint64(ref.Version), 10))
@@ -480,7 +509,7 @@ func (s *policyService) RevertPolicy(ctx context.Context, ref policy.PolicyVersi
 	if err != nil {
 		return policy.Policy{}, Internal(err.Error())
 	}
-	// D74 holds on revert too: the reverted version's name becomes the head's name, so check
+	// The active-name rule holds on revert too: the reverted version's name becomes the head's name, so check
 	// it against the other active policies before the write (excluding this policy itself).
 	if existing, err := s.activePolicyNamed(ctx, old.Name, row.ID); err != nil {
 		return policy.Policy{}, Internal(err.Error())
@@ -489,6 +518,13 @@ func (s *policyService) RevertPolicy(ctx context.Context, ref policy.PolicyVersi
 			audit.OutcomeFailed, "name in use by active policy "+existing.ID)
 		return policy.Policy{}, nameConflict(old.Name, existing.ID)
 	}
+	// Restoring mode obeys the same escalation rule as an update: an active monitor policy
+	// cannot become enforce through a revert either.
+	if row.Mode == policy.ModeMonitor.String() && old.Mode == policy.ModeEnforce.String() {
+		_ = s.auditResult(ctx, p, op{action: "policy.revert", objectType: "policy", objectID: ref.PolicyID, need: ScopeAdmin},
+			audit.OutcomeFailed, "monitor->enforce escalation refused: the approval path is required")
+		return policy.Policy{}, Conflict("changing an active monitor policy to enforce is an escalation; create an enforce policy (POST /api/v1/policies) and have a second admin approve it (POST /api/v1/approvals/{id}/decide)")
+	}
 	// Revert is an append, not an overwrite: the old content becomes version head+1.
 	row.Name = old.Name
 	row.Description = old.Description
@@ -496,7 +532,6 @@ func (s *policyService) RevertPolicy(ctx context.Context, ref policy.PolicyVersi
 	row.Priority = old.Priority
 	row.ClientIDs = old.ClientIDs
 	row.RulesJSON = old.RulesJSON
-	row.State = policy.PolicyActive.String()
 	row.Version++
 	row.Enforcement = policy.EnforcementAccepted.String()
 	updated, err := s.deps.Policies.UpdatePolicy(ctx, row)

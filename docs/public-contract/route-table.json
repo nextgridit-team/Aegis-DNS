@@ -1,6 +1,25 @@
 {
-  "contract_version": "1.0.60",
+  "contract_version": "1.0.61",
   "routes": [
+    {
+      "method": "GET",
+      "path": "/api/v1/approvals",
+      "scopes": [
+        "read"
+      ],
+      "public": false,
+      "destructive": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/approvals/{id}/decide",
+      "scopes": [
+        "admin"
+      ],
+      "public": false,
+      "destructive": true,
+      "conflict_409": true
+    },
     {
       "method": "GET",
       "path": "/api/v1/audit",

@@ -54,8 +54,9 @@ func newFixture(t *testing.T) *fixture {
 	svcs, err := app.New(app.Deps{
 		Feeds: store, Policies: store, Audit: store, Queries: store,
 		Tokens: store, System: store, Publisher: comp, Auth: manager,
-		Syncer: ingest.NewSyncer(store, ingest.NewFetcher("0.1.0"), adapters, now),
-		Bus:    bus, Now: now, CompilerVersion: "0.1.0",
+		Syncer:    ingest.NewSyncer(store, ingest.NewFetcher("0.1.0"), adapters, now),
+		Approvals: store, ApprovalTTL: time.Hour,
+		Bus: bus, Now: now, CompilerVersion: "0.1.0",
 	})
 	if err != nil {
 		t.Fatalf("services: %v", err)

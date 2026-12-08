@@ -26,11 +26,7 @@ func specFor(name, pattern string) policy.PolicySpec {
 // content, so a regenerated ID is not a change, and the preview writes nothing.
 func TestPreviewDiffIgnoresIDsAndIsInert(t *testing.T) {
 	h := newHarness(t)
-	ctx := h.ctx(h.admin, "POST /api/v1/policies")
-	created, err := h.services.Policies.CreatePolicy(ctx, specFor("diff", "ads.example.com"))
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
+	created := h.activePolicy(t, specFor("diff", "ads.example.com"))
 	auditBefore, err := h.store.AuditCount(context.Background())
 	if err != nil {
 		t.Fatalf("audit count: %v", err)
@@ -151,14 +147,7 @@ func TestTemporaryPolicyExpiresAndClamps(t *testing.T) {
 // generation keeps serving.
 func TestPublishEnforcementStateAndPreviousGeneration(t *testing.T) {
 	h := newHarness(t)
-	ctx := h.ctx(h.admin, "POST /api/v1/policies")
-	created, err := h.services.Policies.CreatePolicy(ctx, specFor("state", "state.example.com"))
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
-	if created.Enforcement.State != policy.EnforcementAccepted {
-		t.Fatalf("create state = %s, want accepted", created.Enforcement.State)
-	}
+	_ = h.activePolicy(t, specFor("state", "state.example.com"))
 	pub, err := h.services.Intelligence.Publish(h.ctx(h.admin, "POST /api/v1/publish"))
 	if err != nil {
 		t.Fatalf("publish: %v", err)
@@ -279,10 +268,7 @@ func TestIdempotencyOpenClaimRefuses(t *testing.T) {
 func TestRevertRulesetRestoresContent(t *testing.T) {
 	h := newHarness(t)
 	ctx := h.ctx(h.admin, "policy")
-	created, err := h.services.Policies.CreatePolicy(ctx, specFor("revert-me", "revert.example.com"))
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
+	created := h.activePolicy(t, specFor("revert-me", "revert.example.com"))
 	first, err := h.compiler.LatestGeneration(context.Background())
 	if err != nil {
 		t.Fatalf("first generation: %v", err)
@@ -332,9 +318,7 @@ func TestRevertRulesetRestoresContent(t *testing.T) {
 func TestPreviewRevertIsReadOnly(t *testing.T) {
 	h := newHarness(t)
 	admin := h.ctx(h.admin, "POST /api/v1/policies")
-	if _, err := h.services.Policies.CreatePolicy(admin, specFor("revert-preview", "rp.example.com")); err != nil {
-		t.Fatalf("create: %v", err)
-	}
+	_ = h.activePolicy(t, specFor("revert-preview", "rp.example.com"))
 	first, err := h.compiler.LatestGeneration(context.Background())
 	if err != nil || first.Generation == 0 {
 		t.Fatalf("first generation: %+v err=%v", first, err)
@@ -383,17 +367,14 @@ func TestPreviewRevertIsReadOnly(t *testing.T) {
 	}
 }
 
-// TestPolicyNameUniqueAmongActive is D74: a name identifies at most one ACTIVE policy. Create
+// TestPolicyNameUniqueAmongActive is the active-name rule: a name identifies at most one ACTIVE policy. Create
 // and update both refuse with 409 naming the holder, the refusal mutates nothing, the attempt
 // is audited, and a soft-deleted policy does not reserve its name.
 func TestPolicyNameUniqueAmongActive(t *testing.T) {
 	h := newHarness(t)
 	createCtx := h.ctx(h.admin, "POST /api/v1/policies")
 
-	first, err := h.services.Policies.CreatePolicy(createCtx, specFor("unique-name", "a.example.com"))
-	if err != nil {
-		t.Fatalf("first create: %v", err)
-	}
+	first := h.activePolicy(t, specFor("unique-name", "a.example.com"))
 	genBefore, err := h.compiler.LatestGeneration(context.Background())
 	if err != nil {
 		t.Fatalf("generation before: %v", err)
@@ -422,10 +403,7 @@ func TestPolicyNameUniqueAmongActive(t *testing.T) {
 	}
 
 	// Update that renames onto an active name.
-	second, err := h.services.Policies.CreatePolicy(createCtx, specFor("unique-other", "c.example.com"))
-	if err != nil {
-		t.Fatalf("second create: %v", err)
-	}
+	second := h.activePolicy(t, specFor("unique-other", "c.example.com"))
 	// Baseline after the legitimate second create, so the assertion isolates the refusal.
 	genBefore, err = h.compiler.LatestGeneration(context.Background())
 	if err != nil {
@@ -475,9 +453,7 @@ func TestPolicyNameUniqueAmongActive(t *testing.T) {
 	if err := h.services.Policies.DeletePolicy(createCtx, first.ID); err != nil {
 		t.Fatalf("delete first: %v", err)
 	}
-	if _, err := h.services.Policies.CreatePolicy(createCtx, specFor("unique-name", "d.example.com")); err != nil {
-		t.Fatalf("create after soft delete: %v", err)
-	}
+	_ = h.activePolicy(t, specFor("unique-name", "d.example.com"))
 	if n := activeNamed(t, h, "unique-name"); n != 1 {
 		t.Fatalf("active policies named unique-name after re-create = %d, want 1", n)
 	}

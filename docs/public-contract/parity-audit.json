@@ -1,6 +1,18 @@
 {
-  "contract_version": "1.0.60",
+  "contract_version": "1.0.61",
   "routes": [
+    {
+      "method": "GET",
+      "path": "/api/v1/approvals",
+      "scope": "read",
+      "tool": "approvals.list"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/approvals/{id}/decide",
+      "scope": "admin",
+      "tool": "approvals.decide"
+    },
     {
       "method": "GET",
       "path": "/api/v1/audit",
@@ -177,6 +189,14 @@
     }
   ],
   "tools": [
+    {
+      "name": "approvals.decide",
+      "route": "POST /api/v1/approvals/{id}/decide"
+    },
+    {
+      "name": "approvals.list",
+      "route": "GET /api/v1/approvals"
+    },
     {
       "name": "audit.get",
       "route": "GET /api/v1/audit/{id}"

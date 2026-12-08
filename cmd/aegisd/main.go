@@ -49,6 +49,7 @@ func run() error {
 		shutdownTTL = flag.Duration("shutdown-timeout", 10*time.Second, "graceful shutdown timeout")
 		maxPage     = flag.Int("max-page-size", 100, "largest page any listing will return")
 		maxTemp     = flag.Duration("max-temp-ttl", 24*time.Hour, "largest TTL a temporary policy may have")
+		approvalTTL = flag.Duration("approval-ttl", 24*time.Hour, "how long a pending approval waits for a decision")
 		logLevel    = flag.String("log-level", "info", "debug | info | warn | error")
 
 		// M4: the agent faces and the event bus.
@@ -103,8 +104,10 @@ func run() error {
 		Auth:               manager,
 		Bus:                bus,
 		Idempotency:        store,
+		Approvals:          store,
 		MaxPageSize:        *maxPage,
 		MaxTempTTL:         *maxTemp,
+		ApprovalTTL:        *approvalTTL,
 		Now:                now,
 		CompilerVersion:    *compiler,
 		BootstrapLocalOnly: *localBoot,

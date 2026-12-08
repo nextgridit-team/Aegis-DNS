@@ -394,11 +394,11 @@ func (s *Store) UpdatePolicy(ctx context.Context, p PolicyRow) (PolicyRow, error
 	defer func() { _ = tx.Rollback() }()
 	res, err := tx.ExecContext(ctx, `
 		UPDATE policies SET name = ?, description = ?, mode = ?, priority = ?, client_ids = ?,
-		       rules_json = ?, state = ?, version = ?, updated_at = ?, expires_at = ?,
+		       rules_json = ?, version = ?, updated_at = ?, expires_at = ?,
 		       incident_id = ?, reason = ?, enforcement = ?, enforcement_generation = ?,
 		       verified_at = ?, enforcement_detail = ?
 		WHERE id = ?`,
-		p.Name, p.Description, p.Mode, p.Priority, p.ClientIDs, p.RulesJSON, p.State,
+		p.Name, p.Description, p.Mode, p.Priority, p.ClientIDs, p.RulesJSON,
 		p.Version, formatTime(p.UpdatedAt), nullTime(p.ExpiresAt), p.IncidentID, p.Reason,
 		p.Enforcement, p.EnfGeneration, nullTime(p.VerifiedAt), p.EnfDetail, p.ID)
 	if err != nil {
@@ -443,7 +443,17 @@ func (s *Store) SetEnforcement(ctx context.Context, id, state string, generation
 func (s *Store) RevokePolicy(ctx context.Context, p PolicyRow) (PolicyRow, error) {
 	p.State = "revoked"
 	p.Version++
-	return s.UpdatePolicy(ctx, p)
+	// Content and history first (the version row records the revoked state), then the one
+	// lifecycle write. UpdatePolicy no longer touches the head's state column, so
+	// SetPolicyState stays the single transition writer.
+	updated, err := s.UpdatePolicy(ctx, p)
+	if err != nil {
+		return PolicyRow{}, err
+	}
+	if err := s.SetPolicyState(ctx, p.ID, p.State); err != nil {
+		return PolicyRow{}, err
+	}
+	return updated, nil
 }
 
 // ActivePolicies returns the policies a compile may turn into rules: active, not expired,

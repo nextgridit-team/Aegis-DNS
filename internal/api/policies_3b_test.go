@@ -54,7 +54,7 @@ func TestHTTPIdempotentCreate(t *testing.T) {
 	}
 	entries := 0
 	for _, e := range page.Entries {
-		if e.ObjectID == id.ID && e.Outcome == audit.OutcomeAllowed {
+		if e.ObjectID == id.ID && e.Outcome == audit.OutcomePending {
 			entries++
 		}
 	}
@@ -63,7 +63,7 @@ func TestHTTPIdempotentCreate(t *testing.T) {
 	}
 
 	// A second admin credential with the same key is a different scope, so it creates. The
-	// name differs: D74 refuses a second active policy with the same name, so reusing it
+	// name differs: the active-name rule refuses a second active policy with the same name, so reusing it
 	// here would test the name rule instead of key scoping.
 	second, err := f.app.Auth.IssueToken(f.adminCtx(), app.TokenRequest{
 		AgentID: "other-admin", Scopes: []app.Scope{app.ScopeAdmin},
@@ -337,7 +337,7 @@ func TestHTTPIdempotencyDifferentBodyConflicts(t *testing.T) {
 	}
 	allowed := 0
 	for _, e := range page.Entries {
-		if e.ObjectID == created.ID && e.Outcome == audit.OutcomeAllowed {
+		if e.ObjectID == created.ID && e.Outcome == audit.OutcomePending {
 			allowed++
 		}
 	}
@@ -401,7 +401,7 @@ func TestHTTPIdempotencyLostResultDoesNotDoubleApply(t *testing.T) {
 	}
 	allowed := 0
 	for _, e := range page.Entries {
-		if e.ObjectID == created.ID && e.Outcome == audit.OutcomeAllowed {
+		if e.ObjectID == created.ID && e.Outcome == audit.OutcomePending {
 			allowed++
 		}
 	}
@@ -410,7 +410,7 @@ func TestHTTPIdempotencyLostResultDoesNotDoubleApply(t *testing.T) {
 	}
 }
 
-// TestHTTPPolicyNameUniqueAmongActive is D74 over the wire: duplicate create and rename onto
+// TestHTTPPolicyNameUniqueAmongActive is the active-name rule over the wire: duplicate create and rename onto
 // an active name are 409 conflict naming the holder, change nothing, and are audited; a name
 // freed by a soft delete can be used again.
 func TestHTTPPolicyNameUniqueAmongActive(t *testing.T) {
@@ -427,6 +427,7 @@ func TestHTTPPolicyNameUniqueAmongActive(t *testing.T) {
 	if err := json.Unmarshal(body1, &first); err != nil {
 		t.Fatalf("decode first: %v", err)
 	}
+	f.activate(t, first.ID)
 	genBefore := generation(t, f)
 
 	// Case 1: create with an active name.
@@ -451,6 +452,7 @@ func TestHTTPPolicyNameUniqueAmongActive(t *testing.T) {
 	if err := json.Unmarshal(body3, &second); err != nil {
 		t.Fatalf("decode second: %v", err)
 	}
+	f.activate(t, second.ID)
 	genBefore = generation(t, f)
 	code4, body4, _ := f.do(t, http.MethodPut, "/api/v1/policies/"+second.ID, f.tokens["admin"], policyBody(name))
 	assertConflictNaming(t, code4, body4, first.ID)
@@ -474,6 +476,13 @@ func TestHTTPPolicyNameUniqueAmongActive(t *testing.T) {
 	if code6 != http.StatusCreated {
 		t.Fatalf("create after soft delete = %d (%s)", code6, truncate(body6))
 	}
+	var recreated struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(body6, &recreated); err != nil {
+		t.Fatalf("decode re-created: %v", err)
+	}
+	f.activate(t, recreated.ID)
 	if n := countActiveNamed(t, f, name); n != 1 {
 		t.Fatalf("active policies named %q after re-create = %d, want 1", name, n)
 	}
@@ -575,6 +584,7 @@ func TestHTTPTemporaryPolicyNameConflict(t *testing.T) {
 	if err := json.Unmarshal(body1, &first); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
+	f.activate(t, first.ID)
 	genBefore := generation(t, f)
 
 	temp := policyBody(name)
@@ -607,6 +617,7 @@ func TestHTTPRevertPolicyNameConflict(t *testing.T) {
 	if err := json.Unmarshal(bodyA, &a); err != nil {
 		t.Fatalf("decode A: %v", err)
 	}
+	f.activate(t, a.ID)
 	// Rename A so an old version still carries the name and the name is free.
 	rename := policyBody("rev-new")
 	codeR, bodyR, _ := f.do(t, http.MethodPut, "/api/v1/policies/"+a.ID, f.tokens["admin"], rename)
@@ -624,6 +635,7 @@ func TestHTTPRevertPolicyNameConflict(t *testing.T) {
 	if err := json.Unmarshal(bodyC, &c); err != nil {
 		t.Fatalf("decode C: %v", err)
 	}
+	f.activate(t, c.ID)
 	genBefore := generation(t, f)
 
 	code, body, _ := f.do(t, http.MethodPost, "/api/v1/policies/"+a.ID+"/revert", f.tokens["admin"],

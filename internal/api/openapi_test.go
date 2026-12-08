@@ -235,15 +235,17 @@ func TestOpenAPIStatusesAreReal(t *testing.T) {
 		}
 	}
 
-	// D74: PUT /api/v1/policies/{id} declares 409. Exercise a rename collision so the
+	// The active-name rule: PUT /api/v1/policies/{id} declares 409. Exercise a rename collision so the
 	// status is observed, not just documented. (POST /api/v1/policies observes its 409 in
 	// the idempotent-claim block above.)
-	if _, err := f.app.Policies.CreatePolicy(f.adminCtx(), policy.PolicySpec{
+	collision, err := f.app.Policies.CreatePolicy(f.adminCtx(), policy.PolicySpec{
 		Name: "matrix-name-collision", Mode: policy.ModeEnforce,
 		Rules: []policy.Rule{{Pattern: "collision.example.com", Match: policy.MatchSubdomains, Action: policy.ActionNXDomain}},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("seed collision policy: %v", err)
 	}
+	f.activate(t, collision.ID)
 	code, _, _ := f.do(t, http.MethodPut, "/api/v1/policies/"+f.policy, f.tokens["admin"],
 		policyBody("matrix-name-collision"))
 	note("PUT", "/api/v1/policies/{id}", code)
@@ -251,7 +253,7 @@ func TestOpenAPIStatusesAreReal(t *testing.T) {
 		t.Fatalf("rename collision = %d, want 409", code)
 	}
 
-	// D74 on revert: restoring a version restores its name. Rename a fresh policy, let
+	// The active-name rule on revert: restoring a version restores its name. Rename a fresh policy, let
 	// another active policy take the old name, then revert; the restore is the documented 409.
 	revertOld := "matrix-revert-old"
 	codeR, bodyR, _ := f.do(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], policyBody(revertOld))
@@ -264,17 +266,79 @@ func TestOpenAPIStatusesAreReal(t *testing.T) {
 	if err := json.Unmarshal(bodyR, &revertSeed); err != nil {
 		t.Fatalf("decode revert seed: %v", err)
 	}
+	f.activate(t, revertSeed.ID)
 	if codeR, bodyR, _ = f.do(t, http.MethodPut, "/api/v1/policies/"+revertSeed.ID, f.tokens["admin"], policyBody("matrix-revert-new")); codeR != http.StatusOK {
 		t.Fatalf("rename revert policy = %d (%s)", codeR, truncate(bodyR))
+	}
+	var revertHolder struct {
+		ID string `json:"id"`
 	}
 	if codeR, bodyR, _ = f.do(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], policyBody(revertOld)); codeR != http.StatusCreated {
 		t.Fatalf("seed revert holder = %d (%s)", codeR, truncate(bodyR))
 	}
+	if err := json.Unmarshal(bodyR, &revertHolder); err != nil {
+		t.Fatalf("decode revert holder: %v", err)
+	}
+	f.activate(t, revertHolder.ID)
 	codeR, bodyR, _ = f.do(t, http.MethodPost, "/api/v1/policies/"+revertSeed.ID+"/revert", f.tokens["admin"],
 		map[string]any{"version": 1})
 	note("POST", "/api/v1/policies/{id}/revert", codeR)
 	if codeR != http.StatusConflict {
 		t.Fatalf("revert name collision = %d (%s), want 409", codeR, truncate(bodyR))
+	}
+
+	// M5: the decide route's 200 and 409. 401/403/400 are observed by the loop and the
+	// self-approval probe; here a second admin approves, then deciding again is 409.
+	if _, err := f.app.Auth.IssueToken(f.adminCtx(), app.TokenRequest{AgentID: "matrix-approver", Scopes: []app.Scope{app.ScopeAdmin}}); err != nil {
+		t.Fatalf("issue approver: %v", err)
+	}
+	approver, err := f.app.Auth.IssueToken(f.adminCtx(), app.TokenRequest{AgentID: "matrix-approver-2", Scopes: []app.Scope{app.ScopeAdmin}})
+	if err != nil {
+		t.Fatalf("issue approver: %v", err)
+	}
+	codeA, bodyA, _ := f.do(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], policyBody("matrix-approval"))
+	if codeA != http.StatusCreated {
+		t.Fatalf("seed approval policy = %d (%s)", codeA, truncate(bodyA))
+	}
+	var seeded struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(bodyA, &seeded); err != nil {
+		t.Fatalf("decode seeded policy: %v", err)
+	}
+	codeL, bodyL, _ := f.do(t, http.MethodGet, "/api/v1/approvals?state=pending", f.tokens["admin"], nil)
+	if codeL != http.StatusOK {
+		t.Fatalf("list approvals = %d (%s)", codeL, truncate(bodyL))
+	}
+	var listed struct {
+		Approvals []struct {
+			ID       string `json:"id"`
+			ObjectID string `json:"object_id"`
+		} `json:"approvals"`
+	}
+	if err := json.Unmarshal(bodyL, &listed); err != nil {
+		t.Fatalf("decode approvals: %v", err)
+	}
+	approvalID := ""
+	for _, a := range listed.Approvals {
+		if a.ObjectID == seeded.ID {
+			approvalID = a.ID
+		}
+	}
+	if approvalID == "" {
+		t.Fatal("no pending approval for the seeded policy")
+	}
+	codeD, bodyD, _ := f.do(t, http.MethodPost, "/api/v1/approvals/"+approvalID+"/decide", approver.Secret,
+		map[string]any{"approve": true})
+	note("POST", "/api/v1/approvals/{id}/decide", codeD)
+	if codeD != http.StatusOK {
+		t.Fatalf("approve = %d (%s)", codeD, truncate(bodyD))
+	}
+	codeD, bodyD, _ = f.do(t, http.MethodPost, "/api/v1/approvals/"+approvalID+"/decide", approver.Secret,
+		map[string]any{"approve": true})
+	note("POST", "/api/v1/approvals/{id}/decide", codeD)
+	if codeD != http.StatusConflict {
+		t.Fatalf("decide twice = %d (%s), want 409", codeD, truncate(bodyD))
 	}
 
 	// /readyz and its alias: the documented 200 is observed by the loop; the 503 was

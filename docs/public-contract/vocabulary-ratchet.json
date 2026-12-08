@@ -5,7 +5,7 @@
     "docs/openapi.json",
     "docs/building.md"
   ],
-  "total": 328,
+  "total": 318,
   "files": {
     "cmd/aegis-dns/main.go": {
       "d": 20,
@@ -71,12 +71,8 @@
       "d": 1,
       "adr": 0
     },
-    "internal/api/openapi_test.go": {
-      "d": 2,
-      "adr": 0
-    },
     "internal/api/policies_3b_test.go": {
-      "d": 3,
+      "d": 1,
       "adr": 0
     },
     "internal/api/routes.go": {
@@ -96,11 +92,11 @@
       "adr": 0
     },
     "internal/app/policies.go": {
-      "d": 6,
+      "d": 1,
       "adr": 0
     },
     "internal/app/policies_3b_test.go": {
-      "d": 3,
+      "d": 2,
       "adr": 0
     },
     "internal/app/services.go": {

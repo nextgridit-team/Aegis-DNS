@@ -79,6 +79,8 @@ func newFixtureFull(t *testing.T, publish, seed bool, capacity int) *fixture {
 		Feeds: store, Policies: store, Audit: store, Queries: store,
 		Tokens: store, System: store, Publisher: comp, Auth: manager,
 		Idempotency: store,
+		Approvals:   store,
+		ApprovalTTL: time.Hour,
 		Syncer:      ingest.NewSyncer(store, ingest.NewFetcher("0.1.0"), adapters, now),
 		Bus:         bus,
 		Now:         now, CompilerVersion: "0.1.0",
@@ -130,6 +132,7 @@ func newFixtureFull(t *testing.T, publish, seed bool, capacity int) *fixture {
 		t.Fatalf("fixture policy: %v", err)
 	}
 	f.policy = pol.ID
+	f.activate(t, pol.ID)
 	feed, err := svcs.Intelligence.CreateFeed(adminCtx, app.FeedSpec{
 		Name: "fixture", URL: "http://127.0.0.1:1/hosts.txt", Dialect: "hosts",
 		Category: "ads", RefreshEvery: 24 * time.Hour, License: "CC0",
@@ -188,6 +191,44 @@ func (f *fixture) adminCtx() context.Context {
 	return app.WithPrincipal(context.Background(), p)
 }
 
+// approverCtx is a second admin principal, distinct from the requester, so an approval can be
+// decided. Tests that need an ACTIVE enforce policy create it and activate it through the same
+// service gate the product uses.
+func (f *fixture) approverCtx(t *testing.T) context.Context {
+	t.Helper()
+	issued, err := f.app.Auth.IssueToken(f.adminCtx(), app.TokenRequest{AgentID: "approver", Scopes: []app.Scope{app.ScopeAdmin}})
+	if err != nil {
+		t.Fatalf("issue approver: %v", err)
+	}
+	p, err := f.app.Auth.Authenticate(context.Background(), issued.Secret)
+	if err != nil {
+		t.Fatalf("authenticate approver: %v", err)
+	}
+	ctx := app.WithPrincipal(context.Background(), p)
+	ctx = app.WithTransport(ctx, "test")
+	return app.WithCall(ctx, app.CallInfo{Route: "POST /api/v1/approvals/x/decide", Method: "POST"})
+}
+
+func (f *fixture) activate(t *testing.T, policyID string) {
+	t.Helper()
+	if p, err := f.app.Policies.GetPolicy(f.adminCtx(), policyID); err == nil && p.State == policy.PolicyActive {
+		return // already active (a monitor policy, or a tree without the approval gate)
+	}
+	page, err := f.app.Approvals.ListApprovals(f.adminCtx(), app.ApprovalFilter{State: "pending"})
+	if err != nil {
+		t.Fatalf("list approvals: %v", err)
+	}
+	for _, a := range page.Approvals {
+		if a.ObjectID == policyID {
+			if _, err := f.app.Approvals.DecideApproval(f.approverCtx(t), a.ID, app.ApprovalDecision{Approve: true}); err != nil {
+				t.Fatalf("activate %s: %v", policyID, err)
+			}
+			return
+		}
+	}
+	t.Fatalf("no pending approval for policy %s", policyID)
+}
+
 func (f *fixture) createDisposableToken(t *testing.T) string {
 	t.Helper()
 	issued, err := f.app.Auth.IssueToken(f.adminCtx(), app.TokenRequest{AgentID: "disposable"})
@@ -206,6 +247,7 @@ func (f *fixture) createDisposablePolicy(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("disposable policy: %v", err)
 	}
+	f.activate(t, p.ID)
 	return p.ID
 }
 
@@ -282,6 +324,27 @@ func (f *fixture) fixtureFor(t *testing.T, pattern, method string) routeFixture 
 		return routeFixture{path: "/api/v1/policies/" + f.policy, status: 200}
 	case "/api/v1/policies/{id}/revert":
 		return routeFixture{path: "/api/v1/policies/" + f.policy + "/revert", body: map[string]any{"version": 1}, status: 200}
+	case "/api/v1/approvals":
+		return routeFixture{path: pattern, status: 200}
+	case "/api/v1/approvals/{id}/decide":
+		p, err := f.app.Policies.CreatePolicy(f.adminCtx(), policy.PolicySpec{
+			Name: "approval-" + fmt.Sprint(time.Now().UnixNano()), Mode: policy.ModeEnforce,
+			Rules: []policy.Rule{{Pattern: "a.example.com", Match: policy.MatchExact, Action: policy.ActionNXDomain}},
+		})
+		if err != nil {
+			t.Fatalf("approval policy: %v", err)
+		}
+		page, err := f.app.Approvals.ListApprovals(f.adminCtx(), app.ApprovalFilter{State: "pending"})
+		if err != nil {
+			t.Fatalf("approvals: %v", err)
+		}
+		for _, a := range page.Approvals {
+			if a.ObjectID == p.ID {
+				return routeFixture{path: "/api/v1/approvals/" + a.ID + "/decide",
+					body: map[string]any{"approve": true}, status: 400}
+			}
+		}
+		t.Fatalf("no pending approval for %s", p.ID)
 	case "/api/v1/policies/preview":
 		return routeFixture{path: pattern, body: policyBody("preview"), status: 200}
 	case "/api/v1/publish/revert":

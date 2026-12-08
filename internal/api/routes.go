@@ -32,7 +32,7 @@ type route struct {
 // ContractVersion is the docs/service-interfaces.md baseline this surface implements. The
 // capability manifest reports it and the OpenAPI contract test asserts the document carries
 // the same value, so a stale spec fails the gate instead of misleading an agent.
-const ContractVersion = "1.0.60"
+const ContractVersion = "1.0.61"
 
 // routes is the surface every face calls. M4 adds no route here: it maps these service
 // methods onto MCP tools, and the capability manifest lists both sides.
@@ -98,6 +98,12 @@ func routes(s *Server) []route {
 			Summary: "Revoke a policy", Handler: s.handleDeletePolicy},
 		{Method: "POST", Pattern: "/api/v1/policies/{id}/revert", Scope: app.ScopeAdmin, Destructive: true, Idempotent: true,
 			Summary: "Restore a prior policy version as a new version", Handler: s.handleRevertPolicy},
+
+		// Approvals: the human gate for wider changes (M5). List is read; deciding is admin.
+		{Method: "GET", Pattern: "/api/v1/approvals", Scope: app.ScopeRead,
+			Summary: "List pending and decided approvals", Handler: s.handleListApprovals},
+		{Method: "POST", Pattern: "/api/v1/approvals/{id}/decide", Scope: app.ScopeAdmin, Destructive: true,
+			Summary: "Approve or reject a pending policy change", Handler: s.handleDecideApproval},
 
 		// Query log.
 		{Method: "GET", Pattern: "/api/v1/queries", Scope: app.ScopeRead,

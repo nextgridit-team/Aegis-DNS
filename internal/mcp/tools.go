@@ -542,6 +542,48 @@ func Catalog() []*tool {
 			},
 		},
 
+		// --- approvals (M5) ------------------------------------------------------
+		{
+			Name: "approvals.list", Title: "List approvals",
+			Description: "Page pending and decided human decisions. Expiry is applied on this read: an undecided approval past its deadline is expired and the policy it guards is revoked.",
+			Scope:       app.ScopeRead,
+			Service:     "Approvals.ListApprovals",
+			Schema: object(map[string]any{
+				"state":  enumOf("Approval state.", "pending", "approved", "rejected", "expired"),
+				"cursor": str("Opaque page cursor."),
+				"limit":  intProp("Page size. The service clamps it."),
+			}),
+			Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
+				var in app.ApprovalFilter
+				if err := args(raw, &in); err != nil {
+					return nil, err
+				}
+				return s.Approvals.ListApprovals(ctx, in)
+			},
+		},
+		{
+			Name: "approvals.decide", Title: "Decide an approval",
+			Description: "Approve or reject a pending policy change. The decider must be a principal other than the requester; approval activates the policy through the same name rule as every other activation.",
+			Scope:       app.ScopeAdmin, Mutating: true,
+			Service: "Approvals.DecideApproval",
+			Schema: object(map[string]any{
+				"id":      str("Approval id from approvals.list."),
+				"approve": boolProp("True approves; false rejects."),
+				"reason":  str("Required when rejecting."),
+			}, "id", "approve"),
+			Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
+				var in struct {
+					ID      string `json:"id"`
+					Approve bool   `json:"approve"`
+					Reason  string `json:"reason"`
+				}
+				if err := args(raw, &in); err != nil {
+					return nil, err
+				}
+				return s.Approvals.DecideApproval(ctx, in.ID, app.ApprovalDecision{Approve: in.Approve, Reason: in.Reason})
+			},
+		},
+
 		// --- query history --------------------------------------------------------
 		{
 			Name: "queries.list", Title: "List recorded queries",

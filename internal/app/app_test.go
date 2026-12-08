@@ -53,6 +53,8 @@ func newHarnessAt(t *testing.T, clock func() time.Time) *harness {
 		Feeds: store, Policies: store, Audit: store, Queries: store,
 		Tokens: store, System: store, Publisher: comp, Auth: manager,
 		Idempotency: store,
+		Approvals:   store,
+		ApprovalTTL: time.Hour,
 		Now:         now, CompilerVersion: "0.1.0", MaxTempTTL: time.Hour,
 	})
 	if err != nil {
@@ -83,6 +85,40 @@ func routeMethod(route string) string {
 		return route[:i]
 	}
 	return ""
+}
+
+// activePolicy creates an enforce policy through the real M5 gate: the request lands
+// pending_approval and a second admin approves it. Tests that need a live, compiled policy use
+// this instead of bypassing the approval path.
+func (h *harness) activePolicy(t *testing.T, spec policy.PolicySpec) policy.Policy {
+	t.Helper()
+	created, err := h.services.Policies.CreatePolicy(h.ctx(h.admin, "POST /api/v1/policies"), spec)
+	if err != nil {
+		t.Fatalf("create %q: %v", spec.Name, err)
+	}
+	if created.State == policy.PolicyActive {
+		return created
+	}
+	page, err := h.services.Approvals.ListApprovals(h.ctx(h.admin, "GET /api/v1/approvals"), app.ApprovalFilter{State: "pending"})
+	if err != nil {
+		t.Fatalf("list approvals: %v", err)
+	}
+	approver := h.tokenFor(t, app.ScopeAdmin)
+	for _, a := range page.Approvals {
+		if a.ObjectID == created.ID {
+			if _, err := h.services.Approvals.DecideApproval(h.ctx(approver, "POST /api/v1/approvals/x/decide"),
+				a.ID, app.ApprovalDecision{Approve: true}); err != nil {
+				t.Fatalf("approve %s: %v", created.ID, err)
+			}
+			got, err := h.services.Policies.GetPolicy(h.ctx(h.admin, "GET /api/v1/policies"), created.ID)
+			if err != nil {
+				t.Fatalf("reload %s: %v", created.ID, err)
+			}
+			return got
+		}
+	}
+	t.Fatalf("no pending approval for %s", created.ID)
+	return policy.Policy{}
 }
 
 func (h *harness) tokenFor(t *testing.T, scopes ...app.Scope) app.Principal {
@@ -192,10 +228,7 @@ func TestRevertAppendsVersion(t *testing.T) {
 		return policy.PolicySpec{Name: name, Mode: policy.ModeEnforce, Priority: prio,
 			Rules: []policy.Rule{{Pattern: name + ".example.com", Match: policy.MatchSubdomains, Action: policy.ActionNXDomain}}}
 	}
-	created, err := h.services.Policies.CreatePolicy(ctx, spec("v1", 1))
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
+	created := h.activePolicy(t, spec("v1", 1))
 	if created.Version != 1 {
 		t.Fatalf("version = %d, want 1", created.Version)
 	}

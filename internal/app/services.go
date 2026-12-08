@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"time"
 
 	"github.com/nextgridit-team/aegis-dns/internal/audit"
@@ -35,7 +36,17 @@ type PolicyStore interface {
 	RevokePolicy(ctx context.Context, p storage.PolicyRow) (storage.PolicyRow, error)
 	PolicyVersion(ctx context.Context, policyID string, version int64) (storage.PolicyVersionRow, error)
 	SetEnforcement(ctx context.Context, id, state string, generation uint64, at time.Time, detail string) error
+	SetPolicyState(ctx context.Context, id, state string) error
 	ActivePolicies(ctx context.Context) ([]storage.PolicyRow, error)
+}
+
+// ApprovalStore is the human-decision repository.
+type ApprovalStore interface {
+	CreateApproval(ctx context.Context, a storage.ApprovalRow) error
+	GetApproval(ctx context.Context, id string) (storage.ApprovalRow, error)
+	ListApprovals(ctx context.Context, state, cursor string, limit int) ([]storage.ApprovalRow, error)
+	DecideApproval(ctx context.Context, id, state, decidedBy string, decidedAt time.Time, reason string) (bool, error)
+	ExpireApprovals(ctx context.Context, now time.Time) ([]string, error)
 }
 
 // AuditStore is the append-only chain repository.
@@ -112,11 +123,17 @@ type Deps struct {
 	// Idempotency stores retry-safe mutation results. Nil means keys are accepted but not
 	// replayed, which is a wiring defect in production and convenient in a narrow test.
 	Idempotency IdempotencyStore
+	// Approvals stores human decisions for gated mutations. Nil makes every approval path
+	// fail closed rather than silently activating.
+	Approvals ApprovalStore
 
 	// MaxPageSize clamps every page. Zero means 100.
 	MaxPageSize int
 	// MaxTempTTL clamps a temporary policy's TTL. Zero means 24h (config.policy.max_temp_ttl).
 	MaxTempTTL time.Duration
+	// ApprovalTTL is how long a pending approval waits. Zero means 24h
+	// (config.policy.approval_ttl).
+	ApprovalTTL time.Duration
 	// Now is the service clock. Nil means the wall clock in UTC.
 	Now func() time.Time
 	// NewID mints resource ids. Nil means 128 random bits in lowercase hex.
@@ -130,6 +147,16 @@ type Deps struct {
 	BootstrapLocalOnly bool
 }
 
+// ApprovalService is the human-decision half of the policy surface, exposed as its own
+// Services member so MCP parity is one tool per method like every other operation.
+type ApprovalService interface {
+	// ListApprovals [read] [scope: read] pages pending and decided approvals.
+	ListApprovals(ctx context.Context, f ApprovalFilter) (ApprovalPage, error)
+	// DecideApproval [mutate] [scope: admin] approves or rejects a pending change. The decider
+	// must be a different principal from the requester.
+	DecideApproval(ctx context.Context, id string, d ApprovalDecision) (Approval, error)
+}
+
 // Services is the single injection point. REST, MCP, aegisctl and the web UI hold exactly
 // one of these and contain no logic beyond decode -> call -> encode.
 type Services struct {
@@ -141,6 +168,7 @@ type Services struct {
 	Health       HealthService
 	Events       EventsService
 	Idempotency  IdempotencyService
+	Approvals    ApprovalService
 }
 
 // New wires the services.
@@ -154,16 +182,27 @@ func New(d Deps) (*Services, error) {
 	if d.MaxPageSize <= 0 {
 		d.MaxPageSize = 100
 	}
+	if d.Approvals == nil {
+		// Fail closed at construction: a nil approval store silently kept the immediate
+		// create path, which is a gate that does not bind. Make the wiring mistake a startup
+		// error instead.
+		return nil, errors.New("app: an Approvals store is required; a nil store would fail open")
+	}
 	if d.MaxTempTTL <= 0 {
 		d.MaxTempTTL = 24 * time.Hour
+	}
+	if d.ApprovalTTL <= 0 {
+		d.ApprovalTTL = 24 * time.Hour
 	}
 	if d.CompilerVersion == "" {
 		d.CompilerVersion = "0.1.0"
 	}
 	base := base{deps: d}
+	policies := &policyService{base: base}
 	return &Services{
 		Queries:      &queryService{base: base},
-		Policies:     &policyService{base: base},
+		Policies:     policies,
+		Approvals:    policies,
 		Intelligence: &intelligenceService{base: base},
 		Audit:        &auditService{base: base},
 		Auth:         &authService{base: base},
