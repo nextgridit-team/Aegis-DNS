@@ -12,6 +12,14 @@ import (
 	"testing"
 )
 
+// contractDocsDir is where these scratch trees put the three internal contract documents. A neutral
+// name on purpose: the lookup matches the file names under -internal-docs, not the directory they
+// sit in, so the directory a test invents needs no resemblance to the real one - and a test that
+// only needs a throwaway directory must not spell the internal tree's name, which the published
+// vocabulary rule forbids. The checker keeps that token because a guard has to contain what it
+// forbids; a temp directory does not.
+const contractDocsDir = "docs/contract-src"
+
 // internalScratch writes a tree carrying the three internal contract documents, by role, under the
 // directory given. The paths are assembled at run time for the same reason ref() exists: this file
 // ships, and a literal path into the internal lane directory would fail the gate it supports.
@@ -56,7 +64,7 @@ func internalScratch(t *testing.T, dir string) string {
 // TestTreeModeReportsTheThreeStates: all three documents is an internal tree, none is an exported
 // one, and anything between is a refusal rather than a guess.
 func TestTreeModeReportsTheThreeStates(t *testing.T) {
-	internal := internalScratch(t, ref("docs/", "lanes"))
+	internal := internalScratch(t, contractDocsDir)
 	mode, err := treeMode(filepath.Join(internal, "docs"))
 	if err != nil {
 		t.Fatalf("internal tree: %v", err)
@@ -81,8 +89,8 @@ func TestTreeModeReportsTheThreeStates(t *testing.T) {
 	}
 
 	// One document present, two gone: a broken tree.
-	partial := internalScratch(t, ref("docs/", "lanes"))
-	if err := os.Remove(filepath.Join(partial, ref("docs/", "lanes"), roleAudit)); err != nil {
+	partial := internalScratch(t, contractDocsDir)
+	if err := os.Remove(filepath.Join(partial, contractDocsDir, roleAudit)); err != nil {
 		t.Fatalf("remove audit: %v", err)
 	}
 	mode, err = treeMode(filepath.Join(partial, "docs"))
@@ -97,7 +105,7 @@ func TestTreeModeReportsTheThreeStates(t *testing.T) {
 // TestTreeModeFindsTheDocumentsByRole: the lookup is by file name, so moving the internal directory
 // does not break the gate - which is what makes it safe for no shipped file to name that directory.
 func TestTreeModeFindsTheDocumentsByRole(t *testing.T) {
-	root := internalScratch(t, ref("docs/", "moved-elsewhere"))
+	root := internalScratch(t, "docs/moved-elsewhere")
 	docs, err := findInternalDocs(filepath.Join(root, "docs"))
 	if err != nil {
 		t.Fatalf("find: %v", err)
@@ -113,8 +121,8 @@ func TestTreeModeFindsTheDocumentsByRole(t *testing.T) {
 // TestFindInternalDocsRefusesATwoFacedRole: two files with one role is a tree nobody can grade, and
 // silently picking one would grade the fixture against the wrong document.
 func TestFindInternalDocsRefusesATwoFacedRole(t *testing.T) {
-	root := internalScratch(t, ref("docs/", "lanes"))
-	second := filepath.Join(root, ref("docs/", "lanes"), "archive", roleLedger)
+	root := internalScratch(t, contractDocsDir)
+	second := filepath.Join(root, contractDocsDir, "archive", roleLedger)
 	if err := os.MkdirAll(filepath.Dir(second), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
@@ -131,7 +139,7 @@ func TestFindInternalDocsRefusesATwoFacedRole(t *testing.T) {
 // TestDriftOutRegeneratesBothFixtures is the gate's drift step and the Makefile's target in one
 // assertion: one command, one directory, both fixtures, contract version from the ledger.
 func TestDriftOutRegeneratesBothFixtures(t *testing.T) {
-	root := internalScratch(t, ref("docs/", "lanes"))
+	root := internalScratch(t, contractDocsDir)
 	out := t.TempDir()
 	if err := writeDriftFixtures(filepath.Join(root, "docs"), out); err != nil {
 		t.Fatalf("drift-out: %v", err)
