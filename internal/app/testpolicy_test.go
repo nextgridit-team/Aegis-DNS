@@ -513,7 +513,9 @@ func TestAForgedAnswerStampsNothing(t *testing.T) {
 		Feeds: store, Policies: store, Audit: store, Queries: store, Tokens: store,
 		System: store, Auth: auth.NewManager(store, "", now), Approvals: store,
 		ApprovalTTL: time.Hour, Now: now, CompilerVersion: "0.1.0", Prober: client,
-		VerifyCounters: func() (int64, int64) { return int64(client.Failed()), int64(client.Dropped()) },
+		VerifyCounters: func() (int64, int64, int64) {
+			return int64(client.Answered()), int64(client.Failed()), int64(client.Dropped())
+		},
 	})
 	if err != nil {
 		t.Fatalf("new services: %v", err)

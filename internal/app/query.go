@@ -60,15 +60,18 @@ type Stats struct {
 	Dropped       int64       `json:"dropped"`
 	WindowSeconds int         `json:"window_seconds"`
 	TopBlocked    []NameCount `json:"top_blocked"`
-	// VerifyFailed and VerifyDropped are the policy-probe channel's counters, reported beside
-	// Dropped because they answer the same kind of question about a different handoff: how much
-	// of what should have crossed did not. VerifyFailed counts probes that produced no observation
-	// (no resolver, no answer in time, a refusal); VerifyDropped counts answers that arrived and
-	// could not be used (a stale id, a record this build cannot read). Without them "no policy was
-	// ever probed" and "no policy could be probed" are the same visible state — a policy that
-	// never becomes verified — and an operator has no way to tell which one they have.
-	VerifyFailed  int64 `json:"verify_failed"`
-	VerifyDropped int64 `json:"verify_dropped"`
+	// VerifyAnswered, VerifyFailed and VerifyDropped are the policy-probe channel's three
+	// outcomes, reported beside Dropped because they answer the same kind of question about a
+	// different handoff. VerifyAnswered counts probes that produced an observation; VerifyFailed
+	// counts probes that produced none (no resolver, no answer in time, a refusal);
+	// VerifyDropped counts answers that arrived and could not be used (a stale id, a record this
+	// build cannot read). All three come from the probe client rather than from the resolver, so
+	// they are this process's view of the channel, not the resolver's own counters. Without them
+	// "no policy was ever probed" and "no policy could be probed" are the same visible state — a
+	// policy that never becomes verified — and an operator has no way to tell which one.
+	VerifyAnswered int64 `json:"verify_answered"`
+	VerifyFailed   int64 `json:"verify_failed"`
+	VerifyDropped  int64 `json:"verify_dropped"`
 }
 
 // The window Stats honours. Stated as constants because a default an agent cannot read is a
@@ -227,7 +230,7 @@ func (s *queryService) Stats(ctx context.Context, f StatsFilter) (Stats, error) 
 		out.Dropped = s.deps.QueryLogDropped()
 	}
 	if s.deps.VerifyCounters != nil {
-		out.VerifyFailed, out.VerifyDropped = s.deps.VerifyCounters()
+		out.VerifyAnswered, out.VerifyFailed, out.VerifyDropped = s.deps.VerifyCounters()
 	}
 	return out, nil
 }

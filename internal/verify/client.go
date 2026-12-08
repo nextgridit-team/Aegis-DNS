@@ -64,6 +64,7 @@ type Client struct {
 	// engine rather than as an empty answer.
 	bindErr error
 
+	answered atomic.Uint64 // requests that produced an observation
 	failed   atomic.Uint64 // requests that produced no observation
 	dropped  atomic.Uint64 // answers that arrived and could not be used
 	lastNote atomic.Int64  // unix nanos of the last warning
@@ -123,6 +124,12 @@ func (c *Client) Bound() bool { return c.conn != nil }
 // Path is the resolver socket this client asks.
 func (c *Client) Path() string { return c.path }
 
+// Answered is how many requests produced an observation the caller could use. It is the third of
+// the three outcomes a probe can have, published so that a reader of the stats route and a reader of
+// this package think in the same set of names: every request ends in exactly one of Answered,
+// Failed and Dropped, with Dropped counting one per unusable answer where more than one arrived.
+func (c *Client) Answered() uint64 { return c.answered.Load() }
+
 // Failed is how many requests produced no observation, for any reason that is not an answer: the
 // engine could not be reached, the request could not be sent, no answer arrived inside the
 // deadline, or the engine answered that it could not serve the request.
@@ -135,9 +142,9 @@ func (c *Client) Failed() uint64 { return c.failed.Load() }
 //
 // The two counters are exclusive per request, and this is the precedence that makes them so: a
 // request whose answers arrived but were unusable counts under Dropped (one per answer) and never
-// under Failed, and a request with no usable answer at all counts under Failed. An operator reading
-// one number moving therefore learns which of the two things happened instead of having to guess
-// from their sum.
+// under Failed, and a request with no usable answer at all counts under Failed. Together with
+// Answered the three are exclusive per request, so an operator reading one number move learns what
+// happened instead of having to guess from a sum.
 func (c *Client) Dropped() uint64 { return c.dropped.Load() }
 
 // Verify asks the live rule table to probe each pattern against expected.
@@ -263,6 +270,9 @@ func (c *Client) Verify(ctx context.Context, patterns []string, expected policy.
 			c.dropped.Add(1)
 			return nil, &Error{Fault: FaultMalformed, Path: c.path, Err: err}
 		}
+		// The one place a request becomes an observation. It is counted here rather than at the
+		// caller so that a request which returns nothing usable never moves this counter.
+		c.answered.Add(1)
 		return out, nil
 	}
 }
