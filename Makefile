@@ -1,4 +1,4 @@
-# Aegis DNS — container-first build, test, lint and bench (ADR-0009).
+# Aegis DNS — container-first build, test, lint and bench.
 #
 # The gate is what the CONTAINER says, not what the host says. Host `go` and host
 # `golangci-lint` may be newer, older or absent; a host run is not evidence and is
@@ -28,12 +28,12 @@ DOCKER_RUN := docker run --rm $(DOCKER_NET) \
 	-v $(GOMODCACHE_VOLUME):/go/pkg/mod \
 	-v $(GOCACHE_VOLUME):/go/cache
 
-.PHONY: help pins image image-runtime build test lint bench gate fmt contract-fixture cache-proof cache-clean runtime-run
+.PHONY: help pins bench build cache-clean cache-proof compose-build compose-smoke contract-fixture fmt gate hooks image image-runtime lint pins-env runtime-run test
 
 .DEFAULT_GOAL := help
 
 help: ## list targets
-	@echo "Aegis DNS — container-first targets (ADR-0009)"
+	@echo "Aegis DNS — container-first targets"
 	@echo
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed 's/:.*## /\t/' | sort
 	@echo
@@ -69,7 +69,33 @@ $(BUILDER_STAMP): $(REPO)/Dockerfile.build $(REPO)/make/vars.mk
 
 image: $(BUILDER_STAMP) ## build the pinned builder image (go + golangci-lint)
 
-image-runtime: ## build the runtime image (placeholder until cmd/aegis-dns exists)
+# Shell-shaped pins, for scripts that must not re-derive them:
+#   eval "$(make -s pins-env)"
+pins-env: ## print the pins as KEY=value lines
+	@echo "GO_IMAGE=$(GO_IMAGE)"
+	@echo "LINT_IMAGE=$(LINT_IMAGE)"
+	@echo "RUNTIME_IMAGE=$(RUNTIME_IMAGE)"
+
+compose-build: ## build resolver/management/fixture images with the pinned build args
+	GO_IMAGE=$(GO_IMAGE) RUNTIME_IMAGE=$(RUNTIME_IMAGE) \
+		docker compose -f $(REPO)/docker-compose.yml build
+
+bootstrap: ## start the shipped stack: admin token written to TOKEN_FILE (default ./admin.json)
+	@bash $(REPO)/deploy/bootstrap.sh --token-file "$${TOKEN_FILE:-$(REPO)/admin.json}"
+
+compose-smoke: ## run the compose stack and query it; the scripted transcript is developer-only
+	@if [ -x $(REPO)/scripts/transcripts/deploy-drive.sh ]; then \
+		bash $(REPO)/scripts/transcripts/deploy-drive.sh; \
+	else \
+		echo "compose-smoke: the scripted acceptance transcript is not part of the public tree."; \
+		echo "Run the stack yourself, then query it:"; \
+		echo "  docker compose -f docker-compose.yml -f deploy/smoke/compose.smoke.yml up --build -d"; \
+		echo "  dig +short @127.0.0.1 -p $${AEGIS_DNS_PORT:-53} blocked.test"; \
+		echo "  dig +short @127.0.0.1 -p $${AEGIS_DNS_PORT:-53} ok.test"; \
+		exit 2; \
+	fi
+
+image-runtime: ## build the resolver (data plane) image with the pinned args
 	cd $(REPO) && docker build \
 		--build-arg GO_IMAGE=$(GO_IMAGE) \
 		--build-arg RUNTIME_IMAGE=$(RUNTIME_IMAGE) \

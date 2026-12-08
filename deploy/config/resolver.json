@@ -1,0 +1,53 @@
+{
+  "snapshot": {
+    "dir": "/var/lib/aegis-dns/snapshots",
+    "poll_interval": "1s"
+  },
+  "listeners": [
+    {
+      "name": "dns-udp",
+      "address": ":53",
+      "protocol": "udp",
+      "udp_size": 4096,
+      "read_timeout": "2s",
+      "write_timeout": "2s",
+      "max_tcp_queries": 128
+    },
+    {
+      "name": "dns-tcp",
+      "address": ":53",
+      "protocol": "tcp",
+      "udp_size": 4096,
+      "read_timeout": "2s",
+      "write_timeout": "2s",
+      "max_tcp_queries": 128
+    }
+  ],
+  "upstreams": [
+    {
+      "name": "resolver",
+      "address": "1.1.1.1:53",
+      "transport": "udp",
+      "pool_size": 4,
+      "timeout": "2s",
+      "weight": 1,
+      "enabled": true
+    }
+  ],
+  "routes": [
+    {
+      "id": "default",
+      "upstreams": ["resolver"]
+    }
+  ],
+  "cache": {
+    "max_entries": 100000,
+    "min_ttl": "5s",
+    "max_ttl": "1h",
+    "negative_ttl": "60s"
+  },
+  "log": {
+    "level": "info",
+    "format": "json"
+  }
+}

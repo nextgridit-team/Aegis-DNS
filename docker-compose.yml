@@ -1,0 +1,87 @@
+# Aegis DNS — compose deployment.
+#
+# Two services, one named volume, no external service required to come up:
+#
+#   resolver    the data plane, published on 53/udp + 53/tcp
+#   aegisd      the management plane, REST under /api/v1/, published on 8080
+#
+# The isolation property is structural, not a setting: the resolver has no call path into
+# aegisd and no dependency on it (there is deliberately no depends_on from resolver to
+# aegisd). Both share only the `aegis-state` volume, mounted read-only in the resolver,
+# holding the SQLite database (aegisd's) and the snapshot directory (written by aegisd,
+# polled and read by the resolver). Stop aegisd and resolution keeps answering from the
+# last generation it published. Note the limit of the word "isolation": the two services
+# are on the same compose network, so this is a separation of call paths and dependencies,
+# not network-level isolation.
+#
+# Credentials: nothing is baked in. The bootstrap token is minted once, inside the
+# container, and written to a path the caller names (deploy/bootstrap.sh --token-file).
+# AEGIS_TOKEN_PEPPER is passed through from the caller's environment when set, and aegisd
+# reads it from the environment itself; the repo and this file hold no secret.
+#
+# Pins: the image build args fall back to tags so a bare `docker compose up` works, but the
+# authoritative tag+digest pair lives in make/vars.mk. `make compose-build` passes it, and
+# that is the build a review should quote.
+name: aegis-dns
+
+services:
+  resolver:
+    image: aegis-dns-resolver:${AEGIS_TAG:-dev}
+    build:
+      context: .
+      target: resolver
+      args:
+        GO_IMAGE: ${GO_IMAGE:-golang:1.27.4}
+        RUNTIME_IMAGE: ${RUNTIME_IMAGE:-gcr.io/distroless/static-debian12:nonroot}
+    command: ["-config", "/etc/aegis/resolver.json"]
+    ports:
+      - "${AEGIS_DNS_PORT:-53}:53/udp"
+      - "${AEGIS_DNS_PORT:-53}:53/tcp"
+    volumes:
+      # Read-only: the data plane reads the published generation and never writes state.
+      # A resolver that could write here could corrupt the handoff it depends on.
+      - aegis-state:/var/lib/aegis-dns:ro
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      # Binding :53 as uid 65532 needs this and only this.
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    # No healthcheck: aegis-dns exposes no liveness or readiness surface, so any probe
+    # available in this image would be "process up" wearing a healthcheck's name. The proof
+    # is a DNS query, which the smoke stack in deploy/smoke/ lets you make yourself. A
+    # health endpoint in the data plane is a finding, not something packaging may invent.
+
+  aegisd:
+    image: aegis-dns-management:${AEGIS_TAG:-dev}
+    build:
+      context: .
+      target: control
+      args:
+        GO_IMAGE: ${GO_IMAGE:-golang:1.27.4}
+        RUNTIME_IMAGE: ${RUNTIME_IMAGE:-gcr.io/distroless/static-debian12:nonroot}
+    # 0.0.0.0 so the published port works. That does NOT open the bootstrap path: the
+    # one-time token issue checks the request's source address, and a caller arriving
+    # through the published port comes from the docker bridge gateway, not loopback.
+    # deploy/bootstrap.sh is the loopback client (docker compose exec).
+    command:
+      - "-addr=0.0.0.0:8080"
+      - "-db=/var/lib/aegis-dns/aegis.db"
+      - "-snapshot-dir=/var/lib/aegis-dns/snapshots"
+    ports:
+      - "${AEGIS_API_PORT:-8080}:8080"
+    volumes:
+      - aegis-state:/var/lib/aegis-dns
+    environment:
+      # Pass-through only: unset in the caller's environment means unset in the container.
+      # aegisd reads AEGIS_TOKEN_PEPPER itself (cmd/aegisd -token-pepper default).
+      - AEGIS_TOKEN_PEPPER
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  aegis-state:

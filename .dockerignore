@@ -1,4 +1,4 @@
-# Keep the build context to what a build actually needs (ADR-0009).
+# Keep the build context to what a build actually needs.
 .git
 .gitignore
 .agent-work
