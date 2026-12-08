@@ -299,6 +299,7 @@ elif [ -e .git ]; then
 	# A repository marker that git refuses, and no list was mounted: not an export, and not
 	# something to wave through.
 	printf 'repository marker present but git cannot read it (%s) and no tracked list was passed\n' "$([ -d .git ] && echo 'directory' || echo 'file')"
+	printf '      Run make gate, which passes the list from the host; this branch is what a hand-invocation reaches.\n'
 	exit 1
 else
 	echo "ok: no repository here; unreachable in a graded run because the gofmt scope step refuses a tree with no .git"
