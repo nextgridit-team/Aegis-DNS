@@ -127,12 +127,13 @@ func (c *Client) Path() string { return c.path }
 // Answered is how many requests produced an observation the caller could use, published so that a
 // reader of the stats route and a reader of this package think in the same set of names.
 //
-// Answered and Failed are exclusive: a request produced an observation or it did not. Dropped is not
-// a third exclusive outcome - it counts answers that arrived and could not be used, one per answer,
-// so it can move beside Answered (a stale answer discarded before the honest one arrived moves both)
-// and beside Failed (a refusal whose reply never left). The one request that moves neither Answered
-// nor Failed is one whose every answer was unusable and which then received a refusal: it is filed
-// under Dropped alone, because an answer did arrive and it was not this request's.
+// Answered and Failed are exclusive: a request produced an observation or it did not. Failed and
+// Dropped are exclusive too, and for the same reason at the other end: once anything arrived for a
+// request, that request is filed as having had an answer, so it never also counts as nothing having
+// been reachable - the `unusable` guard below is what keeps that true. Dropped therefore sits beside
+// Answered and never beside Failed: it counts answers that arrived and could not be used, one per
+// answer, so a request that discarded a stale answer and then read the honest one moves both counters
+// while a request with no usable answer at all moves Dropped alone.
 func (c *Client) Answered() uint64 { return c.answered.Load() }
 
 // Failed is how many requests produced no observation, for any reason that is not an answer: the

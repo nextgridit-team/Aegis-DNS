@@ -65,8 +65,9 @@ type Stats struct {
 	// handoff. VerifyAnswered counts probes that produced an observation; VerifyFailed counts
 	// probes that produced none (no resolver, no answer in time, a refusal, a deadline that passed
 	// before the engine answered); VerifyDropped counts answers that arrived and could not be used
-	// (a stale id, a record this build cannot read). The first two are exclusive; VerifyDropped
-	// counts answers rather than probes, so it can move beside either. All three come from the
+	// (a stale id, a record this build cannot read). Answered and Failed are exclusive, and
+	// VerifyDropped is exclusive with Failed too - a probe whose answers arrived is filed as having
+	// had one - so it moves beside Answered and never beside VerifyFailed. All three come from the
 	// probe client rather than from the resolver, so
 	// they are this process's view of the channel, not the resolver's own counters. Without them
 	// "no policy was ever probed" and "no policy could be probed" are the same visible state — a
