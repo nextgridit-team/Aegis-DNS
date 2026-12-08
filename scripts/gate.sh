@@ -48,8 +48,10 @@ GATE_IMAGE_ID="${GATE_IMAGE_ID:-unknown (not passed by make gate)}"
 # present is a partial tree and the gate fails rather than choosing a mode.
 # Three internal sources feed the two fixtures: Appendix R and the ledger for the route table, the
 # parity audit and the ledger for the audit fixture. The rule is all-or-none: all three present means
-# an internal tree and the drift check runs; none means an exported tree and it says NOT RUN naming
-# what is unchecked; anything in between is a broken tree and the gate fails.
+# an internal tree and the drift check runs; none means an exported tree and it says NOT RUN;
+# anything in between is a broken tree and the gate fails. The exported line names the sources by
+# role rather than by path, because a published gate prints it and those paths point at internal
+# documents a public reader cannot have (docs/building.md, "The published vocabulary check").
 drift_inputs=0
 if [ -e docs/service-interfaces.md ]; then
 	drift_inputs=$((drift_inputs + 1))
@@ -67,7 +69,7 @@ case "$drift_inputs" in
 	;;
 0)
 	GATE_MODE=public
-	GATE_MODE_LINE="gate tree: public  (docs/service-interfaces.md, docs/lanes/CONTRACT-VERSION.md and docs/lanes/PARITY-AUDIT.md absent; drift check NOT RUN)"
+	GATE_MODE_LINE="gate tree: public  (contract sources absent; drift check NOT RUN)"
 	;;
 *)
 	GATE_MODE=partial
@@ -318,18 +320,22 @@ go vet ./...
 export DNS_TEST_TAIL_LOG="$GATE_LOG/go-test-race.log"
 run "go-test-race" go test ./... -race -count=1
 
-# The identifier ratchet (docs/lanes/LOOP.md): per-file counts of ruling references (Dnn, ADR-nnnn)
-# under the shipped paths are pinned; a count that RISES fails, a count that FALLS is allowed. It
-# runs in both tree modes, because its scope is shipped paths rather than internal documents — an
-# exported tree has the same cmd/, internal/, docs/openapi.json and docs/building.md, so the same
-# pin covers the same surface without needing a manifest. A missing fixture is a failure: a ratchet
-# that cannot find its pin has not measured anything.
+# The published vocabulary check, in two rules over one surface (docs/building.md, "The published
+# vocabulary check"). The prohibition - review identifiers, lane-log names and references into the
+# internal lane directory - is absolute and costs a text scan; a single hit fails, and every hit is
+# printed. The ratchet is unchanged: per-file counts of ruling references (Dnn, ADR-nnnn) under the
+# shipped paths are pinned; a count that RISES fails, a count that FALLS is allowed once the pin is
+# regenerated. Both run in both tree modes, because the surface is shipped paths rather than
+# internal documents - an exported tree has the same cmd/, internal/, docs/openapi.json and
+# docs/building.md, so the same pin and the same prohibition cover the same surface without needing
+# a manifest. A missing fixture is a failure: a ratchet that cannot find its pin has not measured
+# anything.
 if [ ! -e docs/public-contract/vocabulary-ratchet.json ]; then
-	step "vocabulary ratchet"
+	step "vocabulary"
 	printf 'FAIL: docs/public-contract/vocabulary-ratchet.json is missing; the ratchet has no pin. Regenerate with make contract-fixture in an internal tree.\n'
 	exit 1
 fi
-run "vocabulary ratchet" go run ./cmd/contractgen -vocab-check docs/public-contract/vocabulary-ratchet.json
+run "vocabulary" go run ./cmd/contractgen -vocab-check docs/public-contract/vocabulary-ratchet.json
 
 run "golangci-lint" golangci-lint run ./...
 

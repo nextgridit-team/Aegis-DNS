@@ -6,7 +6,8 @@ does not decide the result.
 ## `make gate` is the only accepted evidence
 
 `make gate` runs, in one container: gofmt over the module's Go files, `go build ./...`,
-`go vet ./...`, `go test ./... -race -count=1`, and `golangci-lint run ./...`. An internal checkout
+`go vet ./...`, `go test ./... -race -count=1`, the published vocabulary check (below), and
+`golangci-lint run ./...`. An internal checkout
 also checks that the public route fixture is current; a public checkout cannot (see "Two tree
 modes" below) and says so. A host `go test` or a green CI run of a different shape is not a
 substitute. Add `-race` results only from this invocation.
@@ -17,7 +18,10 @@ The gate derives its mode from the files present and prints it at the top of the
 the environment block, so you can tell what it checked before reading any result:
 
     gate tree: internal (contract sources present; drift check enabled)
-    gate tree: public  (docs/service-interfaces.md, docs/lanes/CONTRACT-VERSION.md and docs/lanes/PARITY-AUDIT.md absent; drift check NOT RUN)
+    gate tree: public  (contract sources absent; drift check NOT RUN)
+
+The public line names the sources by role rather than by path on purpose: this is a published
+gate printing it, and those paths point at internal documents a public reader cannot have.
 
 An **internal** checkout carries the contract document and the engine contract ledger, so the
 fixture can be regenerated and compared. A **public** checkout does not carry them, so
@@ -39,6 +43,35 @@ In an internal checkout, `make contract-fixture` regenerates the file from the c
 and the gate fails if the committed fixture differs from a fresh generation. `make contract-fixture`
 is internal-only: the sources do not ship, so in a public checkout the target says so and exits
 non-zero.
+
+## The published vocabulary check
+
+A published file carries no internal process vocabulary: a public reader cannot open a review
+record, a lane log or an internal ledger, so a file that names one is citing a document they
+cannot have. The gate enforces that in two rules over **one surface**, and the surface is stated
+here because both rules must agree on what they grade.
+
+The surface is the filesystem under the shipped paths: everything under `cmd/` and `internal/`,
+plus `docs/openapi.json` and this file. It is not a manifest and not the git index, because the
+public manifest is not readable from inside the repository and an exported tree has no manifest at
+all. Both tree modes have those two trees and those two files, so the same surface is graded in
+both, and nothing here reads an internal document or needs one to exist.
+
+1. **Forbidden, with no allowance.** A review identifier (the `REVIEW-` prefix followed by a
+   number), a lane-log name, or a reference into the internal lane directory fails the gate on a
+   single hit. The failure names the file, the line and the token, and one run prints every hit
+   rather than the first, because a gate that reports one violation per run costs a cycle per
+   violation. There is no path exemption: the only files a reader would want exempt are internal
+   documents, and they are not on the surface at all.
+2. **Ratcheted.** Ruling references (`Dnn`, `ADR-nnnn`) are usually a parenthesis after a sentence
+   that already states the rule, and no grep can tell that from a citation the sentence depends on.
+   So they are counted per file against `docs/public-contract/vocabulary-ratchet.json`: a count
+   that rises fails, and a count that falls also fails until the pin is regenerated in the same
+   change, so the lower number becomes the new floor.
+
+`make contract-fixture` regenerates the pin; do not edit it by hand. The pin is a count, not an
+allowance: a forbidden token is never counted, so the two rules cannot be played against each
+other.
 
 ## Running the stack
 

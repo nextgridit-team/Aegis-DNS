@@ -22,13 +22,16 @@
 //
 // Usage (internal tree only; the exported tree ships the fixture, not the inputs):
 //
-//	go run ./cmd/contractgen \
-//	  -contract docs/service-interfaces.md \
-//	  -version-file docs/lanes/CONTRACT-VERSION.md \
-//	  -out docs/public-contract/route-table.json
+//	make contract-fixture
 //
-// `make contract-fixture` runs exactly that; the gate regenerates to a temp file and fails on
-// any difference.
+// which runs
+//
+//	go run ./cmd/contractgen -contract docs/service-interfaces.md \
+//	  -version-file <the contract ledger> -out docs/public-contract/route-table.json
+//
+// The ledger's path is spelled in the Makefile, not here: this file ships and the ledger does not,
+// so naming it in a published comment would point a public reader at a document they cannot have.
+// The gate regenerates to a temp file and fails on any difference.
 package main
 
 import (

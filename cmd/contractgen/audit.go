@@ -2,7 +2,7 @@ package main
 
 // The parity-audit fixture: the route↔tool mapping in a form that ships.
 //
-// The mapping lives in the internal audit document (docs/lanes/PARITY-AUDIT.md), which is process
+// The mapping lives in the internal audit document, which is process
 // record and is not published. internal/mcp's parity test needs the mapping to exist at run time in
 // an exported tree and this project refuses skips, so the same facts are generated here into
 // docs/public-contract/parity-audit.json: one row per Appendix R route (with the tool that serves

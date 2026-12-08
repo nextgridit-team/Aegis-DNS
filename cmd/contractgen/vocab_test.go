@@ -217,3 +217,174 @@ func TestRatchetMissingPinIsAFailure(t *testing.T) {
 		t.Fatalf("error %q does not say why a missing pin is fatal", err)
 	}
 }
+
+// --- rule 1: the hard prohibition ---------------------------------------------------------------
+//
+// The tokens these tests plant are assembled at run time for the reason ref() exists: this file
+// ships, it is inside the surface rule 1 grades, and a literal would make the checker fail itself.
+
+// hitLines renders hits as the gate prints them.
+func hitLines(hits []vocabHit) string {
+	out := make([]string, 0, len(hits))
+	for _, h := range hits {
+		out = append(out, h.String())
+	}
+	return strings.Join(out, "\n")
+}
+
+// TestForbiddenFailsOnReviewIdentifier is the token that reached an export review: a test comment
+// citing which review asked for it. The message must name the file, the line, the token and the
+// rule, and the file count must show what the scan looked at.
+func TestForbiddenFailsOnReviewIdentifier(t *testing.T) {
+	root := scratchTree(t, map[string]string{
+		"cmd/keep/main.go": "package main\n\n// the evidence " + ref("REVIEW-", "146") + " asked for.\n",
+	})
+	hits, scanned, err := scanForbidden(root)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	want := "cmd/keep/main.go:3: " + ref("REVIEW-", "146") + " - forbidden by the published vocabulary rule: internal process vocabulary never ships"
+	if got := hitLines(hits); got != want {
+		t.Fatalf("hit = %q, want %q", got, want)
+	}
+	if scanned != 4 {
+		t.Fatalf("scanned %d files, want 4 (the scope's two trees and two docs files)", scanned)
+	}
+}
+
+// TestForbiddenFailsOnLaneLog: a lane-log name is the same class of citation as a review number.
+func TestForbiddenFailsOnLaneLog(t *testing.T) {
+	root := scratchTree(t, map[string]string{
+		"internal/keep/a.go": "package keep\n\n// planned in " + ref("CODER", "-LOG") + ", entry 12.\n",
+	})
+	hits, _, err := scanForbidden(root)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	want := "internal/keep/a.go:3: " + ref("CODER", "-LOG") + " - forbidden by the published vocabulary rule: internal process vocabulary never ships"
+	if got := hitLines(hits); got != want {
+		t.Fatalf("hit = %q, want %q", got, want)
+	}
+}
+
+// TestForbiddenFailsOnLanePath: a path into the internal lane directory points a public reader at
+// a document they cannot have. The message prints the directory prefix, which is what a reader of
+// the rule recognises.
+func TestForbiddenFailsOnLanePath(t *testing.T) {
+	root := scratchTree(t, map[string]string{
+		"internal/keep/a.go": "package keep\n\n// read the ledger at " + ref("docs/", "lanes/") + "CONTRACT-VERSION.md.\n",
+	})
+	hits, _, err := scanForbidden(root)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	want := "internal/keep/a.go:3: " + ref("docs/", "lanes/") + " - forbidden by the published vocabulary rule: internal process vocabulary never ships"
+	if got := hitLines(hits); got != want {
+		t.Fatalf("hit = %q, want %q", got, want)
+	}
+}
+
+// TestForbiddenReportsEveryHit: one run must list every hit in every file. A gate that stops at the
+// first violation charges a full cycle per violation, and the six-file review this rule came from
+// is exactly what that costs.
+func TestForbiddenReportsEveryHit(t *testing.T) {
+	root := scratchTree(t, map[string]string{
+		"cmd/keep/main.go":   "// " + ref("REVIEW-", "146") + "\n// " + ref("REVIEW-", "147") + "\npackage main\n",
+		"internal/keep/a.go": "package keep\n\n// " + ref("CODER", "-LOG") + "\n",
+	})
+	hits, _, err := scanForbidden(root)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if len(hits) != 3 {
+		t.Fatalf("hits = %d, want 3:\n%s", len(hits), hitLines(hits))
+	}
+	joined := hitLines(hits)
+	for _, want := range []string{
+		"cmd/keep/main.go:1: " + ref("REVIEW-", "146"),
+		"cmd/keep/main.go:2: " + ref("REVIEW-", "147"),
+		"internal/keep/a.go:3: " + ref("CODER", "-LOG"),
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("report does not name %q:\n%s", want, joined)
+		}
+	}
+}
+
+// TestForbiddenIsSilentOnACleanTree: no hits, no error, and a file count, so silence is never the
+// only evidence that the scan ran.
+func TestForbiddenIsSilentOnACleanTree(t *testing.T) {
+	root := scratchTree(t, map[string]string{
+		"cmd/keep/main.go": "package main\n\n// A sentence that states the rule, with no citation.\n",
+	})
+	hits, scanned, err := scanForbidden(root)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if len(hits) != 0 {
+		t.Fatalf("a clean tree produced hits: %s", hitLines(hits))
+	}
+	if scanned != 4 {
+		t.Fatalf("scanned %d files, want 4", scanned)
+	}
+}
+
+// TestForbiddenNeedsNoLaneDirectory is the exported-tree property. An exported tree carries no lane
+// directory, and the scratch tree does not create one, so this asserts both halves: the check runs
+// clean without it, and it never stats it.
+func TestForbiddenNeedsNoLaneDirectory(t *testing.T) {
+	root := scratchTree(t, nil)
+	if _, err := os.Stat(filepath.Join(root, ref("docs/", "lanes/"))); !os.IsNotExist(err) {
+		t.Fatalf("the scratch tree has a lane directory (%v); the exported-tree shape is not being tested", err)
+	}
+	hits, scanned, err := scanForbidden(root)
+	if err != nil {
+		t.Fatalf("the check needs an internal directory that an exported tree does not have: %v", err)
+	}
+	if len(hits) != 0 || scanned != 4 {
+		t.Fatalf("hits = %v, scanned = %d; want none over 4 files", hits, scanned)
+	}
+}
+
+// TestForbiddenTokensAreNotCounted keeps the two rules apart in the direction that matters: a
+// forbidden token must not move the ratchet, or the pin would start describing two different
+// things and a planted review number could be "paid for" by deleting a ruling reference.
+func TestForbiddenTokensAreNotCounted(t *testing.T) {
+	root := scratchTree(t, map[string]string{
+		"cmd/keep/main.go": "package main\n\n// " + ref("REVIEW-", "146") + " and " + ref("CODER", "-LOG") + " and " + ref("docs/", "lanes/") + "x.md\n",
+	})
+	files, total, err := scanVocabulary(root)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if total != 0 || len(files) != 0 {
+		t.Fatalf("forbidden tokens moved the ratchet: total %d, files %v", total, files)
+	}
+}
+
+// TestForbiddenCheckerSourceIsClean: the checker ships and lives inside the surface it grades, so
+// its own source must pass it. This is the test that keeps the next editor of this package from
+// writing the tokens out as literals and failing the gate they were adding a rule to. It reads
+// this package's own files rather than the whole surface on purpose: the whole surface is the
+// gate's job, and a test that graded it here would fail the race step before the vocabulary step
+// could name the file it found.
+func TestForbiddenCheckerSourceIsClean(t *testing.T) {
+	names, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatalf("glob: %v", err)
+	}
+	if len(names) == 0 {
+		t.Fatal("no Go files found; the working directory is not the package")
+	}
+	var hits []vocabHit
+	for _, name := range names {
+		body, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		hits = append(hits, scanBody(name, body)...)
+	}
+	if len(hits) != 0 {
+		t.Fatalf("this package fails the check it defines:\n%s", hitLines(hits))
+	}
+}

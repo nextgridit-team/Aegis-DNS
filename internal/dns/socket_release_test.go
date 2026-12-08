@@ -33,11 +33,11 @@ func rebindPort(proto Protocol, addr string) error {
 	return nil
 }
 
-// TestShutdownReleasesListeningSockets is the evidence REVIEW-142 said a drain overrun
-// did not have: that the path which reports failure does not leave the listening socket
-// bound. The binary turns an overrun into exit 1, and the operator's next act is a restart
-// on the same port; a shutdown that reports failure while still holding the port turns a
-// reported failure into an unbindable restart.
+// TestShutdownReleasesListeningSockets is the evidence an earlier drain fix did not have:
+// that the path which reports failure does not leave the listening socket bound. The binary
+// turns an overrun into exit 1, and the operator's next act is a restart on the same port; a
+// shutdown that reports failure while still holding the port turns a reported failure into an
+// unbindable restart.
 //
 // Assertions, in the order they discriminate:
 //
