@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -69,6 +70,43 @@ type CompileResult struct {
 	// did not move; it never means nothing was written.
 	Repaired bool        `json:"repaired,omitempty"`
 	Sources  []SourceRef `json:"sources,omitempty"`
+}
+
+// ErrRefused reports that a compile ran and declined to publish: the candidate was built and
+// rejected, so nothing was written and the data plane still serves the previous generation. It
+// exists because a caller that only reads the error return cannot tell that outcome from a
+// publication, and that difference is the whole point of returning it.
+var ErrRefused = errors.New("ingest: publication refused")
+
+// Refusal reports a refused compile as the failure it is, nil when the compile did not refuse.
+// A caller asking "does the data plane now reflect the policy table?" must consult this as well
+// as the error: Compile's non-error outcomes are a written generation, an identical one already
+// current, and a refusal, and only the first two mean the expiry reached the resolver.
+func (r CompileResult) Refusal() error {
+	if r.Refused == "" {
+		return nil
+	}
+	return &refusedError{reason: r.Refused}
+}
+
+// refusedError carries the compiler's own reason, which names the silent feed: an operator
+// reading the log gets the feed to sync, not just "refused".
+type refusedError struct{ reason string }
+
+func (e *refusedError) Error() string { return "ingest: publication refused: " + e.reason }
+func (e *refusedError) Unwrap() error { return ErrRefused }
+
+// CompileAndReport compiles one generation and reports the outcome as the yes/no answer a
+// background publisher needs: nil means the data plane will see the table as it now stands, and
+// every other outcome -- a busy directory, an unwritable snapshot, a refusal, a loader that
+// would not accept the candidate -- is an error. It is the one place the three-way compile
+// outcome is collapsed to two, so a caller cannot accidentally treat a refusal as a publication.
+func (c *Compiler) CompileAndReport(ctx context.Context) error {
+	res, err := c.Compile(ctx)
+	if err != nil {
+		return err
+	}
+	return res.Refusal()
 }
 
 // BuildRules turns every feed's stored entries into rules.
@@ -193,7 +231,7 @@ func (c *Compiler) BuildRules(ctx context.Context) ([]policy.Rule, []SourceRef, 
 // (D64): a sequence is order-dependent by construction, so it would fail the reverse-order
 // determinism this compiler exists to guarantee. What the criterion wanted — a globally unique,
 // source-scoped, stable ID — a content digest gives without a counter. Do not "fix" this back
-// to a counter; the milestone text that asked for one has been amended.
+// to a counter; the requirement that asked for one has been withdrawn.
 func ruleID(rule policy.Rule) (string, error) {
 	id, err := policy.RuleID(rule)
 	if err != nil {

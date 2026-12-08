@@ -88,6 +88,8 @@ func dispatch(ctx context.Context, c *client, resource string, args []string, g 
 		return cmdQuery(ctx, c, args, g)
 	case "audit":
 		return cmdAudit(ctx, c, args, g)
+	case "drill":
+		return cmdDrill(ctx, c, args, g)
 	case "status":
 		return cmdStatus(ctx, c)
 	case "health":
@@ -144,6 +146,7 @@ Resources:
   policy list|get|create|update|delete|preview|revert
   query list|get                  recorded query history
   audit list|get|verify           the append-only actor log
+  drill                           run the incident-response drill against a scratch instance
   status                          engine + generation in one read
   health | ready                  liveness and readiness
 

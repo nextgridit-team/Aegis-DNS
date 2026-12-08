@@ -6,7 +6,7 @@
 // transaction, and every reader sees the same order because seq is the chain order.
 //
 // Contract: docs/service-interfaces.md § package audit (v1.0.50). Scope and Route are
-// additive fields required by ruling D68(e): an agent's authority is an auditable fact, so
+// additive fields required by D68(e): an agent's authority is an auditable fact, so
 // an entry names the scope it used and the transport route it arrived on, not only the
 // action it performed.
 package audit

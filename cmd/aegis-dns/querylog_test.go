@@ -41,7 +41,7 @@ func (b *lockedBuffer) String() string {
 // resolved tag and the upstream, which is what makes a per-tag routing proof readable.
 func TestQueryLogWritesTheTagAndUpstream(t *testing.T) {
 	var buf lockedBuffer
-	q := newQueryLog(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})), 8)
+	q := newQueryLog(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})), 8, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go q.Run(ctx)
@@ -78,7 +78,7 @@ func TestQueryLogWritesTheTagAndUpstream(t *testing.T) {
 // the queue is the oldest and the order is never changed. Run is deliberately not started,
 // which is the full-buffer state.
 func TestQueryLogDropsTheNewestRatherThanBlocks(t *testing.T) {
-	q := newQueryLog(slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), 1)
+	q := newQueryLog(slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), 1, nil)
 	done := make(chan struct{})
 	go func() {
 		for i := 0; i < 10; i++ {

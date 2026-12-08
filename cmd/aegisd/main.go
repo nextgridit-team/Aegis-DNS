@@ -19,11 +19,17 @@ import (
 	"github.com/nextgridit-team/aegis-dns/internal/api"
 	"github.com/nextgridit-team/aegis-dns/internal/app"
 	"github.com/nextgridit-team/aegis-dns/internal/auth"
+	"github.com/nextgridit-team/aegis-dns/internal/config"
 	"github.com/nextgridit-team/aegis-dns/internal/events"
 	"github.com/nextgridit-team/aegis-dns/internal/events/feedbridge"
+	"github.com/nextgridit-team/aegis-dns/internal/expirysweep"
 	"github.com/nextgridit-team/aegis-dns/internal/ingest"
 	"github.com/nextgridit-team/aegis-dns/internal/mcp"
+	"github.com/nextgridit-team/aegis-dns/internal/querylog"
+	"github.com/nextgridit-team/aegis-dns/internal/querylog/drain"
 	"github.com/nextgridit-team/aegis-dns/internal/storage"
+	"github.com/nextgridit-team/aegis-dns/internal/unixgram"
+	"github.com/nextgridit-team/aegis-dns/internal/verify"
 )
 
 // compilerVersion is provenance stamped into generations this build publishes. It is not a
@@ -59,10 +65,43 @@ func run() error {
 		eventCap   = flag.Int("event-capacity", events.DefaultCapacity, "event retrieval window, in events")
 		staleEvery = flag.Duration("stale-interval", feedbridge.DefaultInterval,
 			"how often the stale emitter is evaluated and its verdicts published")
+		expiryEvery = flag.Duration("expiry-interval", config.Default().Limits.ExpirySweepInterval,
+			"how often expired temporary policies are announced as policy.expired")
+
+		// The management plane's end of the query-log handoff. The resolver sends; this binds,
+		// so an empty path here means no query log is being received at all.
+		queryLogSocket = flag.String("query-log-socket", config.Default().DNS.QueryLogSocket,
+			"AF_UNIX datagram socket to receive query-log records on (empty = off)")
+		queryLogBuffer = flag.Int("query-log-buffer", querylog.DefaultBuffer,
+			"records buffered between the receiver and the query-log writer")
+
+		// The management plane's end of the verification channel: the resolver binds, this asks.
+		// An empty path means no probe can be made at all, which the API reports per probe rather
+		// than at start-up — aegisd must serve reads and writes even while the resolver restarts.
+		verifySocket = flag.String("verify-socket", config.Default().DNS.VerifySocket,
+			"AF_UNIX datagram socket the resolver answers policy probes on (empty = no verification)")
+		verifyTTL = flag.Duration("verify-timeout", verify.DefaultTimeout,
+			"how long one policy probe may wait for the resolver's answer")
 	)
 	flag.Parse()
 	if *snapDir == "" {
 		return fmt.Errorf("-snapshot-dir is required")
+	}
+	// sockaddr_un carries 108 bytes including the NUL; a longer path fails at bind with EINVAL,
+	// which reads like a kernel bug rather than a typo. Say which it is — and ask the same
+	// function the config loader asks, because aegisd takes these paths from flags as well as
+	// from a config file, and the verification channel's bound is not the path alone: it is the
+	// path and the address its asker derives beside it. A raw length check here used to admit a
+	// 103-byte path whose requester address is 126 bytes, which the loader refuses and the kernel
+	// then refuses at bind in this process.
+	if err := unixgram.PathFits(*queryLogSocket); err != nil {
+		return fmt.Errorf("-query-log-socket %q: %w", *queryLogSocket, err)
+	}
+	if err := unixgram.VerificationPathFits(*verifySocket); err != nil {
+		return fmt.Errorf("-verify-socket %q: %w", *verifySocket, err)
+	}
+	if *verifyTTL <= 0 {
+		return fmt.Errorf("-verify-timeout must be positive, got %s", *verifyTTL)
 	}
 
 	logger := newLogger(*logLevel)
@@ -92,7 +131,51 @@ func run() error {
 	bus := events.NewBus(*eventCap)
 	defer bus.Close()
 
-	services, err := app.New(app.Deps{
+	// The query-log handoff, management side: bind, receive into a bounded buffer, and let the
+	// drainer write query_log a batch per transaction. A bind failure is fatal — a management
+	// plane that cannot receive the log has no query log, and a silent one would show up a day
+	// later as Stats answering zeros.
+	var queryLogDropped func() int64
+	if *queryLogSocket != "" {
+		rcvr, err := querylog.Listen(*queryLogSocket, *queryLogBuffer, logger)
+		if err != nil {
+			// Fatal, not silent: no bind means no query log at all, and an operator who asked
+			// for one must hear about it at startup rather than find an empty table later.
+			return fmt.Errorf("%w (check that the directory exists and this process may write it, or pass -query-log-socket)", err)
+		}
+		defer func() { _ = rcvr.Close() }()
+		go rcvr.Run(ctx)
+		go drain.Run(ctx, drain.Options{
+			Sink:     rcvr.Sink(),
+			Recorder: store,
+			Batch:    drain.DefaultBatch,
+			Flush:    drain.DefaultFlush,
+			Deadline: drain.DefaultDeadline,
+			Log:      logger,
+		})
+		queryLogDropped = func() int64 { return int64(rcvr.Sink().Dropped()) }
+		logger.Info("query log ingest", "socket", *queryLogSocket, "buffer", *queryLogBuffer)
+	}
+
+	// The verification channel, management side. A bind failure of this process's own address is
+	// fatal (it is this process's own volume), but a resolver that is not there is not: an absent
+	// engine has to be a per-probe failure with a counter, because aegisd must keep serving while
+	// aegis-dns restarts, and a start-up check here would only prove the two started in some order.
+	var prober *verify.Client
+	var verifyCounters func() (failed, dropped int64)
+	if *verifySocket != "" {
+		prober, err = verify.NewClient(*verifySocket, *verifyTTL, logger)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = prober.Close() }()
+		verifyCounters = func() (int64, int64) {
+			return int64(prober.Failed()), int64(prober.Dropped())
+		}
+		logger.Info("verification channel", "socket", *verifySocket, "timeout", verifyTTL.String())
+	}
+
+	deps := app.Deps{
 		Feeds:              store,
 		Policies:           store,
 		Audit:              store,
@@ -111,7 +194,13 @@ func run() error {
 		Now:                now,
 		CompilerVersion:    *compiler,
 		BootstrapLocalOnly: *localBoot,
-	})
+		QueryLogDropped:    queryLogDropped,
+		VerifyCounters:     verifyCounters,
+	}
+	if prober != nil {
+		deps.Prober = prober
+	}
+	services, err := app.New(deps)
 	if err != nil {
 		return err
 	}
@@ -126,6 +215,24 @@ func run() error {
 		Log:      logger,
 	}
 	go bridge.Run(ctx)
+
+	// Expiry is announced, never enacted in the lifecycle columns: the sweep publishes
+	// policy.expired once per expired temporary row and records the marker, and the row still
+	// reads active because `state` has exactly one writer and this is not it.
+	//
+	// The enforcement half: once the marker is about to be written, the data plane has
+	// to stop serving the policy, so the sweep asks the service layer for one new generation
+	// per tick. Without that request an expired row would be announced forever and enforced
+	// forever, which is the finding this wiring closes.
+	sweeper := &expirysweep.Sweeper{
+		Store:       store,
+		Bus:         bus,
+		Republisher: app.NewRepublisher(deps),
+		Interval:    *expiryEvery,
+		Now:         now,
+		Log:         logger,
+	}
+	go sweeper.Run(ctx)
 
 	handler := api.New(services, logger)
 	srv := &http.Server{

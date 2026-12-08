@@ -220,9 +220,9 @@ type roundOutcome struct {
 }
 
 // decideLoss applies D73(a): a loss buys exactly one confirmatory round, and only a clean repeat is
-// tolerated. The four cases are all reachable in a table, which is the point — the reviewer could
-// not force the tolerated one with 16 spinners, and a path that only exists when a host misbehaves
-// is a path nobody has tested.
+// tolerated. The four cases are all reachable in a table, which is the point — the tolerated one
+// could not be forced from outside with 16 spinners, and a path that only exists when a host
+// misbehaves is a path nobody has tested.
 //
 // "Clean then loss" cannot happen by construction (the confirmatory round only runs after a loss),
 // so it is treated as a FAILURE rather than ignored: if it ever occurs, the caller's sequencing is

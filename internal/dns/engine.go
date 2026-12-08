@@ -51,7 +51,7 @@ type Resolution struct {
 	Elapsed    time.Duration `json:"elapsed"`
 	// Detail is a one-clause, machine-readable explanation of a resolution that is
 	// NOT a verdict on a live set: non-empty only when no generation is published, and
-	// then it is DetailNotPublished (ruling D16(b)). A real verdict never sets it, so
+	// then it is DetailNotPublished (D16(b)). A real verdict never sets it, so
 	// Action=allow with an empty Detail is an allowed name, and Action=allow with
 	// Detail="not_published" is D13's answer-path fallback — consult Status.Published
 	// before treating it as a decision.
@@ -82,6 +82,12 @@ type Verification struct {
 	OK         bool          `json:"ok"`
 	ProbedAt   time.Time     `json:"probed_at"`
 	Detail     string        `json:"detail,omitempty"`
+	// Rcode is the response code the probe would answer with (contract 1.0.63):
+	// EnforcementStatus.Observed carries it to the client, so a "verified blocking" claim
+	// shows its evidence instead of asserting it. There are no Answers: a probe pushes a
+	// pattern through the evaluator and never contacts an upstream, so it cannot observe
+	// addresses and will not invent them.
+	Rcode int `json:"rcode"`
 }
 
 // Engine is the management plane's control handle on the data plane. It never runs
@@ -374,14 +380,18 @@ func (e *Engine) Reload(ctx context.Context) (uint64, error) {
 	return res.Generation, res.Err
 }
 
-// Verify probes the live rule table for each pattern and reports the observed
-// action. This is the mechanism behind EnforcementVerifiedBlocking (ADR-0008): it
-// pushes each pattern through the same decision function the listener uses.
-func (e *Engine) Verify(ctx context.Context, patterns []string, expected policy.Action) ([]Verification, error) {
+// Verify probes the live rule table for each pattern and reports the observed action.
+// This is the mechanism behind EnforcementVerifiedBlocking (ADR-0008): it pushes each
+// pattern through the same decision function the listener uses.
+//
+// It lives on the loader because the loader is the seam the management plane holds
+// (app.EngineView): a process that can only poll and read the current set can still probe,
+// and a probe that needed the whole engine would be unreachable from aegisd.
+func (l *Loader) Verify(ctx context.Context, patterns []string, expected policy.Action) ([]Verification, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	set := e.loader.Current()
+	set := l.Current()
 	if set == nil {
 		return nil, errors.New("dns: verify called before any compiled set was published")
 	}
@@ -403,6 +413,7 @@ func (e *Engine) Verify(ctx context.Context, patterns []string, expected policy.
 		// that blocks it is observed through the evaluator, not by scanning rules.
 		dec := policy.Evaluate(set, policy.MatchInput{QName: normaliseName(pattern), QType: 1, QClass: 1, Now: now})
 		v.Observed = dec.Action
+		v.Rcode = rcodeFor(dec.Action)
 		v.OK = dec.Action == expected
 		if !v.OK {
 			v.Detail = fmt.Sprintf("engine returned %s (rule %q)", dec.Action, dec.RuleID)
@@ -410,6 +421,11 @@ func (e *Engine) Verify(ctx context.Context, patterns []string, expected policy.
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+// Verify is the engine's face of Loader.Verify, kept so existing callers do not change.
+func (e *Engine) Verify(ctx context.Context, patterns []string, expected policy.Action) ([]Verification, error) {
+	return e.loader.Verify(ctx, patterns, expected)
 }
 
 // normaliseName lowercases a name and drops the trailing dot, which is the form

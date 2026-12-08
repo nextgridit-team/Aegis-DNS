@@ -22,7 +22,7 @@ import (
 //
 // A nil return means "nothing enforceable is loaded". What the accept path does in
 // that state is contract D13 and is deliberately NOT decided here: the branch exists
-// once (see Server.handle) and is not covered by an acceptance test until the ruling
+// once (see Server.handle) and is not covered by an acceptance test: the ordering
 // lands. Everything else — the transport, EDNS0, the in-flight bound, the TC retry —
 // behaves identically either way.
 type SetSource func() *policy.CompiledSet

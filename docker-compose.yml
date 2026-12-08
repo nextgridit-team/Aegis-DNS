@@ -1,18 +1,21 @@
 # Aegis DNS — compose deployment.
 #
-# Two services, one named volume, no external service required to come up:
+# Two services, two named volumes, no external service required to come up:
 #
 #   resolver    the data plane, published on 53/udp + 53/tcp
 #   aegisd      the management plane, REST under /api/v1/, published on 8080
 #
 # The isolation property is structural, not a setting: the resolver has no call path into
 # aegisd and no dependency on it (there is deliberately no depends_on from resolver to
-# aegisd). Both share only the `aegis-state` volume, mounted read-only in the resolver,
-# holding the SQLite database (aegisd's) and the snapshot directory (written by aegisd,
-# polled and read by the resolver). Stop aegisd and resolution keeps answering from the
-# last generation it published. Note the limit of the word "isolation": the two services
-# are on the same compose network, so this is a separation of call paths and dependencies,
-# not network-level isolation.
+# aegisd). They share two volumes and nothing else: `aegis-state`, mounted read-only in the
+# resolver, holding the SQLite database (aegisd's) and the snapshot directory (written by
+# aegisd, polled and read by the resolver); and `aegis-run`, holding one UNIX datagram socket
+# that aegisd binds and the resolver only sends to. The second is read-write in both because a
+# socket inode must be writable to connect to, and it is a one-way transport: nothing the
+# resolver writes there is state. Stop aegisd and resolution keeps answering from the
+# last generation it published, with the query log counted as dropped. Note the limit of the
+# word "isolation": the two services are on the same compose network, so this is a separation of
+# call paths and dependencies, not network-level isolation.
 #
 # Credentials: nothing is baked in. The bootstrap token is minted once, inside the
 # container, and written to a path the caller names (deploy/bootstrap.sh --token-file).
@@ -41,6 +44,11 @@ services:
       # Read-only: the data plane reads the published generation and never writes state.
       # A resolver that could write here could corrupt the handoff it depends on.
       - aegis-state:/var/lib/aegis-dns:ro
+      # Read-WRITE, and it has to be: the query-log socket lives here, and connecting to a
+      # UNIX socket requires write permission on the inode. Putting it in aegis-state (read-only
+      # here) would make every send fail to connect and leave the drop counter as the only thing
+      # working. The resolver writes nothing else on this volume.
+      - aegis-run:/run/aegis
     restart: unless-stopped
     read_only: true
     cap_drop:
@@ -71,10 +79,19 @@ services:
       - "-addr=0.0.0.0:8080"
       - "-db=/var/lib/aegis-dns/aegis.db"
       - "-snapshot-dir=/var/lib/aegis-dns/snapshots"
+      - "-query-log-socket=/run/aegis/querylog.sock"
     ports:
       - "${AEGIS_API_PORT:-8080}:8080"
     volumes:
       - aegis-state:/var/lib/aegis-dns
+      # The same run volume, read-write: this is the end that binds the query-log socket.
+      # Both containers run as the same nonroot uid (distroless 65532), so the resolver reaches
+      # the socket through its owner permission; a deployment that ran them as different uids
+      # would get EACCES on every send, which surfaces as dropped records, not as an error.
+      # The images ship /run/aegis owned by 65532, so a fresh volume inherits that owner from
+      # whichever service mounts it first. Without it Docker creates the mount point root:root
+      # and aegisd cannot bind — exit 1 on every start, under restart: unless-stopped, forever.
+      - aegis-run:/run/aegis
     environment:
       # Pass-through only: unset in the caller's environment means unset in the container.
       # aegisd reads AEGIS_TOKEN_PEPPER itself (cmd/aegisd -token-pepper default).
@@ -82,6 +99,12 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    # The image's healthcheck is readiness (`aegisctl ready`: store migrated, token issuable, a
+    # generation loadable), so this service is reported unhealthy until a first generation
+    # exists — `docker compose up --wait` exits 1 on a fresh stack until one has been published.
+    # That is the check doing its job; docs/building.md has the order that converges.
 
 volumes:
   aegis-state:
+  # The run volume: the query-log socket. aegisd binds it; the resolver only sends to it.
+  aegis-run:

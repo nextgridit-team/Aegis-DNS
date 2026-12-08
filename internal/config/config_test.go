@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,6 +13,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/nextgridit-team/aegis-dns/internal/unixgram"
 )
 
 // decode runs a document through the pipeline with a valid snapshot dir unless the
@@ -68,7 +71,7 @@ func TestUnknownKeyIsRejected(t *testing.T) {
 		t.Fatalf("field/reason = %q/%q", ve.Field, ve.Reason)
 	}
 
-	// The nested case the ruling names.
+	// The nested case: a misspelled field inside an upstream element, not only at the top level.
 	_, err = decode(t, `{"upstreams":[{"name":"u","address":"1.1.1.1:53","trasport":"udp","pool_size":1,"timeout":"1s","weight":1,"enabled":true}]}`)
 	if !errors.As(err, &ve) || ve.Field != "upstreams[0].trasport" || ve.Value != `"trasport"` {
 		t.Fatalf("field = %q, want upstreams[0].trasport", ve.Field)
@@ -78,6 +81,143 @@ func TestUnknownKeyIsRejected(t *testing.T) {
 	_, err = decode(t, `{"limits":{"max_inflight":"4096"}}`)
 	if !errors.As(err, &ve) || ve.Field != "limits.max_inflight" {
 		t.Fatalf("type mismatch = %v", err)
+	}
+}
+
+// TestVerifySocketIsValidatedLikeTheQueryLog: the verification socket is the query log's twin in
+// the other direction, so it gets the same shape rules — absolute, inside sockaddr_un — and one
+// rule the query log does not need, because one path must not carry both directions at once.
+func TestVerifySocketIsValidatedLikeTheQueryLog(t *testing.T) {
+	cases := []struct {
+		name  string
+		doc   string
+		field string
+		want  string
+	}{
+		{"relative", `{"dns":{"verify_socket":"run/aegis/verify.sock"}}`, "dns.verify_socket", "absolute"},
+		{"too long", `{"dns":{"verify_socket":"/run/aegis/` + strings.Repeat("v", 100) + `.sock"}}`,
+			"dns.verify_socket", "107 bytes"},
+		{"same as the query log", `{"dns":{"query_log_socket":"/run/aegis/one.sock","verify_socket":"/run/aegis/one.sock"}}`,
+			"dns.verify_socket", "cannot carry both directions"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := decode(t, tc.doc)
+			var ve *ValueError
+			if !errors.As(err, &ve) {
+				t.Fatalf("%s was accepted: %v", tc.name, err)
+			}
+			if ve.Field != tc.field {
+				t.Fatalf("field = %q, want %q", ve.Field, tc.field)
+			}
+			if !strings.Contains(ve.Reason, tc.want) {
+				t.Fatalf("reason = %q, want it to name %q", ve.Reason, tc.want)
+			}
+		})
+	}
+
+	// An empty path is a deployment with no verification channel, which is a legal
+	// resolver-only arrangement: the resolver still answers DNS and the management plane reports
+	// the probe it could not make. It must not be forced on, and it must not collide.
+	if _, err := decode(t, `{"dns":{"verify_socket":""}}`); err != nil {
+		t.Fatalf("an empty verify_socket was refused: %v", err)
+	}
+	if got := Default().DNS.VerifySocket; got != "/run/aegis/verify.sock" {
+		t.Fatalf("default verify socket = %q, want it beside the query log on the runtime volume", got)
+	}
+}
+
+// TestVerifySocketIsValidatedByTheAddressItActuallyBinds is F3. The configured path is not the only
+// name this configuration causes to be bound: the asking process binds a derived address beside it
+// in the same directory. Validating only the configured path accepts a path the asker cannot bind,
+// and the failure surfaces later, in another process, at bind time as a bare EINVAL. The rule has to
+// measure what is actually bound.
+func TestVerifySocketIsValidatedByTheAddressItActuallyBinds(t *testing.T) {
+	// A directory long enough that the socket path fits but the requester's derived address does
+	// not: the path itself is legal, the deployment is not.
+	dir := "/run/" + strings.Repeat("d", 80)
+	path := dir + "/v.sock"
+	if len(path) > unixgram.MaxPath {
+		t.Fatalf("the fixture's own path is %d bytes, above the %d this test wants to accept",
+			len(path), unixgram.MaxPath)
+	}
+	_, err := decode(t, `{"dns":{"verify_socket":"`+path+`"}}`)
+	var ve *ValueError
+	if !errors.As(err, &ve) {
+		t.Fatalf("a %d-byte socket in a %d-byte directory was accepted, and its requester's %d-byte "+
+			"derived address cannot bind beside it: %v", len(path), len(dir),
+			unixgram.RequesterNameLength(path), err)
+	}
+	if ve.Field != "dns.verify_socket" || !strings.Contains(ve.Reason, "requester") {
+		t.Fatalf("error = %s %q, want it to name the requester's address", ve.Field, ve.Reason)
+	}
+
+	// The complement, so the rule is measured rather than replaced by a smaller constant: a path of
+	// 103 bytes binds perfectly well when its directory leaves room for the derived address, and it
+	// must be accepted. A rule that refused it would be as wrong as the one that accepted the case
+	// above - both measure the wrong thing.
+	short := "/run/" + strings.Repeat("s", 55)
+	long := short + "/" + strings.Repeat("v", 103-len(short)-1)
+	if len(long) != 103 {
+		t.Fatalf("fixture path is %d bytes, want 103", len(long))
+	}
+	if n := unixgram.RequesterNameLength(long); n > unixgram.MaxPath {
+		t.Fatalf("fixture leaves %d bytes for the requester, which is more than the kernel carries",
+			n)
+	}
+	if _, err := decode(t, `{"dns":{"verify_socket":"`+long+`"}}`); err != nil {
+		t.Fatalf("a %d-byte path whose directory leaves room for the requester's %d-byte address "+
+			"was refused: %v", len(long), unixgram.RequesterNameLength(long), err)
+	}
+	// And the thing the rule is about: that path, plus the requester's derived name, is a name the
+	// kernel will carry - proven by binding it. A rule about binding that is not checked against a
+	// bind is a guess. The directory is padded to the fixture's own length, so what binds here is
+	// the geometry the rule accepted and not a shorter one that happens to fit.
+	root, err := os.MkdirTemp("/tmp", "vg")
+	if err != nil {
+		t.Fatalf("make a directory to bind in: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	bound := root
+	if len(root) < len(short) {
+		bound = filepath.Join(root, strings.Repeat("p", len(short)-len(root)-1))
+		if err := os.Mkdir(bound, 0o755); err != nil {
+			t.Fatalf("pad the bind directory to %d bytes: %v", len(short), err)
+		}
+	}
+	if len(bound) != len(short) {
+		t.Fatalf("bind directory is %d bytes, want the fixture's %d: the proof has to be at the "+
+			"length the rule accepted", len(bound), len(short))
+	}
+	addr := unixgram.RequesterName(filepath.Join(bound, "v.sock"), 4242, 1)
+	if len(addr) > unixgram.MaxPath {
+		t.Fatalf("derived address %q is %d bytes, above %d", addr, len(addr), unixgram.MaxPath)
+	}
+	conn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: addr, Net: "unixgram"})
+	if err != nil {
+		t.Fatalf("the address the config accepted does not bind: %v", err)
+	}
+	_ = conn.Close()
+}
+
+// TestQueryLogLimitsAreNotResolverConfig is the schema rule for the query-log queue. The three
+// keys sized the management plane's queue but sat in the resolver's schema, so an operator who
+// tuned limits.query_log_buffer changed nothing in the data plane. They are gone, and a document
+// that still carries one is refused by name rather than silently ignored.
+func TestQueryLogLimitsAreNotResolverConfig(t *testing.T) {
+	for _, doc := range []string{
+		`{"limits":{"query_log_buffer":4096}}`,
+		`{"limits":{"query_log_batch":256}}`,
+		`{"limits":{"query_log_flush":"100ms"}}`,
+	} {
+		_, err := decode(t, doc)
+		var ve *ValueError
+		if !errors.As(err, &ve) {
+			t.Fatalf("%s was accepted by the resolver's config: %v", doc, err)
+		}
+		if !strings.HasPrefix(ve.Field, "limits.") || !strings.Contains(ve.Reason, "unknown field") {
+			t.Fatalf("%s gave %q/%q, want limits.* named as an unknown field", doc, ve.Field, ve.Reason)
+		}
 	}
 }
 
@@ -307,7 +447,8 @@ func TestTokenPepperOverrideIsRefused(t *testing.T) {
 }
 
 // TestEnvVariableForUnknownFieldIsRejected is D17(c): iterating the schema would drop
-// such a variable silently, which is the fail-silent class the ruling closes. Field is
+// such a variable silently: an unknown field in the schema that an environment variable sets is
+// the fail-silent case this closes. Field is
 // the VARIABLE NAME, because the operator's action is to unset it.
 func TestEnvVariableForUnknownFieldIsRejected(t *testing.T) {
 	t.Setenv("AEGIS_LIMITS_MAX_INFLIGHTS", "10") // plural typo

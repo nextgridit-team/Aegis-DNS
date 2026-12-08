@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nextgridit-team/aegis-dns/internal/unixgram"
 )
 
 // durationKeys is every field whose value must be a quoted Go duration string
@@ -21,7 +23,7 @@ import (
 // json.Unmarshal happily reads a bare number into a time.Duration — which is exactly
 // the millisecond/second confusion the rule exists to prevent.
 var durationKeys = map[string]bool{
-	"poll_interval": true, "drain_timeout": true, "query_log_flush": true,
+	"poll_interval": true, "drain_timeout": true,
 	"heartbeat_interval": true, "read_timeout": true, "write_timeout": true,
 	"timeout": true, "min_ttl": true, "max_ttl": true, "negative_ttl": true,
 	"max_temp_ttl": true, "auto_approve_ttl": true, "verify_ttl": true,
@@ -144,7 +146,56 @@ func (c *Config) Validate() error {
 	if err := c.validateLog(); err != nil {
 		return err
 	}
+	if err := c.validateDNS(); err != nil {
+		return err
+	}
 	return c.validateShutdownBudget()
+}
+
+// validateDNS checks the socket paths only as far as Validate is allowed to: shape, not
+// existence. An empty path is "no handoff" or "no verification channel". A path that cannot fit a
+// sockaddr_un would fail every send with EINVAL, so the bound is checked here where the operator can
+// still fix it.
+//
+// The two paths are checked by the same rule because they are the same kind of thing: a datagram
+// socket on the runtime volume, in one direction or the other. A path that is legal for one and not
+// the other would be an accident of which paragraph was written first.
+func (c *Config) validateDNS() error {
+	for _, sock := range []struct {
+		key  string
+		path string
+	}{
+		{"dns.query_log_socket", c.DNS.QueryLogSocket},
+		{"dns.verify_socket", c.DNS.VerifySocket},
+	} {
+		if sock.path == "" {
+			continue
+		}
+		if !filepath.IsAbs(sock.path) {
+			return newErr(sock.key, strconv.Quote(sock.path), "must be an absolute path")
+		}
+		// 108 bytes including the terminating NUL is the kernel's sockaddr_un.sun_path. The
+		// rule lives in internal/unixgram so aegisd's own flag validation asks the same
+		// question rather than a copy of it that can drift.
+		if err := unixgram.PathFits(sock.path); err != nil {
+			return newErr(sock.key, strconv.Quote(sock.path), err.Error())
+		}
+		// A verification socket is not the only address this configuration causes to be bound:
+		// the process that asks binds a derived address beside it, and that address is what
+		// actually has to fit. Checking only the configured path accepts a path the asker cannot
+		// bind, and the failure then surfaces at start-up as an EINVAL in the other process.
+		if sock.key == "dns.verify_socket" {
+			if err := unixgram.RequesterFits(sock.path); err != nil {
+				return newErr(sock.key, strconv.Quote(sock.path), err.Error())
+			}
+		}
+	}
+	if c.DNS.QueryLogSocket != "" && c.DNS.QueryLogSocket == c.DNS.VerifySocket {
+		// Two directions on one socket would have the resolver answering its own query-log records.
+		return newErr("dns.verify_socket", strconv.Quote(c.DNS.VerifySocket),
+			"must differ from dns.query_log_socket: one socket cannot carry both directions")
+	}
+	return nil
 }
 
 func (c *Config) validateSnapshot() error {
@@ -179,14 +230,18 @@ func (c *Config) validateLimits() error {
 	if !within(c.Limits.HeartbeatInterval, time.Second, time.Minute) {
 		return newErr("limits.heartbeat_interval", c.Limits.HeartbeatInterval.String(), "must be in [1s, 1m]")
 	}
+	// A sweep faster than once a second would spend the process's time on a query that changes
+	// only when a policy's deadline passes; slower than an hour and a short incident's expiry
+	// would be announced long after the thing it describes stopped mattering.
+	if !within(c.Limits.ExpirySweepInterval, time.Second, time.Hour) {
+		return newErr("limits.expiry_sweep_interval", c.Limits.ExpirySweepInterval.String(), "must be in [1s, 1h]")
+	}
 	for _, f := range []struct {
 		name string
 		v    int
 	}{
 		{"limits.event_sink_size", c.Limits.EventSinkSize},
 		{"limits.log_sink_size", c.Limits.LogSinkSize},
-		{"limits.query_log_buffer", c.Limits.QueryLogBuffer},
-		{"limits.query_log_batch", c.Limits.QueryLogBatch},
 	} {
 		if f.v < 1 {
 			return newErr(f.name, strconv.Itoa(f.v), "must be >= 1")

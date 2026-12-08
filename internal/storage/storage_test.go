@@ -107,8 +107,8 @@ func TestMigrateReachesHead(t *testing.T) {
 	if err := s.DB().QueryRow(`SELECT MAX(version_id) FROM goose_db_version`).Scan(&head); err != nil {
 		t.Fatalf("read version: %v", err)
 	}
-	if head != 6 {
-		t.Fatalf("schema version %d, want 6 (init + sync conditions + management + idempotency + idempotency claim + approvals)", head)
+	if head != 8 {
+		t.Fatalf("schema version %d, want 8 (init + sync conditions + management + idempotency + idempotency claim + approvals + expiry sweep + expiry announced)", head)
 	}
 	var applied int
 	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM goose_db_version WHERE version_id = 2`).Scan(&applied); err != nil {
@@ -328,7 +328,7 @@ func TestLicensedRemoteFeedIsAccepted(t *testing.T) {
 	}
 }
 
-// TestLocalFeedStillNeedsAttribution is D56's ruling, and it replaces the test that
+// TestLocalFeedStillNeedsAttribution is what D56 asks for, and it replaces the test that
 // asserted the old exemption: a local source describes the transport, not the provenance, so
 // it declares a licence ("operator-supplied") and an acknowledging operator like any other.
 func TestLocalFeedStillNeedsAttribution(t *testing.T) {

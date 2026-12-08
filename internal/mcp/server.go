@@ -103,6 +103,7 @@ func New(s *app.Services, opts Options) *Server {
 		}, srv.call(t))
 	}
 	srv.registerResources()
+	srv.registerPrompts()
 	srv.sdk.AddReceivingMiddleware(srv.filterTools)
 	return srv
 }

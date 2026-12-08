@@ -32,7 +32,7 @@ type route struct {
 // ContractVersion is the docs/service-interfaces.md baseline this surface implements. The
 // capability manifest reports it and the OpenAPI contract test asserts the document carries
 // the same value, so a stale spec fails the gate instead of misleading an agent.
-const ContractVersion = "1.0.62"
+const ContractVersion = "1.0.65"
 
 // routes is the surface every face calls. M4 adds no route here: it maps these service
 // methods onto MCP tools, and the capability manifest lists both sides.
@@ -98,6 +98,13 @@ func routes(s *Server) []route {
 			Summary: "Revoke a policy", Handler: s.handleDeletePolicy},
 		{Method: "POST", Pattern: "/api/v1/policies/{id}/revert", Scope: app.ScopeAdmin, Destructive: true, Idempotent: true,
 			Summary: "Restore a prior policy version as a new version", Handler: s.handleRevertPolicy},
+		// TestPolicy is [observe] [scope: read] by declaration: it refreshes derived
+		// enforcement state by probing the live rule table and returns what it observed.
+		// Destructive is declared true because it is a POST that is not /preview and the
+		// generated contract derives the flag from the method (contract 1.0.63);
+		// it changes no policy, routing or config.
+		{Method: "POST", Pattern: "/api/v1/policies/{id}/test", Scope: app.ScopeRead, Destructive: true,
+			Summary: "Probe the live rule table for this policy and report the observed answer", Handler: s.handleTestPolicy},
 
 		// Approvals: the human gate for wider changes (M5). List is read; deciding is admin.
 		{Method: "GET", Pattern: "/api/v1/approvals", Scope: app.ScopeRead,
@@ -122,6 +129,10 @@ func routes(s *Server) []route {
 		// Composite status for an agent that wants one read.
 		{Method: "GET", Pattern: "/api/v1/status", Scope: app.ScopeRead,
 			Summary: "Engine, generation and feed staleness in one payload", Handler: s.handleStatus},
+		// Stats is the aggregate a dashboard or an agent summary reads (contract 1.0.63):
+		// one window, stated in the answer, with the blocked names that carry it.
+		{Method: "GET", Pattern: "/api/v1/stats", Scope: app.ScopeRead,
+			Summary: "Aggregate query traffic over a window: totals, blocked, top blocked names, dropped", Handler: s.handleStats},
 
 		// Events. The stream is a read: the backlog is app.Events.ListEvents and the live
 		// tail is app.Events.Subscribe, both scope-checked in the service layer (D70).

@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	mdns "github.com/miekg/dns"
+
 	"github.com/nextgridit-team/aegis-dns/internal/audit"
+	"github.com/nextgridit-team/aegis-dns/internal/dns"
 	"github.com/nextgridit-team/aegis-dns/internal/ingest"
 	"github.com/nextgridit-team/aegis-dns/internal/policy"
 	"github.com/nextgridit-team/aegis-dns/internal/storage"
@@ -45,6 +49,11 @@ type PolicyService interface {
 	RevertRuleset(ctx context.Context, generation uint64) (RevertReport, error)
 	// DeletePolicy [mutate] [scope: admin] revokes a policy, retaining its rows.
 	DeletePolicy(ctx context.Context, id string) error
+	// TestPolicy [observe] [scope: read] probes the live rule table for this policy's
+	// patterns, refreshes its EnforcementStatus and returns it with Observed set
+	// (contract 1.0.63). It is the ONLY writer of VerifiedBlocking: a "verified" claim
+	// that some other path could also make would be a claim with no probe behind it.
+	TestPolicy(ctx context.Context, id string) (policy.EnforcementStatus, error)
 }
 
 // PolicyFilter narrows a policy listing.
@@ -582,6 +591,185 @@ func (s *policyService) RevertRuleset(ctx context.Context, generation uint64) (R
 		return report, err
 	}
 	return report, nil
+}
+
+// prober is the live rule table this process can ask. A single-process arrangement sets Engine and
+// gets the loader that answers queries; the shipped topology sets Prober to a client of the
+// resolver's verification socket. Neither set means there is nowhere to ask, and the caller must
+// report that rather than invent an observation.
+func (s *policyService) prober() Prober {
+	if s.deps.Prober != nil {
+		return s.deps.Prober
+	}
+	if s.deps.Engine != nil {
+		return s.deps.Engine
+	}
+	return nil
+}
+
+// TestPolicy is the probe and the single writer of VerifiedBlocking: a rule that says the
+// engine blocks is only "verified" when a probe observed it, so the write happens here and
+// nowhere else.
+//
+// It pushes each of the policy's patterns through the same evaluator the listener uses and
+// writes the derived state through SetEnforcement, which touches the enforcement columns only:
+// the lifecycle state column is not in that statement, so SetPolicyState remains the sole
+// transition writer and a probe cannot activate or revive anything.
+//
+// When this process has no live rule table to ask (neither Deps.Prober nor Deps.Engine is set) the
+// stored status is returned unchanged and nothing is claimed: a verification that did not run must
+// not report success. When there is a prober and it cannot be reached, the answer says so — the
+// probe's own fault, naming the socket, in Detail — and still nothing is written.
+func (s *policyService) TestPolicy(ctx context.Context, id string) (policy.EnforcementStatus, error) {
+	o := op{action: "policy.test", objectType: "policy", objectID: id, need: ScopeRead}
+	p, err := s.authorize(ctx, o)
+	if err != nil {
+		return policy.EnforcementStatus{}, err
+	}
+	row, err := s.deps.Policies.GetPolicy(ctx, id)
+	if errors.Is(err, storage.ErrNoSuchPolicy) {
+		return policy.EnforcementStatus{}, NotFound("policy", id)
+	}
+	if err != nil {
+		return policy.EnforcementStatus{}, Internal(err.Error())
+	}
+	pol, err := toPolicy(row)
+	if err != nil {
+		return policy.EnforcementStatus{}, Internal(err.Error())
+	}
+	status := pol.Enforcement
+	_ = s.auditResult(ctx, p, o, audit.OutcomeAllowed, "")
+	prober := s.prober()
+	if prober == nil {
+		return status, nil
+	}
+
+	rules, err := s.rulesOf(row)
+	if err != nil {
+		return policy.EnforcementStatus{}, Internal(err.Error())
+	}
+	if len(rules) == 0 {
+		return policy.EnforcementStatus{}, Internal("policy " + id + " carries no rules to probe")
+	}
+	next := policy.EnforcementLoadedByEngine
+	// generation is the number the resolver reported, never the row's own: the row's generation is
+	// what this process last wrote, and stamping it beside a fresh observation would date the
+	// evidence with the management plane's bookkeeping instead of with the rule table that was
+	// actually read. One probe must also see one generation — a table that moved between two rules
+	// of the same policy did not observe one state, so nothing is stamped.
+	var generation uint64
+	generationKnown := false
+	detail := ""
+	blocked := false
+	var observed *policy.ObservedAnswer
+	for _, r := range rules {
+		probes, err := prober.Verify(ctx, []string{r.Pattern}, r.Action)
+		if err != nil {
+			// The probe did not run, so there is no observation to write and none to claim:
+			// verified_blocking is not stamped, and the enforcement columns keep the intent the
+			// row already held. Marking the row itself failed here would turn a resolver restart
+			// into a policy that reads as broken long after the resolver came back — and the next
+			// probe would overwrite the verdict anyway, so the durable record of "I could not ask"
+			// is the audit entry below and the counter beside the query-log drop count.
+			//
+			// What the caller gets instead is the state the probe reached, named, with the reason:
+			// silence would read as "nothing to verify", which is the failure this channel exists
+			// to make visible.
+			_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, "probe failed: "+err.Error())
+			status.State = policy.EnforcementFailed
+			status.Detail = "verification could not observe the live rule table: " + err.Error()
+			return status, nil
+		}
+		for _, v := range probes {
+			if !generationKnown {
+				generation, generationKnown = v.Generation, true
+			} else if v.Generation != generation {
+				// Two rules of one policy observed in two generations: the rule table moved under
+				// the probe. Reporting either number would claim the policy was verified at a
+				// state that only ever half existed, so the probe reports that it could not
+				// observe one state and stamps nothing.
+				_ = s.auditResult(ctx, p, o, audit.OutcomeFailed,
+					fmt.Sprintf("probe observed generations %d and %d in one policy", generation, v.Generation))
+				status.State = policy.EnforcementFailed
+				status.Detail = fmt.Sprintf("verification observed two generations in one probe (%d, then %d): "+
+					"the rule table moved while the policy was being probed, so nothing was stamped", generation, v.Generation)
+				return status, nil
+			}
+			if observed == nil {
+				observed = &policy.ObservedAnswer{Rcode: v.Rcode}
+			}
+			if !v.OK {
+				next = policy.EnforcementFailed
+				detail = v.Pattern + ": " + v.Detail
+				continue
+			}
+			if observedBlocks(v) {
+				blocked = true
+			}
+		}
+	}
+	switch {
+	case next == policy.EnforcementFailed:
+		// The probe disagreed with the rule: report that, as before.
+	case blocked && generation == 0:
+		// A blocking observation arrived carrying no generation. Nothing here re-derives one - the
+		// management plane does not hold the rule table and cannot date a probe it did not run -
+		// so the claim is not made: an observation that cannot say which generation it saw is not
+		// an observation of a state, and the row keeps what it held.
+		_ = s.auditResult(ctx, p, o, audit.OutcomeFailed,
+			"probe observed a block but reported generation 0, which names no published set")
+		status.State = policy.EnforcementFailed
+		status.Detail = "verification observed blocking but reported generation 0, which names no " +
+			"published set, so nothing was stamped"
+		return status, nil
+	case blocked:
+		next = policy.EnforcementVerifiedBlocking
+	default:
+		// Every rule was observed to permit (an allow/exception policy probed against
+		// itself). "verified_blocking" is a claim about blocking and the probe has just
+		// observed that this policy does none, so the claim is not made and nothing is
+		// written: the policy keeps the enforcement state it already had. The observation is
+		// still returned, so the caller is not left guessing why the state did not move.
+		status.Observed = observed
+		status.Detail = ""
+		return status, nil
+	}
+	at := s.now()
+	if err := s.deps.Policies.SetEnforcement(ctx, row.ID, next.String(), generation, at, detail); err != nil {
+		_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, "enforcement write failed: "+err.Error())
+		return policy.EnforcementStatus{}, Internal(err.Error())
+	}
+	status.State = next
+	status.Generation = generation
+	status.VerifiedAt = at
+	status.Detail = detail
+	status.Observed = observed
+	return status, nil
+}
+
+// blockingRcodes are the response codes a probe can observe that mean the answer refused the
+// name. NXDOMAIN (3) is the one the evaluator produces for a block. REFUSED (5) is also a
+// refusal, so it counts if the resolver ever produces it — it does not today: dns.rcodeFor maps
+// every action except NXDOMAIN to NOERROR. NOERROR (0) is deliberately absent because the
+// evaluator uses it for both allow and NODATA, so the observed action decides (see
+// observedBlocks). SERVFAIL (2) and anything else are failures to answer rather than policy
+// verdicts and are not counted as blocking.
+func blockingRcode(rcode int) bool {
+	switch rcode {
+	case mdns.RcodeNameError, mdns.RcodeRefused:
+		return true
+	}
+	return false
+}
+
+// observedBlocks reports whether one probe's observation is a blocking outcome — the condition
+// under which EnforcementVerifiedBlocking is an honest claim. The rcode is the
+// primary evidence; NODATA shares NOERROR with allow, so the evaluated action distinguishes it.
+func observedBlocks(v dns.Verification) bool {
+	if blockingRcode(v.Rcode) {
+		return true
+	}
+	return v.Observed == policy.ActionNXDomain || v.Observed == policy.ActionNoData
 }
 
 func (s *policyService) DeletePolicy(ctx context.Context, id string) error {

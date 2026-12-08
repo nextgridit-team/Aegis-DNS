@@ -324,6 +324,13 @@ func (f *fixture) fixtureFor(t *testing.T, pattern, method string) routeFixture 
 		return routeFixture{path: "/api/v1/policies/" + f.policy, status: 200}
 	case "/api/v1/policies/{id}/revert":
 		return routeFixture{path: "/api/v1/policies/" + f.policy + "/revert", body: map[string]any{"version": 1}, status: 200}
+	case "/api/v1/policies/{id}/test":
+		// The probe needs a live rule table; this fixture has none, so the service returns
+		// the stored status unchanged and claims nothing. The probe path itself is proved in
+		// internal/app, where a real loader is wired.
+		return routeFixture{path: "/api/v1/policies/" + f.policy + "/test", status: 200}
+	case "/api/v1/stats":
+		return routeFixture{path: pattern, status: 200}
 	case "/api/v1/approvals":
 		return routeFixture{path: pattern, status: 200}
 	case "/api/v1/approvals/{id}/decide":

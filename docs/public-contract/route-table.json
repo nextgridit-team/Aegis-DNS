@@ -1,5 +1,5 @@
 {
-  "contract_version": "1.0.62",
+  "contract_version": "1.0.65",
   "routes": [
     {
       "method": "GET",
@@ -225,6 +225,15 @@
       "conflict_409": true
     },
     {
+      "method": "POST",
+      "path": "/api/v1/policies/{id}/test",
+      "scopes": [
+        "read"
+      ],
+      "public": false,
+      "destructive": true
+    },
+    {
       "method": "GET",
       "path": "/api/v1/publish",
       "scopes": [
@@ -263,6 +272,15 @@
     {
       "method": "GET",
       "path": "/api/v1/queries/{id}",
+      "scopes": [
+        "read"
+      ],
+      "public": false,
+      "destructive": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/stats",
       "scopes": [
         "read"
       ],

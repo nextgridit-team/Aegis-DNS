@@ -2,8 +2,11 @@ package api_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -191,6 +194,12 @@ type contractVersionCarrier struct {
 // TestContractVersionAgreesAcrossAllCarriers compares every carrier of the contract version and
 // reports ALL of the disagreements at once.
 //
+// Two carriers live in documents rather than in generated data, and both have gone stale in this
+// repository before: the Appendix R heading names the version of the table underneath it, and the
+// newest `## Changes in vX.Y.Z` heading in the ledger is what the fixture generator reads. A heading
+// is a carrier like any other - a reader who greps the contract for its version finds it - so it is
+// compared here instead of being trusted to move with the rest.
+//
 // The existing assertions are kept: TestContractVersionMatchesFixture ties the code constant to the
 // route fixture and the OpenAPI document, and the capability test pins the manifest to the same
 // value. Each fails at its first mismatch, which is fine for a two-way comparison and not enough
@@ -212,6 +221,29 @@ func TestContractVersionAgreesAcrossAllCarriers(t *testing.T) {
 		{name: "docs/openapi.json info.version", value: openapi.Info.Version},
 		{name: "docs/public-contract/route-table.json contract_version", value: fixture.ContractVersion},
 		{name: "docs/public-contract/parity-audit.json contract_version", value: audit.Version, err: audit.err},
+	}
+
+	// The contract document is a contract SOURCE, and a public export does not carry it: the export
+	// ships the generated fixtures and the OpenAPI document, which is why the gate prints
+	// "contract sources absent; drift check NOT RUN" there. So this carrier is graded where the
+	// document exists and named as not graded where it does not - and the tree that is half
+	// internal is still refused, because the gate decides the mode from the three sources together
+	// and fails a tree that has one of them and not the others, before any test runs.
+	//
+	// An existing document that cannot be read is a disagreement like any other: only "no such
+	// file" is accepted as absence, so a permissions problem or a directory in its place is
+	// reported rather than waved through.
+	appendixR, err := readAppendixRVersion(serviceInterfacesPath)
+	switch {
+	case err == nil:
+		carriers = append(carriers, contractVersionCarrier{
+			name: "docs/service-interfaces.md Appendix R heading", value: appendixR,
+		})
+	case errors.Is(err, fs.ErrNotExist):
+		t.Logf("not graded: %s Appendix R heading - this tree carries no contract source (a public export does not ship one); the other %d carriers are compared",
+			serviceInterfacesPath, len(carriers)-1)
+	default:
+		t.Fatalf("%s Appendix R heading could not be read: %v", serviceInterfacesPath, err)
 	}
 
 	// The code constant is the reference the other three are expected to carry: it is the value the
@@ -248,6 +280,25 @@ func singularS(n int) string {
 // parityAuditPath is the second published fixture: the route↔tool mapping, which carries the same
 // contract version as the route table so a regeneration that refreshed one is visible.
 const parityAuditPath = "../../docs/public-contract/parity-audit.json"
+const serviceInterfacesPath = "../../docs/service-interfaces.md"
+
+// readAppendixRVersion reads the version out of Appendix R's heading. The heading is
+// "## Appendix R — normative REST route table (v1.0.64)": the table's own name for the version of
+// the surface underneath it, and the line a reader greps when they want to know which contract they
+// are looking at. Returning an error rather than "" when it cannot be found keeps a missing heading
+// a reported disagreement instead of a silent pass.
+func readAppendixRVersion(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	heading := regexp.MustCompile(`(?m)^## Appendix R\b.*\(v([0-9]+\.[0-9]+\.[0-9]+)\)\s*$`)
+	m := heading.FindSubmatch(raw)
+	if m == nil {
+		return "", fmt.Errorf("no '## Appendix R ... (vX.Y.Z)' heading")
+	}
+	return string(m[1]), nil
+}
 
 // auditVersionCarrier exists so an unreadable fixture and a disagreeing one take the same path
 // through the report above.

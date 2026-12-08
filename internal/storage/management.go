@@ -382,6 +382,18 @@ func (s *Store) ListPolicies(ctx context.Context, state, cursor string, limit in
 }
 
 // UpdatePolicy supersedes a policy: it appends a version and moves the head atomically.
+//
+// It is also the one place `expires_at` moves, so it is where a previous expiry's markers are
+// cleared. The two markers describe one deadline: once the deadline changes, the announcement
+// and the publication are facts about the old one and say nothing about the row's next expiry.
+// Clearing both when `expires_at` moves makes the next deadline a new expiry — announced once,
+// published once — rather than a second expiry the sweep enacts in silence. A mutation that
+// leaves `expires_at` alone keeps both markers, so a rename does not re-announce an expiry that
+// already happened.
+//
+// The comparison is against the stored row, in the same statement (SQLite evaluates the SET
+// expressions against the pre-update row), so a concurrent mutation cannot slip an expiry in
+// between a read and this write.
 func (s *Store) UpdatePolicy(ctx context.Context, p PolicyRow) (PolicyRow, error) {
 	if err := s.checkReady(); err != nil {
 		return PolicyRow{}, err
@@ -394,12 +406,17 @@ func (s *Store) UpdatePolicy(ctx context.Context, p PolicyRow) (PolicyRow, error
 	defer func() { _ = tx.Rollback() }()
 	res, err := tx.ExecContext(ctx, `
 		UPDATE policies SET name = ?, description = ?, mode = ?, priority = ?, client_ids = ?,
-		       rules_json = ?, version = ?, updated_at = ?, expires_at = ?,
+		       rules_json = ?, version = ?, updated_at = ?,
+		       expired_announced_at = CASE WHEN expires_at IS ? THEN expired_announced_at ELSE NULL END,
+		       expired_notified_at = CASE WHEN expires_at IS ? THEN expired_notified_at ELSE NULL END,
+		       expires_at = ?,
 		       incident_id = ?, reason = ?, enforcement = ?, enforcement_generation = ?,
 		       verified_at = ?, enforcement_detail = ?
 		WHERE id = ?`,
 		p.Name, p.Description, p.Mode, p.Priority, p.ClientIDs, p.RulesJSON,
-		p.Version, formatTime(p.UpdatedAt), nullTime(p.ExpiresAt), p.IncidentID, p.Reason,
+		p.Version, formatTime(p.UpdatedAt),
+		nullTime(p.ExpiresAt), nullTime(p.ExpiresAt), nullTime(p.ExpiresAt),
+		p.IncidentID, p.Reason,
 		p.Enforcement, p.EnfGeneration, nullTime(p.VerifiedAt), p.EnfDetail, p.ID)
 	if err != nil {
 		return PolicyRow{}, fmt.Errorf("storage: update policy: %w", err)
@@ -824,6 +841,83 @@ func (s *Store) QuerySamples(ctx context.Context, since time.Time, limit int) ([
 			return nil, err
 		}
 		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// QueryStats is the aggregate a dashboard reads: how much traffic the window held, how much
+// of it was not allowed, how much was answered without an upstream, and which names carried
+// the blocks. CacheHitPct is derived from NoUpstream over Total at the service layer; storage
+// reports counts and does not invent a percentage.
+type QueryStats struct {
+	Total      int64
+	Blocked    int64
+	NoUpstream int64
+	TopBlocked []NameCount
+}
+
+// NameCount is one name's count inside a window.
+type NameCount struct {
+	Name  string
+	Count int64
+}
+
+// QueryStats aggregates query_log over [since, until) in one pass for the totals and one for
+// the blocked names. The bounds and the top-N cap are the caller's: storage does not decide
+// what "the window" means (StatsFilter does, in the service layer), and it does not decide
+// how many names are worth reporting.
+//
+// clientID narrows every count to one client, in the same statement that applies the window,
+// so there is no second definition of "this client's traffic" to drift from ListQueries'. An
+// empty clientID counts every client; a clientID that recorded nothing returns zeros, never
+// the unfiltered answer.
+//
+// "Blocked" is every action that is not allow, which is the same reading PreviewPolicy uses.
+// "NoUpstream" counts rows answered without an upstream, which is the only cache-hit signal
+// the recorded row carries.
+func (s *Store) QueryStats(ctx context.Context, since, until time.Time, clientID string, top int) (QueryStats, error) {
+	if err := s.checkReady(); err != nil {
+		return QueryStats{}, err
+	}
+	if until.IsZero() {
+		until = s.nowUTC()
+	}
+	if top < 1 {
+		top = 10
+	}
+	where := `at >= ? AND at < ?`
+	args := []any{formatTime(since), formatTime(until)}
+	if clientID != "" {
+		where += ` AND client_id = ?`
+		args = append(args, clientID)
+	}
+	var out QueryStats
+	// LIMIT is the caller's cap on names, so it is in the statement rather than applied to
+	// the rows afterwards: a summary that counts every blocked name and then truncates has
+	// already paid for the names it will not report.
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*),
+		       COALESCE(SUM(CASE WHEN action <> 'allow' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN upstream = '' THEN 1 ELSE 0 END), 0)
+		FROM query_log WHERE `+where, args...).
+		Scan(&out.Total, &out.Blocked, &out.NoUpstream); err != nil {
+		return QueryStats{}, fmt.Errorf("storage: query stats totals: %w", err)
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT name, COUNT(*) AS n FROM query_log
+		WHERE `+where+` AND action <> 'allow'
+		GROUP BY name ORDER BY n DESC, name ASC LIMIT ?`,
+		append(args, top)...)
+	if err != nil {
+		return QueryStats{}, fmt.Errorf("storage: query stats top blocked: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var nc NameCount
+		if err := rows.Scan(&nc.Name, &nc.Count); err != nil {
+			return QueryStats{}, fmt.Errorf("storage: query stats scan: %w", err)
+		}
+		out.TopBlocked = append(out.TopBlocked, nc)
 	}
 	return out, rows.Err()
 }

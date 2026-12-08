@@ -1,5 +1,5 @@
 {
-  "contract_version": "1.0.62",
+  "contract_version": "1.0.65",
   "routes": [
     {
       "method": "GET",
@@ -152,6 +152,12 @@
       "tool": "policies.revert"
     },
     {
+      "method": "POST",
+      "path": "/api/v1/policies/{id}/test",
+      "scope": "read",
+      "tool": "policies.test"
+    },
+    {
       "method": "GET",
       "path": "/api/v1/publish",
       "scope": "read",
@@ -180,6 +186,12 @@
       "path": "/api/v1/queries/{id}",
       "scope": "read",
       "tool": "queries.get"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/stats",
+      "scope": "read",
+      "tool": "queries.stats"
     },
     {
       "method": "GET",
@@ -282,6 +294,10 @@
       "route": "POST /api/v1/policies/{id}/revert"
     },
     {
+      "name": "policies.test",
+      "route": "POST /api/v1/policies/{id}/test"
+    },
+    {
       "name": "policies.update",
       "route": "PUT /api/v1/policies/{id}"
     },
@@ -292,6 +308,10 @@
     {
       "name": "queries.list",
       "route": "GET /api/v1/queries"
+    },
+    {
+      "name": "queries.stats",
+      "route": "GET /api/v1/stats"
     },
     {
       "name": "rules.publish",

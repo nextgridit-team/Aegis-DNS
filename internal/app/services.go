@@ -63,6 +63,10 @@ type QueryStore interface {
 	ListQueries(ctx context.Context, cursor string, limit int) ([]storage.QueryRow, error)
 	GetQuery(ctx context.Context, id int64) (storage.QueryRow, error)
 	QuerySamples(ctx context.Context, since time.Time, limit int) ([]storage.QueryRow, error)
+	// QueryStats aggregates the window in the store, so Stats is one pass over the rows
+	// rather than every row on the wire (contract 1.0.63). clientID narrows the window to one
+	// client in the same statement; empty means every client.
+	QueryStats(ctx context.Context, since, until time.Time, clientID string, top int) (storage.QueryStats, error)
 }
 
 // TokenStore is the credential repository.
@@ -93,13 +97,29 @@ type Syncer interface {
 }
 
 // EngineView is what the services need from a live snapshot loader: the current compiled
-// set, readiness, and load-error count. *dns.Loader satisfies it.
+// set, readiness, load-error count, and the probe path. *dns.Loader satisfies it.
+//
+// Verify is here rather than on a wider engine type because a process that holds only the
+// loader — aegisd — is exactly the process that must be able to answer "is this policy
+// actually blocking" (TestPolicy, contract 1.0.63).
 type EngineView interface {
 	Current() *policy.CompiledSet
 	Ready() bool
 	LoadErrors() uint64
 	PollOnce(ctx context.Context) dns.PollResult
 	Status() dns.EngineStatus
+	Verify(ctx context.Context, patterns []string, expected policy.Action) ([]dns.Verification, error)
+}
+
+// Prober is the verification seam: one live rule table, asked what it observes for a pattern.
+//
+// It is deliberately narrower than EngineView. In a single process the loader that answers
+// queries is the prober; in the shipped two-process topology the prober is a client of the
+// resolver's socket, which can answer this question and none of EngineView's others. Keeping
+// them apart is what lets the management plane carry a prober without also claiming to hold a
+// compiled set it does not have — aegisd must not answer readiness or generation from a guess.
+type Prober interface {
+	Verify(ctx context.Context, patterns []string, expected policy.Action) ([]dns.Verification, error)
 }
 
 // Deps is the wiring aegisd supplies. Every field is a seam, not a concrete dependency of
@@ -114,7 +134,12 @@ type Deps struct {
 	Publisher Publisher
 	Syncer    Syncer
 	Engine    EngineView
-	Auth      *auth.Manager
+	// Prober is the live rule table a probe asks, when this process does not hold one itself.
+	// In aegisd it is a client of the resolver's verification socket; in a single-process
+	// arrangement it is left nil and Engine answers. Nil for both means there is nothing to ask,
+	// and TestPolicy then reports the stored status and stamps nothing.
+	Prober Prober
+	Auth   *auth.Manager
 
 	// Bus is the event bus transports deliver from. Nil means this process has no event
 	// delivery and ListEvents answers an empty page; readiness, not a read, is where a
@@ -134,6 +159,17 @@ type Deps struct {
 	// ApprovalTTL is how long a pending approval waits. Zero means 24h
 	// (config.policy.approval_ttl).
 	ApprovalTTL time.Duration
+	// QueryLogDropped reports how many query-log records the ingest path shed under
+	// backpressure since start. Nil means this process carries no ingest counter and
+	// Stats reports zero — never a guess (contract 1.0.63).
+	QueryLogDropped func() int64
+	// VerifyCounters reports the probe channel's two losses: requests that produced no
+	// observation, and answers that arrived and could not be used. They sit beside
+	// QueryLogDropped because both are counters of what did not cross a handoff — and because
+	// "no policy was ever probed" and "no policy could be probed" look identical without them.
+	// Nil means this process carries no probe channel; Stats reports zero, never a guess.
+	VerifyCounters func() (failed, dropped int64)
+
 	// Now is the service clock. Nil means the wall clock in UTC.
 	Now func() time.Time
 	// NewID mints resource ids. Nil means 128 random bits in lowercase hex.
