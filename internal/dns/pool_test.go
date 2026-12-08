@@ -168,7 +168,7 @@ func BenchmarkPoolVsDial(b *testing.B) {
 	})
 }
 
-// TestPoolSegregatesTransports: a pooled UDP connection must never
+// TestPoolSegregatesTransports pins that a pooled UDP connection must never
 // serve a TCP exchange: mixing them turns the TC fallback into "ask the same thing
 // over UDP again", which returns a truncated answer instead of the full one.
 func TestPoolSegregatesTransports(t *testing.T) {

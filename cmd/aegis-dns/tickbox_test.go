@@ -5,10 +5,9 @@ import (
 	"time"
 )
 
-// TestTickboxResetsImmediately is the shape at its smallest: a ticker due an hour out
-// must fire on the NEW period as soon as the reload
-// resets it. If the tick handler ever starts re-arming itself from a captured interval
-// again, this is the test that notices.
+// TestTickboxResetsImmediately is the shape at its smallest: a ticker due an hour out must
+// fire on the NEW period as soon as the reload resets it. If the tick handler ever starts
+// re-arming itself from a captured interval again, this is the test that notices.
 func TestTickboxResetsImmediately(t *testing.T) {
 	box := &tickbox{}
 	ticker := time.NewTicker(time.Hour)

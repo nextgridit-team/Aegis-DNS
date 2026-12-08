@@ -21,7 +21,7 @@ import (
 )
 
 // Hash is a SHA-256 digest as 64 lowercase hex characters. It is an alias, not a second
-// declaration (ruling N2): one type, one encoder.
+// declaration: one type, one encoder.
 type Hash = policy.Hash
 
 // ValueError is an alias of policy.ValueError: same fields, same meaning.

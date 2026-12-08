@@ -105,6 +105,29 @@ one to exist, so the same surface is graded in both tree modes.
    grades. It is fitted to the register that was actually written and not to the idea of one: a
    paraphrase that reaches for the same citation without one of the four words — *the record*, *the
    round*, *the finding list* — passes, and adding a form to the list is the fix when one is seen.
+   The same rule reads a second alphabet: **work-item labels**. A finding or a blocker was tracked
+   under a capital N or B and a number, and a slab under *slab* and a number, so a shipped comment
+   that names a finding ("is" and then a label) or a blocker (a failure message saying the fixture
+   "no longer reproduces" one) cites a record a public reader cannot open — and a failure message is
+   the worst place for one, because it appears when the reader has least context. The label is a
+   capital N or B and one or two digits, or the word *slab* and a number; this document does not
+   spell one, for the same reason the checker's own fixtures do not. An R-label is deliberately
+   absent: no shipped file used one, and an R with a digit is a shape ordinary identifiers and
+   register names take, so the rule would refuse a variable named that way. `Dnn` stays ratcheted,
+   since the contract change log needs it. This arm
+   grades **text only**: the surface walk reads every tracked path as bytes on purpose, and a letter
+   and a digit fall out of compressed data by chance — the arm's first run refused a demo video
+   thirty-one times for its entropy. A line is text when it is valid UTF-8 with no control character
+   other than a tab.
+   A **record number written as prose** is the same citation. Nine or ten shipped comments said
+   nine or ten of them said "in review" and then a number, or named a number and then "said" — the
+   identifier arm only ever saw the capital-and-hyphen spelling, so those went unseen through four
+   review rounds, and a failure message is the worst place for one. The arm is the word (or its plural), any run of the
+   separators a writer reaches for, then a three-digit number: `0[0-9]{2}` padded at any value,
+   `1[0-9]{2}` or `20[0-9]` unpadded, since 100–209 is the range this project has used and a count
+   in prose is two digits or a round number. The cost is stated rather than hidden: a sentence that
+   puts the word in front of "200 lines" is refused, because 200 is inside the range. A rule that
+   cannot tell a count from a citation has to pick one.
 2. **Ratcheted.** Ruling references (`Dnn`, `ADR-nnnn`) are usually a parenthesis after a sentence
    that already states the rule, and no grep can tell that from a citation the sentence depends on.
    So they are counted per file against `docs/public-contract/vocabulary-ratchet.json`: a count

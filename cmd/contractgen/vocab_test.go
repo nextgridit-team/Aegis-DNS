@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -866,9 +867,11 @@ func TestForbiddenFailsOnProseRegister(t *testing.T) {
 		strings.Replace(ref("the ", "milestone"), " ", "\u00a0", 1) + " had a no-break space.",
 		// The same citation without the hyphen-and-capitals form the first pattern matched: a bare
 		// zero-padded number after the word, which is how the phrase reads in ordinary prose.
-		"behaviour changed in " + ref("rev", "iew") + " 069 B1, not since.",
-		"signed off in " + ref("Rev", "iew") + "-011 N2, per the record.",
-		"closed by " + ref("rev", "iew") + " #069 B1, with the hash spelling.",
+		"behaviour changed in " + ref("rev", "iew") + " 069 " + ref("B", "1") + ", not since.",
+		"signed off in " + ref("Rev", "iew") + "-011 " + ref("N", "2") + ", per the record.",
+		"closed by " + ref("rev", "iew") + " #069 " + ref("B", "1") + ", with the hash spelling.",
+		"two records settled it: " + ref("rev", "iew") + "s 066/068.",
+		"the third form is " + ref("rev", "iew") + " 100, unpadded.",
 	}
 	for _, body := range phrases {
 		root, tracked := scratchTree(t, map[string]string{
@@ -878,9 +881,83 @@ func TestForbiddenFailsOnProseRegister(t *testing.T) {
 		if err != nil {
 			t.Fatalf("scan %q: %v", body, err)
 		}
-		if len(hits) != 1 {
-			t.Fatalf("the prose register in %q produced %d hits, want 1: %v", body, len(hits), hits)
+		// At least one hit, and at least one of them is the citation this arm is about: a phrase
+		// that carried a work-item label now reports that label too, and a run that reported only
+		// the label would not show this arm firing at all.
+		if len(hits) == 0 || onlyLabels(hits) {
+			t.Fatalf("the prose register in %q produced %d hits (%v), want the citation among them", body, len(hits), hits)
 		}
+	}
+	// A citation that lists two numbers is one finding, and the finding quotes both: a report
+	// naming only the first would leave the second for the next round to find.
+	body := "two records settled it: " + ref("rev", "iew") + "s 066, 068 and 069."
+	root, tracked := scratchTree(t, map[string]string{
+		"internal/keep/a.go": "package keep\n\n// " + body + "\n",
+	})
+	hits, _, err := scanForbidden(root, tracked)
+	if err != nil {
+		t.Fatalf("scan %q: %v", body, err)
+	}
+	if len(hits) != 1 || !strings.Contains(hits[0].Token, "066") || !strings.Contains(hits[0].Token, "068") {
+		t.Fatalf("a citation listing two numbers produced %v, want one finding quoting both", hits)
+	}
+}
+
+// TestForbiddenFailsOnWorkItemLabels pins the third arm over register: the labels findings and
+// blockers were tracked under. The phrases are assembled at run time for the same reason the prose
+// arm's are - this package ships inside the surface it grades, so its own source may not spell a
+// label - and the negatives pin the boundary that keeps the arm from refusing ordinary code: a
+// number inside a hex literal, a label with a letter on both sides, and a label in a line that is
+// not text at all.
+func TestForbiddenFailsOnWorkItemLabels(t *testing.T) {
+	labels := []string{
+		"the guard named in " + ref("N", "1") + " still fires.",
+		"reproduces " + ref("B", "1") + " exactly.",
+		"closed under " + ref("N", "12") + ".",
+		"that wiring was owed since " + ref("sla", "b 10") + ".",
+		"the " + ref("sla", "b-4") + " gap, named rather than invented.",
+	}
+	for _, body := range labels {
+		root, tracked := scratchTree(t, map[string]string{
+			"internal/keep/a.go": "package keep\n\n// " + body + "\n",
+		})
+		hits, _, err := scanForbidden(root, tracked)
+		if err != nil {
+			t.Fatalf("scan %q: %v", body, err)
+		}
+		if len(hits) != 1 {
+			t.Fatalf("the label in %q produced %d hits, want 1: %v", body, len(hits), hits)
+		}
+	}
+	clean := []string{
+		"the value 0" + ref("x", "B") + ref("", "1") + " is a hex literal.",
+		"the " + ref("B", "2") + "B path stays as it is.",
+		"review 12 files before merging.",
+	}
+	for _, body := range clean {
+		root, tracked := scratchTree(t, map[string]string{
+			"internal/keep/a.go": "package keep\n\n// " + body + "\n",
+		})
+		hits, _, err := scanForbidden(root, tracked)
+		if err != nil {
+			t.Fatalf("scan %q: %v", body, err)
+		}
+		if len(hits) != 0 {
+			t.Fatalf("%q was refused (%v); the label arm must not grade ordinary code", body, hits)
+		}
+	}
+	// A line carrying control bytes is not text, so a letter and a digit that fall out of
+	// compressed bytes by chance are not a citation. The same line with those bytes removed is
+	// text, and then the arm fires - the guard is the line's text-ness, and the negative above
+	// shows the arm is otherwise alive.
+	root, tracked := scratchTree(t, map[string]string{
+		"internal/keep/a.go": "package keep\n\n// \x00\x01 " + ref("N", "1") + " \x02\n",
+	})
+	if hits, _, err := scanForbidden(root, tracked); err != nil || len(hits) != 0 {
+		t.Fatalf("a line carrying control bytes was graded as text: hits=%v err=%v", hits, err)
+	}
+	if !isTextLine("// a line a person wrote") || isTextLine("// \x00 a byte a compressor wrote") {
+		t.Fatal("isTextLine does not separate a line a person could write from compressed bytes")
 	}
 }
 
@@ -896,6 +973,10 @@ func TestProseRegisterAllowsTheIndefiniteForm(t *testing.T) {
 		"this milestone-free note covers a round of work.",
 		// A plain count is not a citation: the digit width is what keeps the rule narrow.
 		"review 12 files before merging and 3 after.",
+		// Nor is a round number outside the range this project has used. A count in prose is two
+		// digits or a round number, and the arm's unpadded form stops at 209 for that reason.
+		ref("rev", "iew") + " 500 files, a count rather than a citation.",
+		"a second " + ref("rev", "iew") + " 750 ms in, still a duration.",
 	}
 	for _, body := range allowed {
 		root, tracked := scratchTree(t, map[string]string{
@@ -1314,4 +1395,16 @@ func TestCleanRunStillPrintsItsOKLines(t *testing.T) {
 			t.Fatalf("a clean run does not report %q:\n%s", want, joined)
 		}
 	}
+}
+
+// onlyLabels reports whether every hit is a work-item label rather than the register this test is
+// about. The labels are assembled here for the same reason the phrases are.
+func onlyLabels(hits []vocabHit) bool {
+	label := regexp.MustCompile(`^(?:` + ref("N", "") + `|` + ref("B", "") + `)[0-9]{1,2}$|^` + ref("sla", "b") + `[ -][0-9]+$`)
+	for _, h := range hits {
+		if !label.MatchString(h.Token) {
+			return false
+		}
+	}
+	return true
 }

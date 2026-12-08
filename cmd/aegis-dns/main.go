@@ -483,7 +483,7 @@ func poll(ctx context.Context, every func() time.Duration, box *tickbox, gate *r
 }
 
 // assemble builds the runtime from the validated config. Every bound comes from the
-// file: no literals for cache sizes or pool sizes (that wiring was owed since slab 10).
+// file: no literals for cache sizes or pool sizes.
 func assemble(cfg config.Config, logger *slog.Logger, sink dns.EventSink) (*dns.Engine, *router, []*dns.Server, error) {
 	// The config must not assert a capability this build lacks (the D14
 	// class). Routing, client identity and the management surfaces are not wired, so a
@@ -505,7 +505,7 @@ func assemble(cfg config.Config, logger *slog.Logger, sink dns.EventSink) (*dns.
 		return nil, nil, nil, err
 	}
 
-	// Cache bounds come from the file, never from literals (owed since slab 10).
+	// Cache bounds come from the file, never from literals.
 	cache := dns.NewCache(cfg.Cache.MaxEntries, cfg.Cache.MinTTL, cfg.Cache.MaxTTL, cfg.Cache.NegativeTTL)
 
 	var servers []*dns.Server

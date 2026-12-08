@@ -123,7 +123,7 @@ func validateRules(rules []Rule, tags []string) error {
 			return &ValueError{Field: field + ".id", Value: `""`, Reason: "empty"}
 		}
 		if prev, dup := seen[r.ID]; dup {
-			// N8: unique Rule.ID is contractual, and the error names both rules.
+			// A unique rule ID is contractual, and the error names both rules.
 			return &ValueError{
 				Field:  fmt.Sprintf("rules[%d].id/rules[%d].id", prev, i),
 				Value:  quote(r.ID),

@@ -357,9 +357,8 @@ func TestDefaultIsInternallyConsistent(t *testing.T) {
 	}
 }
 
-// TestEnvOverrideIsApplied pins that the file says one thing, the environment
-// says another, and the environment wins (service-interfaces.md, "defaults -> file ->
-// env overrides -> validation").
+// TestEnvOverrideIsApplied pins the precedence: when the file says one thing and the
+// environment says another, the environment wins.
 func TestEnvOverrideIsApplied(t *testing.T) {
 	dir := t.TempDir()
 	doc := `{"limits":{"max_inflight":64},"snapshot":{"dir":"` + dir + `"}}`
@@ -558,7 +557,7 @@ func TestCheckEnvironmentNamesTheObservedFault(t *testing.T) {
 	}
 }
 
-// TestLongTokensAreCappedExplicitly is D19(a)/N1: a pasted 4 KB key cannot become a
+// TestLongTokensAreCappedExplicitly is D19(a): a pasted 4 KB key cannot become a
 // 4 KB log line, and truncation is stated as a count rather than a bare ellipsis.
 func TestLongTokensAreCappedExplicitly(t *testing.T) {
 	long := strings.Repeat("k", 4000)
