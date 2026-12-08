@@ -177,7 +177,7 @@ is the debug switch: the root survives, and both the drill and the recipe print 
   single figure describes its size, because what dominates it is whether the database still had a
   write-ahead log when the run stopped: a recorded failing run whose window held 52 entries kept
   `204191` B, the same command interrupted twice measured `169474` B in one run and `1290906` B in
-  another, and the difference between those two is a `aegis.db-wal` the teardown never folded back
+  another, and the difference between those two is an `aegis.db-wal` the teardown never folded back
   into the database, not the entry count. So read any figure here as what one ending cost, not as
   what a failure costs, and check `du -sb` on the run directory you actually have. Removing the
   root is the operator's job. This is the only place
@@ -332,8 +332,8 @@ product: `probes` counts how many probes its 100 ms loop sent in the window
 measures from the expiry instant to the probe that saw the generation restored. Two intervals set
 it, neither of them a deployment's: the drill ticks the expiry sweep every 250 ms (`-expiry-interval
 250ms`, `cmd/aegisctl/drill.go:471`; the product default is one minute, `limits.expiry_sweep_interval`
-in `internal/config/config.go:222`) and the restore loop polls every 100 ms. Those two bound the wait
-at 350 ms, and the eight milliseconds above that the slowest run shows is the publish and the probe
+in `internal/config/config.go:222`) and the restore loop polls every 100 ms. Those two together contribute
+350 ms, and the eight milliseconds above that the slowest run shows is the publish and the probe
 themselves - so read the figure as two intervals plus a publish, not as a ceiling the product
 promises. Measured `133` ms at the fastest and `358` ms at the slowest; the
 number to read is the rcode on the probe's line, not the duration.
