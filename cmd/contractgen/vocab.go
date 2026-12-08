@@ -115,7 +115,7 @@ var (
 	vocabularyExcludedTrees = []string{
 		"docs/acceptance",
 		"docs/adr",
-		"docs" + "/" + "lanes",
+		laneDir,
 	}
 
 	// vocabularySurface is what the fixture records as its scope. A copy of the tracked set in the
@@ -238,24 +238,32 @@ var (
 	rulingRefRe = regexp.MustCompile(`\bD[0-9]{2,3}\b`)
 	adrRefRe    = regexp.MustCompile(`\bADR-[0-9]{4}\b`)
 
+	// laneDir is the internal lane directory's NAME, spelled once. It is assembled from pieces
+	// because the name is one of the tokens rule 1 forbids and this file is inside the surface it
+	// grades, and it is one constant because it was three strings in three places (the exclusion
+	// entry, the pattern and the message token): renaming the directory meant editing all three and
+	// hoping, and the pattern and the message disagreeing is a hit reported against a name the rule
+	// does not print.
+	laneDir = "docs" + "/" + "lanes"
+
 	// Rule 1's three tokens. Each pattern is assembled so this file's SOURCE carries no matching
 	// text: the review pattern would not match its own character class anyway (the source has
 	// "[0-9]" after the hyphen, not a digit), but the other two would match themselves, and a
 	// checker that trips on its own source is a checker nobody can keep green.
 	reviewRefRe  = regexp.MustCompile("REVIEW" + `-[0-9]+`)
 	laneLogRefRe = regexp.MustCompile("CODER" + "-LOG")
-	// lanePathRefRe matches the internal lane directory's NAME, not one spelling of a path into
-	// it: the rule is about naming a document a public reader cannot have, and the directory name
-	// with no trailing slash names it exactly as well as a path below it does. A pattern that
-	// insisted on the slash was walked around by dropping one character - a comment saying
-	// "nothing here opens <the directory>:" passed the guard while still naming it - so the match
-	// ends where a path component ends: a separator, the end of the line, or a character that
-	// cannot continue a name. Not on a bare word boundary, which "-" satisfies: a sibling file
-	// called "lanes-and-ties.md" is a different name and stays clean, as does "lanestash.md".
-	lanePathRefRe = regexp.MustCompile("docs" + "/" + "lanes" + `(/|$|[^-\w])`)
+	// lanePathRefRe matches the lane directory's name, not one spelling of a path into it: the rule
+	// is about naming a document a public reader cannot have, and the directory name with no
+	// trailing slash names it exactly as well as a path below it does. A pattern that insisted on
+	// the slash was walked around by dropping one character - a comment saying "nothing here opens
+	// <the directory>:" passed the guard while still naming it - so the match ends where a path
+	// component ends: a separator, the end of the line, or a character that cannot continue a name.
+	// Not on a bare word boundary, which "-" satisfies: a sibling file called "lanes-and-ties.md" is
+	// a different name and stays clean, as does "lanestash.md".
+	lanePathRefRe = regexp.MustCompile(laneDir + `(/|$|[^-\w])`)
 	// lanePathToken is what the failure message prints for a lane-path hit: the directory, spelled
 	// the way a reader of the rule would recognise it, without the separator the match consumed.
-	lanePathToken = "docs" + "/" + "lanes"
+	lanePathToken = laneDir
 )
 
 // vocabCounts is one file's pinned counts. A file with no references is absent from the fixture:
