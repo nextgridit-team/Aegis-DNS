@@ -287,14 +287,13 @@ var (
 	// a citation has to pick, and refusing a rewrite of one sentence is cheaper than shipping a
 	// citation. (This comment cannot spell the sentence it describes - it ships inside the surface
 	// it grades, which is why the fixture assembles its phrases at run time.)
-	// A citation that lists two numbers is one finding, and the finding quotes both, because a
-	// report that named only the first would leave the second for the next round to find. (As
-	// ever, the comment cannot spell the example it describes.)
-	// A list can be joined by punctuation or by the word a writer actually uses between the last
-	// two numbers - "066, 068 and 069" - so the join between numbers is either any run of
-	// separators or that word, and nothing else.
+	// A citation can list several numbers, and then it is one finding that quotes them all - a
+	// report naming only the first would leave the rest for a later round to find. The join
+	// between two numbers is any run of separators, or the word a writer puts before the last one,
+	// with or without the comma that often precedes it; nothing else is a join, so a sentence that
+	// merely mentions this word and then a count stays clean.
 	bareReviewRefRe = regexp.MustCompile(`(?i)\breviews?[-_ #/]*(?:0[0-9]{2}|1[0-9]{2}|20[0-9])` +
-		`(?:(?:[-_ #/,]+|\s*and\s+)(?:0[0-9]{2}|1[0-9]{2}|20[0-9]))*\b`)
+		`(?:(?:\s*,?\s*and\s+|[-_ #/,]+)(?:0[0-9]{2}|1[0-9]{2}|20[0-9]))*\b`)
 	// reviewRefExactRe is the identifier spelling reviewRefRe already reports, used only so the
 	// prose arm can stay silent on a match the identifier arm owns.
 	reviewRefExactRe = regexp.MustCompile(`^REVIEW-[0-9]+$`)
