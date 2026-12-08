@@ -29,7 +29,7 @@ name: aegis-dns
 
 services:
   resolver:
-    image: aegis-dns-resolver:${AEGIS_TAG:-dev}
+    image: ${AEGIS_IMAGE_PREFIX:-}aegis-dns-resolver:${AEGIS_TAG:-dev}
     build:
       context: .
       target: resolver
@@ -64,7 +64,7 @@ services:
     # health endpoint in the data plane is a finding, not something packaging may invent.
 
   aegisd:
-    image: aegis-dns-management:${AEGIS_TAG:-dev}
+    image: ${AEGIS_IMAGE_PREFIX:-}aegis-dns-management:${AEGIS_TAG:-dev}
     build:
       context: .
       target: control

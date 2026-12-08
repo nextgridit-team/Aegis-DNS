@@ -12,6 +12,10 @@ policy change with its expected answer and its reversal. Everything below was ve
 this page is published from; the published branch can lag this page by a commit, so where a quote and
 your output disagree, this tree is the authority.
 
+## Published images
+
+GitHub Actions builds the resolver and management images from tested changes on `main`. Use matching `sha-<full-commit>` tags to deploy a pair. The `latest` tags follow passing main builds. With the deployment configuration and credentials prepared, set `AEGIS_IMAGE_PREFIX=ghcr.io/nextgridit-team/` and `AEGIS_TAG=sha-<full-commit>`, then run `docker compose pull` and `docker compose up -d --no-build`. The local demo below builds its own isolated fixture.
+
 ## Quick start
 
 You need Docker with Compose and `dig`. The example binds `127.0.0.1`, so it cannot answer queries
