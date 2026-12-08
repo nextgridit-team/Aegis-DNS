@@ -248,6 +248,33 @@ else
 	echo "ok: no main packages yet (library-only tree); every package compiled"
 fi
 
+step "package provenance"
+# `go build ./...` and `go test ./...` walk the FILESYSTEM, not the index. An ignored scratch
+# directory inside the module therefore compiles, vets and tests as if it were product: it
+# widens the step list, changes the package count and can turn the gate red for code that was
+# never committed. A green gate has to describe the tree that was committed, so a package with
+# no tracked files is a failure rather than a note. Exported trees carry no .git and are
+# composed only of manifest paths, so the check is skipped there by construction.
+if [ -d .git ]; then
+	provenance_bad=""
+	for dir in $(go list -f '{{.Dir}}' ./...); do
+		rel=${dir#"$PWD"}
+		rel=${rel#/}
+		[ -z "$rel" ] && rel=.
+		if [ -z "$(git -c safe.directory='*' ls-files -- "$rel" | head -1)" ]; then
+			provenance_bad="$provenance_bad $rel"
+		fi
+	done
+	if [ -n "$provenance_bad" ]; then
+		printf 'untracked package directories widened this run:%s\n' "$provenance_bad"
+		printf '      Move scratch code out of the module, or commit it. The gate grades committed trees.\n'
+		exit 1
+	fi
+	echo "ok: every package directory holds tracked files"
+else
+	echo "ok: exported tree, no inside-module scratch possible"
+fi
+
 step "go vet"
 go vet ./...
 
