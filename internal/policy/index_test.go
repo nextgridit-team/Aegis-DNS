@@ -144,7 +144,7 @@ func oracleCandidates(rules []Rule, qname string, now time.Time) []Rule {
 	return out
 }
 
-// TestEvaluateDeepSuffixChain: a query name whose suffix chain
+// TestEvaluateDeepSuffixChain pins a query name whose suffix chain
 // produces more ordered runs than a fixed-size cursor could hold used to panic
 // inside the one decision function; DNS permits up to 127 labels and the name is
 // attacker-chosen, so the array must not carry a fixed bound.

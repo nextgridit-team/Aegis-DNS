@@ -36,9 +36,10 @@ func approveAs(t *testing.T, h *harness, id string) {
 	}
 }
 
-// TestRevertCannotActivatePendingPolicy is B1: revert writes active, so on a policy waiting for
-// approval it would be a second way to activate without the second principal. It must refuse and
-// name the approval; after that approval decides, the revert is allowed.
+// TestRevertCannotActivatePendingPolicy pins that a revert never activates: revert writes active,
+// so on a policy waiting for approval it would be a second way to activate without the second
+// principal. It must refuse and name the approval; after that approval decides, the revert is
+// allowed.
 func TestRevertCannotActivatePendingPolicy(t *testing.T) {
 	h := newHarness(t)
 	ctx := h.ctx(h.admin, "POST /api/v1/policies")
@@ -106,9 +107,9 @@ func TestRevertCannotActivatePendingPolicy(t *testing.T) {
 	}
 }
 
-// TestMonitorToEnforceIsRefused is B2: an active monitor policy is not gated, so flipping its
-// mode in place would produce an active enforce policy with no approval. The service refuses with
-// 400 and names the escalation path; monitor stays monitor.
+// TestMonitorToEnforceIsRefused pins that mode cannot escalate in place: an active monitor policy
+// is not gated, so flipping its mode would produce an active enforce policy with no approval. The
+// service refuses with 400 and names the escalation path; monitor stays monitor.
 func TestMonitorToEnforceIsRefused(t *testing.T) {
 	h := newHarness(t)
 	ctx := h.ctx(h.admin, "POST /api/v1/policies")
@@ -162,7 +163,8 @@ func TestMonitorToEnforceIsRefused(t *testing.T) {
 	}
 }
 
-// TestNewRequiresApprovalStore is N1: a nil store used to keep the ungated create path. The
+// TestNewRequiresApprovalStore pins that the store cannot be omitted: a nil store used to keep
+// the ungated create path. The
 // constructor now refuses it, so the wiring mistake is a startup error.
 func TestNewRequiresApprovalStore(t *testing.T) {
 	if _, err := app.New(app.Deps{}); err == nil {

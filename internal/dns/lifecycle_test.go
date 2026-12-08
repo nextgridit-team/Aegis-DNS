@@ -8,9 +8,10 @@ import (
 	"github.com/nextgridit-team/aegis-dns/internal/policy"
 )
 
-// TestStartAndShutdownAreDataRaceFree pins the class of defect where the listener fields were written by bind, read by the serve goroutines, cleared on
-// a failed pairing attempt, and read again by Shutdown, with no synchronisation between any of
-// them. It surfaced as whichever test happened to be running — three different tests failed on
+// TestStartAndShutdownAreDataRaceFree pins the class of defect where the listener fields were
+// written by bind, read by the serve goroutines, cleared on a failed pairing attempt, and read
+// again by Shutdown, with no synchronisation between any of them. It surfaced as whichever test
+// happened to be running — three different tests failed on
 // three different runs, all at 0.00s, each immediately after a DATA RACE report.
 //
 // Two properties are asserted, and the first is the one that reproduces:

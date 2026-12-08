@@ -286,8 +286,9 @@ func (w *failComplete) Complete(ctx context.Context, key string, status int, bod
 	return w.IdempotencyService.Complete(ctx, key, status, body)
 }
 
-// TestHTTPIdempotencyDifferentBodyConflicts is review 100 defect 1: a key already used with a
-// different body must be refused, not answered with the stored response of the original.
+// TestHTTPIdempotencyDifferentBodyConflicts pins the first claim in this file's family: a key
+// already used with a different body must be refused, not answered with the stored response of
+// the original.
 func TestHTTPIdempotencyDifferentBodyConflicts(t *testing.T) {
 	f := newFixture(t)
 	first := policyBody("idem-conflict")
@@ -355,9 +356,9 @@ func TestHTTPIdempotencyDifferentBodyConflicts(t *testing.T) {
 	}
 }
 
-// TestHTTPIdempotencyLostResultDoesNotDoubleApply is review 100 defect 2: the result cannot be
-// stored after the effect (crash between them). The retry must be refused as an unknown
-// outcome, not re-apply the mutation.
+// TestHTTPIdempotencyLostResultDoesNotDoubleApply pins the second claim: the result cannot be
+// stored after the effect (a crash can land between them), so the retry must be refused as an
+// unknown outcome rather than re-apply the mutation.
 func TestHTTPIdempotencyLostResultDoesNotDoubleApply(t *testing.T) {
 	f := newFixture(t)
 	f.server.Services.Idempotency = &failComplete{IdempotencyService: f.app.Idempotency, fail: true}

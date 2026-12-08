@@ -5,8 +5,8 @@ package feedbridge_test
 // thing, which is what makes "one event in one interval, two across two" a test rather than a
 // sleep.
 //
-// This is criterion 9's delivery half. The emitter (graded in reviews 066/068) still decides
-// what is stale and when; nothing here re-derives freshness.
+// This is criterion 9's delivery half. The emitter still decides what is stale and when;
+// nothing here re-derives freshness.
 
 import (
 	"context"

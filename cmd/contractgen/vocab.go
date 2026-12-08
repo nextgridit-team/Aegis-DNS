@@ -67,6 +67,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // The shipped surface, as rules over the tracked set. See the SCOPE note above.
@@ -271,15 +272,48 @@ var (
 	// source does not spell any of them next to a definite article.
 	registerNouns = []string{"ru" + "ling", "review" + "er", "block" + "er", "mile" + "stone"}
 	reviewRefRe   = regexp.MustCompile("REVIEW" + `-[0-9]+`)
-	// bareReviewRefRe matches the same citation written as prose: the word, then any run of the
-	// separators a writer reaches for - hyphen, underscore, space, hash - then a zero-padded
-	// two-digit number. The run matters because a writer puts a dash after the word as readily as
-	// the hyphen inside it. The capitals-and-hyphen form above
-	// never saw it, and forty-seven shipped comments carried it. The zero padding is what keeps the
-	// rule narrow - an ordinary sentence counts files rather than citing a record, and a rule that
-	// refused the count would be turned off within a week.
-	bareReviewRefRe = regexp.MustCompile(`(?i)\breview[-_ #]*0[0-9]{2}\b`)
-	laneLogRefRe    = regexp.MustCompile("CODER" + "-LOG")
+	// bareReviewRefRe matches the same citation written as prose: the word (or its plural, since a
+	// comment cites two records as readily as one), then any run of the separators a writer reaches
+	// for - hyphen, underscore, space, hash, slash - then a three-digit number.
+	//
+	// Three digits rather than two is the first thing that keeps the rule narrow: a comment that
+	// says how many files to read says two digits or a round number, and record numbers are three.
+	// The second is the range, unpadded: only 100-209 is a number this project has used, and a
+	// comment that says "500" or "750" says a quantity. A padded form is a record number at any
+	// value, because nobody pads a count with a leading zero.
+	//
+	// The cost is recorded rather than hidden: an ordinary sentence that puts this word in front of
+	// "200 lines" is refused, because 200 is inside the range. A rule that cannot tell a count from
+	// a citation has to pick, and refusing a rewrite of one sentence is cheaper than shipping a
+	// citation. (This comment cannot spell the sentence it describes - it ships inside the surface
+	// it grades, which is why the fixture assembles its phrases at run time.)
+	// A citation that lists two numbers is one finding, and the finding quotes both, because a
+	// report that named only the first would leave the second for the next round to find. (As
+	// ever, the comment cannot spell the example it describes.)
+	bareReviewRefRe = regexp.MustCompile(`(?i)\breviews?[-_ #/]*(?:0[0-9]{2}|1[0-9]{2}|20[0-9])(?:[-_ #/,]+(?:0[0-9]{2}|1[0-9]{2}|20[0-9]))*\b`)
+	// reviewRefExactRe is the identifier spelling reviewRefRe already reports, used only so the
+	// prose arm can stay silent on a match the identifier arm owns.
+	reviewRefExactRe = regexp.MustCompile(`^REVIEW-[0-9]+$`)
+
+	// workItemRefRe matches a work-item label: a capital letter from the two series findings and
+	// blockers were tracked under, followed by one or two digits. A shipped comment that says "is"
+	// and then such a label names a record the reader of a public export cannot open. A failure
+	// message is the worst place for one, because it appears at the moment the reader has least
+	// context.
+	//
+	// This arm grades TEXT only (see textOnly): a label is a token in a sentence, and a binary asset
+	// is scanned as bytes by the walk, where a letter and a digit fall out of compressed data by
+	// chance. Matching those would make the rule refuse a video for its entropy.
+	//
+	// R is deliberately not in the class. No shipped file uses an R-label, and R1 is a shape that
+	// ordinary identifiers and register names take; a rule that refuses a variable named R2 is a
+	// rule someone switches off.
+	workItemRefRe = regexp.MustCompile(`\b(?:N|B)[0-9]{1,2}\b`)
+
+	// slabRefRe matches a work-item name of the other spelling: the word "slab" and a number, with a
+	// space or a hyphen between, since both spellings were used.
+	slabRefRe    = regexp.MustCompile(`(?i)\bslab[ -][0-9]+\b`)
+	laneLogRefRe = regexp.MustCompile("CODER" + "-LOG")
 	// lanePathRefRe matches the lane directory's name, not one spelling of a path into it: the rule
 	// is about naming a document a public reader cannot have, and the directory name with no
 	// trailing slash names it exactly as well as a path below it does. A pattern that insisted on
@@ -346,6 +380,25 @@ func (s surfaceScan) summary() string {
 		return ""
 	}
 	return strings.Join(names, ", ")
+}
+
+// isTextLine reports whether a line is text a person could have written: valid UTF-8 with no
+// control characters other than a tab. An arm restricted to text says so, because a byte sequence
+// that is not text cannot carry a sentence, and the walk reads every tracked path as bytes on
+// purpose - a rule graded on entropy finds letters and digits inside a video.
+func isTextLine(line string) bool {
+	if !utf8.ValidString(line) {
+		return false
+	}
+	for _, r := range line {
+		if r == '\t' {
+			continue
+		}
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // walkShipped enumerates the shipped surface and hands each file's bytes to visit, once. It is the
@@ -443,14 +496,33 @@ var forbiddenTokens = []struct {
 	// name renders the token for the message: the matched text for identifiers (the number says
 	// more than "a review identifier"), the rule's own spelling for the two fixed tokens.
 	name func(found string) string
+	// textOnly restricts an arm to lines that are text. Two arms have alphabets that occur in
+	// compressed bytes by chance, and a rule that refused a video for its entropy would be turned
+	// off; every other arm keeps grading bytes, because a path or a lane name is a byte sequence
+	// wherever it appears.
+	textOnly bool
 }{
-	{reviewRefRe, func(found string) string { return found }},
-	{bareReviewRefRe, func(found string) string { return found }},
-	{laneLogRefRe, func(string) string { return laneLogRefRe.String() }},
-	{lanePathRefRe, func(string) string { return lanePathToken }},
+	{reviewRefRe, func(found string) string { return found }, false},
+	// The prose arm and the identifier arm overlap on the identifier itself: an uppercase REVIEW
+	// with a hyphen and a three-digit number is also "a number after the word", so both entries
+	// would name it and a file with one citation would report two findings. The identifier arm
+	// owns that spelling and names it precisely; this arm stays silent on it, because one
+	// citation is one finding.
+	{bareReviewRefRe, func(found string) string {
+		if reviewRefExactRe.MatchString(found) {
+			return ""
+		}
+		return found
+	}, false},
+	{laneLogRefRe, func(string) string { return laneLogRefRe.String() }, false},
+	{lanePathRefRe, func(string) string { return lanePathToken }, false},
 	// The prose arm reports the phrase it matched, not a rule name: the definite form in a comment
 	// says more to the person fixing it than "an internal process register" does.
-	{registerRe, func(found string) string { return found }},
+	{registerRe, func(found string) string { return found }, false},
+	// Work-item labels report the label they matched: the label in the message tells the author
+	// exactly which token to remove, and the message does not have to describe the shape.
+	{workItemRefRe, func(found string) string { return found }, true},
+	{slabRefRe, func(found string) string { return found }, true},
 }
 
 // normaliseSpellings rewrites the POSIX-equivalent spellings of a path - a repeated separator, a "."
@@ -520,12 +592,19 @@ func scanBody(rel string, body []byte) []vocabHit {
 				rewritten = n
 			}
 		}
+		textLine := isTextLine(line)
 		for _, tok := range forbiddenTokens {
+			if tok.textOnly && !textLine {
+				continue
+			}
 			// Every hit in the line as written. These are the findings: they are the text a
-			// reader sees, and no rewrite of it may take one away.
+			// reader sees, and no rewrite of it may take one away. A name of "" means another
+			// entry in this table already owns this occurrence, and one citation is one finding.
 			onRaw := tok.re.FindAllStringIndex(raw, -1)
 			for _, at := range onRaw {
-				hits = append(hits, vocabHit{File: rel, Line: i + 1, Token: tok.name(raw[at[0]:at[1]])})
+				if name := tok.name(raw[at[0]:at[1]]); name != "" {
+					hits = append(hits, vocabHit{File: rel, Line: i + 1, Token: name})
+				}
 			}
 			if rewritten == "" {
 				continue
@@ -537,7 +616,9 @@ func scanBody(rel string, body []byte) []vocabHit {
 			onRewritten := tok.re.FindAllStringIndex(rewritten, -1)
 			for j := len(onRaw); j < len(onRewritten); j++ {
 				at := onRewritten[j]
-				hits = append(hits, vocabHit{File: rel, Line: i + 1, Token: tok.name(rewritten[at[0]:at[1]])})
+				if name := tok.name(rewritten[at[0]:at[1]]); name != "" {
+					hits = append(hits, vocabHit{File: rel, Line: i + 1, Token: name})
+				}
 			}
 		}
 	}
@@ -788,7 +869,7 @@ func runVocabulary(root, outPath, checkPath, tracked, drop string) error {
 		}
 		failures = append(failures, ratchet...)
 		if len(hits) == 0 {
-			line := []string{fmt.Sprintf("ok: no forbidden vocabulary in %d of %d tracked paths (%d internal-only excluded; review identifiers, lane-log names, lane paths, objects of the definite article)",
+			line := []string{fmt.Sprintf("ok: no forbidden vocabulary in %d of %d tracked paths (%d internal-only excluded; review identifiers, lane-log names, lane paths, objects of the definite article, work-item labels)",
 				surface.Scanned, surface.Scanned+surface.Excluded, surface.Excluded)}
 			// The identity of the excluded side, not just its size: a new internal document and a
 			// new shipped one both read as "+1 excluded" in the line above, and only this line can

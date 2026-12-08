@@ -216,7 +216,7 @@ if [ -z "$tracked_go" ]; then
 	# parent, git cannot read it, but the tree is a real checkout and the gate should grade it. A
 	# directory that is not a checkout at all - an exported tarball, a copy with `.git` stripped - has
 	# no `.git` entry and no git dir, and grading it under a different rule than the one this file
-	# documents would weaken the same refusal. So: `.git` present means "checkout I cannot
+	# documents would weaken that refusal to grade a checkout. So: `.git` present means "checkout I cannot
 	# read", absent means "not a checkout" and the gate stops.
 	if [ ! -e .git ]; then
 		echo "FAIL: $(pwd) has no .git entry — the gate grades a checkout, not a copy. (A tree that has a .git directory git cannot read is a different case: it takes the worktree scope below.)"

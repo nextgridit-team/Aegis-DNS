@@ -237,7 +237,7 @@ func TestServerDoesNotCacheTruncatedResponses(t *testing.T) {
 	second := ask()
 
 	if !first.Truncated {
-		t.Fatal("first response is not truncated; the fixture no longer reproduces B1")
+		t.Fatal("first response is not truncated; the fixture no longer produces a truncated first answer, so this test can no longer tell the two paths apart")
 	}
 	if !second.Truncated {
 		t.Fatal("second response lost the TC bit: a partial answer was served from cache as complete")

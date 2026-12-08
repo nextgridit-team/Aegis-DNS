@@ -154,7 +154,7 @@ func TestEngineEvaluateHonoursContext(t *testing.T) {
 	}
 }
 
-// TestEngineReloadReportsRefusedPublish: a corrupt candidate must
+// TestEngineReloadReportsRefusedPublish pins that a corrupt candidate must
 // leave the serving generation alone AND return a non-nil error: the reload loop reads
 // the error as "the publish was refused", and swallowing it reports success for a
 // publish that never happened.
