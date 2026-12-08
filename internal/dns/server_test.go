@@ -598,7 +598,11 @@ func TestShutdownOverrunReportsInflight(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	// 1s, not a sub-second value: limits.drain_timeout validates to [1s, 5m]
+	// (config/load.go:176-177), so 1s is the smallest deadline an operator can legally
+	// configure. A 150ms context here would prove the mechanism at a value no config can
+	// carry. The stub holds the exchange for 2s, so the deadline is genuinely exceeded.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	start := time.Now()
 	err = srv.Shutdown(ctx)
@@ -607,8 +611,13 @@ func TestShutdownOverrunReportsInflight(t *testing.T) {
 	if err == nil {
 		t.Fatal("Shutdown reported a clean stop while an exchange was still running")
 	}
-	if waited > time.Second {
-		t.Fatalf("Shutdown waited %v, past its own deadline", waited)
+	// Past its own deadline by a margin, not "instantly": an implementation that gave up
+	// without waiting would satisfy the error assertion alone.
+	if waited > time.Second+500*time.Millisecond {
+		t.Fatalf("Shutdown waited %v, past its own 1s deadline", waited)
+	}
+	if waited < time.Second/2 {
+		t.Fatalf("Shutdown returned after %v, well before its 1s deadline: it did not wait at all", waited)
 	}
 	if got := srv.Inflight(); got < 1 {
 		t.Fatalf("inflight after overrun = %d, want >= 1 so drain_overrun can report it", got)
