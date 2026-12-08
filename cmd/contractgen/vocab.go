@@ -384,12 +384,56 @@ var forbiddenTokens = []struct {
 	{lanePathRefRe, func(string) string { return lanePathToken }},
 }
 
+// normaliseSpellings rewrites the POSIX-equivalent spellings of a path - a repeated separator, a "."
+// component, and a "component/.." pair - so the lane-name pattern sees one spelling of the directory
+// and not a list of them. It runs on the LINE, immediately before the one match, for two reasons:
+//
+//   - Where the hole is. The spellings the pattern missed were typed into a file's CONTENT
+//     (a comment naming the directory as docs/./<dir>/ or docs//<dir>). The tracked set never
+//     carries them: git refuses a pathspec spelled docs/./x or docs//x, and `git ls-files` reports
+//     the canonical path, so there is nothing at collection to normalise. Anything collected comes
+//     from the index, which is already in this form.
+//   - One matcher. The pattern is the only place the directory's name is recognised. This function
+//     changes what the pattern is given, not how it decides, so there is no second rule to keep in
+//     step and no spelling that one of them accepts and the other does not.
+//
+// It is a textual collapse, not a resolution: nothing is stat'd, and a "component/.." pair is
+// dropped by pair. That can only join a line together, never split one, and the rule fails closed on
+// a join - a ".." with nothing to pop is dropped rather than kept, so ../<dir> names the directory
+// too. A line with nothing to collapse is returned as it arrived.
+func normaliseSpellings(line string) string {
+	segments := strings.Split(line, "/")
+	out := make([]string, 0, len(segments))
+	for _, seg := range segments {
+		switch seg {
+		case "", ".":
+			continue
+		case "..":
+			if n := len(out); n > 0 && out[n-1] != ".." {
+				out = out[:n-1]
+			}
+			continue
+		default:
+			out = append(out, seg)
+		}
+	}
+	if len(out) == len(segments) {
+		return line
+	}
+	return strings.Join(out, "/")
+}
+
 // scanBody is the scan itself: one split per file, then three cheap regexps per line. No
 // per-file process, no second read, no allocation beyond the lines themselves - the scan is a walk
 // over bytes already in hand, which is why it costs milliseconds over the whole surface.
 func scanBody(rel string, body []byte) []vocabHit {
 	var hits []vocabHit
 	for i, line := range strings.Split(string(body), "\n") {
+		// One rewrite, before the one match, and only on a line that can be hiding a name: a line
+		// with no "//" and no "/." is already in the spelling the pattern was written for.
+		if strings.Contains(line, "//") || strings.Contains(line, "/.") {
+			line = normaliseSpellings(line)
+		}
 		for _, tok := range forbiddenTokens {
 			for _, found := range tok.re.FindAllString(line, -1) {
 				hits = append(hits, vocabHit{File: rel, Line: i + 1, Token: tok.name(found)})

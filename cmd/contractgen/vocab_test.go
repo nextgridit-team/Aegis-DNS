@@ -646,6 +646,65 @@ func TestForbiddenFailsOnLanePath(t *testing.T) {
 	}
 }
 
+// TestLanePathMatchesEveryPOSIXSpelling is the half the pattern alone could not close: a path that
+// names the directory is the same document whether it is spelled with a repeated separator, a "."
+// component or a "component/.." pair. All three spellings are POSIX-equivalent to the one the
+// pattern was written for, git emits none of them, and a careless editor typing a comment can.
+func TestLanePathMatchesEveryPOSIXSpelling(t *testing.T) {
+	dir := ref("docs/", "lanes")
+	for _, c := range []struct {
+		name string
+		body string
+	}{
+		{"a dot component", "see docs/./" + ref("lanes", "/x.md") + " for the record."},
+		{"a doubled separator", "the records live in docs//" + "lanes and its subdirectories."},
+		{"a resolved parent", "see docs/../docs/" + "lanes/x.md, which is the same path."},
+		{"a trailing dot component", "the directory is docs/" + "lanes/."},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root, tracked := scratchTree(t, map[string]string{
+				"internal/keep/a.go": "package keep\n\n// " + c.body + "\n",
+			})
+			hits, _, err := scanForbidden(root, tracked)
+			if err != nil {
+				t.Fatalf("scan: %v", err)
+			}
+			if len(hits) != 1 {
+				t.Fatalf("%q produced %d hits, want 1: it names %s", c.body, len(hits), dir)
+			}
+			if hits[0].Token != lanePathToken {
+				t.Fatalf("hit token = %q, want %q", hits[0].Token, lanePathToken)
+			}
+			if hits[0].Line != 3 {
+				t.Fatalf("hit line = %d, want 3: the rewrite may not move a line", hits[0].Line)
+			}
+		})
+	}
+}
+
+// TestNormaliseSpellingsCannotInventAName is the guard on the rewrite: collapsing a line may join
+// text, never split it, and it may not turn a name that is not the directory into one. The
+// component boundary survives normalisation, which is what keeps the two halves of the rule - the
+// pattern and its input - from disagreeing.
+func TestNormaliseSpellingsCannotInventAName(t *testing.T) {
+	dir := ref("docs/", "lanes")
+	lane := "lanes"
+	for _, c := range []struct {
+		in, want string
+	}{
+		{"docs//" + lane + "/x.md", dir + "/x.md"},
+		{"docs/./" + lane + "/x.md", dir + "/x.md"},
+		{"docs/../docs/" + lane + "/x.md", dir + "/x.md"},
+		{"../docs/" + lane + "/x.md", dir + "/x.md"},
+		{dir + "/x.md", dir + "/x.md"},
+		{"a/./b is not a path", "a/b is not a path"},
+	} {
+		if got := normaliseSpellings(c.in); got != c.want {
+			t.Fatalf("normaliseSpellings(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
 // TestLanePathPatternKeepsTheComponentBoundary is the other half of the same decision: the pattern
 // may not be widened into a bare substring match. A path that merely begins with the same letters
 // is a different document and must stay clean, or the guard fails on a name it was never about.
