@@ -560,8 +560,8 @@ func hasHTTPAudit(t *testing.T, f *fixture, action, objectID, outcome, reasonCon
 	return false
 }
 
-// TestHTTPTemporaryPolicyNameConflict is REVIEW-111 B1: the respond-scope temporary path is a
-// create, so it must obey D74 too.
+// TestHTTPTemporaryPolicyNameConflict: the respond-scope temporary path is a create, so a name
+// already held by an active policy is refused here too.
 func TestHTTPTemporaryPolicyNameConflict(t *testing.T) {
 	f := newFixture(t)
 	name := "temp-dup"
@@ -591,8 +591,8 @@ func TestHTTPTemporaryPolicyNameConflict(t *testing.T) {
 	}
 }
 
-// TestHTTPRevertPolicyNameConflict is REVIEW-111 B2: reverting a version restores its name, so
-// the revert must refuse when another active policy now holds that name.
+// TestHTTPRevertPolicyNameConflict: reverting a version restores its name, so the revert must
+// refuse when another active policy now holds that name.
 func TestHTTPRevertPolicyNameConflict(t *testing.T) {
 	f := newFixture(t)
 	oldName := "rev-old"
