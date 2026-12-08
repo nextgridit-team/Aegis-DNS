@@ -14,7 +14,11 @@ coverage.*
 *.db-wal
 *.db-shm
 
-# Make state (ADR-0009)
+# Bootstrap output: `make bootstrap` writes an admin token here, and it must never be committed
+/admin.json
+*.token
+
+# Make state
 /.make-state/
 .worktrees/
 .gate/

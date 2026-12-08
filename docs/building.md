@@ -40,6 +40,29 @@ and the gate fails if the committed fixture differs from a fresh generation. `ma
 is internal-only: the sources do not ship, so in a public checkout the target says so and exits
 non-zero.
 
+## Running the stack
+
+The shipped deployment is `docker-compose.yml` (resolver on 53/udp + 53/tcp, management API on
+8080, one named volume). The zero-interaction path is one command, and it writes an admin token
+to a path you name rather than printing a default credential:
+
+    make bootstrap TOKEN_FILE=./admin.json
+    # equivalently: bash deploy/bootstrap.sh --token-file ./admin.json
+
+`admin.json` is git-ignored, and it is a real credential: treat it like one. `deploy/config/resolver.json`
+is the resolver config the image ships and its default upstream is `1.1.1.1:53`; change it before
+you point a network at this deployment if that is not where you want your queries to go.
+
+`make compose-smoke` runs the scripted acceptance transcript when that script is present in the
+tree you have. In a public checkout it is not, so the target prints the manual path instead of
+failing: bring up the stack with the smoke override and query it yourself.
+
+    docker compose -f docker-compose.yml -f deploy/smoke/compose.smoke.yml up --build -d
+    dig +short @127.0.0.1 -p 53 blocked.test    # a policy rule answers NXDOMAIN
+    dig +short @127.0.0.1 -p 53 ok.test         # forwarded to the stub upstream: 192.0.2.7
+
+That smoke override swaps the upstream for a local stub, so nothing leaves the host.
+
 ## Changing a route
 
 Change all three artefacts together: the router table in `internal/api/routes.go`,
