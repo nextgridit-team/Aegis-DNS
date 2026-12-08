@@ -54,12 +54,13 @@ is the resolver config the image ships and its default upstream is `1.1.1.1:53`;
 you point a network at this deployment if that is not where you want your queries to go.
 
 `make compose-smoke` runs the scripted acceptance transcript when that script is present in the
-tree you have. In a public checkout it is not, so the target prints the manual path instead of
-failing: bring up the stack with the smoke override and query it yourself.
+tree you have. In a public checkout it is not, so the target prints the manual path and exits
+non-zero (2) rather than reporting success for work it did not do: bring up the stack with the
+smoke override and query it yourself.
 
     docker compose -f docker-compose.yml -f deploy/smoke/compose.smoke.yml up --build -d
-    dig +short @127.0.0.1 -p 53 blocked.test    # a policy rule answers NXDOMAIN
-    dig +short @127.0.0.1 -p 53 ok.test         # forwarded to the stub upstream: 192.0.2.7
+    dig +short @127.0.0.1 -p ${AEGIS_DNS_PORT:-53} blocked.test   # a policy rule answers NXDOMAIN
+    dig +short @127.0.0.1 -p ${AEGIS_DNS_PORT:-53} ok.test        # forwarded to the stub: 192.0.2.7
 
 That smoke override swaps the upstream for a local stub, so nothing leaves the host.
 
