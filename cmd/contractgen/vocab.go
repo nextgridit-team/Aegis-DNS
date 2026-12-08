@@ -72,8 +72,18 @@ import (
 // The shipped surface, as rules over the tracked set. See the SCOPE note above.
 var (
 	// vocabularyExcludedPaths are the internal-only documents, named one tracked path at a time.
-	// They live under docs/ beside documents that DO ship, so none of them may be named as a
-	// directory: that is the default-exclude shape, one level down.
+	// They sit beside documents that DO ship, so none of them may be named as a directory: that is
+	// the default-exclude shape, one level down. The six docs/ entries are the internal contract
+	// documents and status notes that live beside the documents that ship.
+	//
+	// The last two are NOT under docs/, which is why each carries its reason here rather than
+	// leaning on the sentence above: .githooks/pre-commit is the team's git hook, and
+	// scripts/transcripts/deploy-drive.sh is the scripted acceptance transcript. Both are internal
+	// process that a public export does not carry, and both sit in directories whose other files DO
+	// ship (a new hook, or a second transcript, therefore fails the guard and has to be named by
+	// hand). Neither path exists in the public tree, so each excludes zero paths there and appears
+	// in no run's summary - a count would never have told a reader either was here, and the next
+	// editor is the one who needs to know.
 	vocabularyExcludedPaths = []string{
 		"docs/architecture.md",
 		"docs/benchmarks.md",
@@ -94,6 +104,14 @@ var (
 	// document whose filename merely begins with the same letters. The internal directory's name is
 	// assembled from pieces because it is one of the tokens rule 1 forbids and this file is inside
 	// the surface it grades.
+	//
+	// IF YOU ARE ADDING A FILE INSIDE ONE OF THESE DIRECTORIES, read this: it is internal-only
+	// because the whole tree is, so it will not be scanned and will not ship - naming it in the
+	// list above would be a second, wrong entry. Everywhere else under docs/ the opposite holds: a
+	// new document is on the surface the moment it exists and must be clean or named above by
+	// hand. The same sentence is in the shipped prose (docs/building.md, "The published vocabulary
+	// check"); it is repeated here because this is where the list is defined, and a reader inside
+	// docs/acceptance, docs/adr or the lane directory is standing where the answer is not.
 	vocabularyExcludedTrees = []string{
 		"docs/acceptance",
 		"docs/adr",
