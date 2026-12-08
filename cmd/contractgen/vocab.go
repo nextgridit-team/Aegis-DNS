@@ -271,12 +271,14 @@ var (
 	// source does not spell any of them next to a definite article.
 	registerNouns = []string{"ru" + "ling", "review" + "er", "block" + "er", "mile" + "stone"}
 	reviewRefRe   = regexp.MustCompile("REVIEW" + `-[0-9]+`)
-	// bareReviewRefRe matches the same citation written as prose: the word, then a hyphen, an
-	// underscore or a space, then a zero-padded two-digit number. The capitals-and-hyphen form above
+	// bareReviewRefRe matches the same citation written as prose: the word, then any run of the
+	// separators a writer reaches for - hyphen, underscore, space, hash - then a zero-padded
+	// two-digit number. The run matters because a writer puts a dash after the word as readily as
+	// the hyphen inside it. The capitals-and-hyphen form above
 	// never saw it, and forty-seven shipped comments carried it. The zero padding is what keeps the
 	// rule narrow - an ordinary sentence counts files rather than citing a record, and a rule that
 	// refused the count would be turned off within a week.
-	bareReviewRefRe = regexp.MustCompile(`(?i)\breview[-_ ]?0[0-9]{2}\b`)
+	bareReviewRefRe = regexp.MustCompile(`(?i)\breview[-_ #]*0[0-9]{2}\b`)
 	laneLogRefRe    = regexp.MustCompile("CODER" + "-LOG")
 	// lanePathRefRe matches the lane directory's name, not one spelling of a path into it: the rule
 	// is about naming a document a public reader cannot have, and the directory name with no

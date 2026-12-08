@@ -868,6 +868,7 @@ func TestForbiddenFailsOnProseRegister(t *testing.T) {
 		// zero-padded number after the word, which is how the phrase reads in ordinary prose.
 		"behaviour changed in " + ref("rev", "iew") + " 069 B1, not since.",
 		"signed off in " + ref("Rev", "iew") + "-011 N2, per the record.",
+		"closed by " + ref("rev", "iew") + " #069 B1, with the hash spelling.",
 	}
 	for _, body := range phrases {
 		root, tracked := scratchTree(t, map[string]string{

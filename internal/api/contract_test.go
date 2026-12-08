@@ -332,12 +332,19 @@ func upperMethod(s string) string {
 	}
 }
 
-// noteToTranscript writes a line that a PASSING run must still be able to show. The three sinks are
-// the ones the gate arranges: stderr, because `go test` passes it through on a failure; the step's
-// log via DNS_TEST_TAIL_LOG, because `go test` without -v discards t.Logf and captures whatever a
-// test writes to standard error; and t.Logf last, for the verbose reader. A notice that only reaches
-// one of them is a claim the transcript does not carry: this test is the one place that says out
-// loud that a public export graded four of the five contract carriers rather than five.
+// noteToTranscript writes a line that a PASSING run must still be able to show: a public export
+// grades four of the five contract carriers, never five, and this test is the one place that says
+// so out loud. It writes to three sinks, and the judgement on each is different:
+//
+//   - DNS_TEST_TAIL_LOG, the step's own log: load-bearing. The gate exports it, so this is the
+//     record that survives a run nobody watches.
+//   - stderr: for a person running the package by hand. `go test` captures a passing test's
+//     stderr, so it is redundant exactly when the file is set, and essential exactly when it is
+//     not.
+//   - t.Logf: for -v, and nothing else. `go test` without -v discards it, which is why this
+//     helper exists at all.
+//
+// A notice that reaches one of them is a claim the transcript does not carry.
 func noteToTranscript(t *testing.T, line string) {
 	t.Helper()
 	fmt.Fprintln(os.Stderr, line)
