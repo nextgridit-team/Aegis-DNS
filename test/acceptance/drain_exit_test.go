@@ -148,14 +148,30 @@ type delayedUpstream struct {
 // would itself be delayed) is needed.
 func startDelayedUpstream(t *testing.T, delay time.Duration) *delayedUpstream {
 	t.Helper()
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen stub udp: %v", err)
-	}
-	ln, err := net.Listen("tcp", pc.LocalAddr().String())
-	if err != nil {
+	// Two listens on one port number are not atomic: the UDP bind picks an ephemeral port and
+	// another process on a shared host can take that number for TCP before the second bind.
+	// Observed as a flake under -count=3 and on a loaded box ("listen tcp 127.0.0.1:PORT:
+	// bind: address already in use"), before any exchange exists — a setup collision, not a
+	// statement about the daemon. Retrying turns it into a scheduling event; five attempts on
+	// a 32-bit ephemeral space is not a real risk of looping.
+	var (
+		pc  net.PacketConn
+		ln  net.Listener
+		err error
+	)
+	for attempt := 0; attempt < 5; attempt++ {
+		pc, err = net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen stub udp: %v", err)
+		}
+		ln, err = net.Listen("tcp", pc.LocalAddr().String())
+		if err == nil {
+			break
+		}
 		_ = pc.Close()
-		t.Fatalf("listen stub tcp on %s: %v", pc.LocalAddr(), err)
+	}
+	if err != nil {
+		t.Fatalf("listen stub tcp on the udp port after 5 attempts: %v", err)
 	}
 	up := &delayedUpstream{addr: pc.LocalAddr().String(), arrived: make(chan string, 8)}
 	handler := mdns.HandlerFunc(func(w mdns.ResponseWriter, r *mdns.Msg) {
