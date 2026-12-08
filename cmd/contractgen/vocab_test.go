@@ -773,8 +773,9 @@ func TestNormaliseSpellingsCannotInventAName(t *testing.T) {
 // is a different document and must stay clean, or the guard fails on a name it was never about.
 func TestLanePathPatternKeepsTheComponentBoundary(t *testing.T) {
 	for _, body := range []string{
-		"docs/lanestash.md is a different document.",
-		"docs/lanes-and-ties.md is too.",
+		ref("docs/", "lanes") + "tash.md is a different document.",
+		ref("docs/", "lanes") + "-and-ties.md is too.",
+		ref("docs/", "lanes") + "mith.md is a third.",
 	} {
 		root, tracked := scratchTree(t, map[string]string{
 			"internal/keep/a.go": "package keep\n\n// " + body + "\n",

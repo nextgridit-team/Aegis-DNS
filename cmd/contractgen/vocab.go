@@ -90,9 +90,10 @@ var (
 	// record, one acceptance record or one ADR per round would otherwise need an edit here, and an
 	// entry that has to be typed by hand every round is an entry that gets widened instead. Each is
 	// matched on a path-component boundary - the directory itself, or the directory plus "/" - and
-	// never as a bare string prefix, so naming the lane records does not also name
-	// docs/lanesmith.md. The internal directory's name is assembled from pieces because it is one
-	// of the tokens rule 1 forbids and this file is inside the surface it grades.
+	// never as a bare string prefix, so naming the lane records does not also name a sibling
+	// document whose filename merely begins with the same letters. The internal directory's name is
+	// assembled from pieces because it is one of the tokens rule 1 forbids and this file is inside
+	// the surface it grades.
 	vocabularyExcludedTrees = []string{
 		"docs/acceptance",
 		"docs/adr",
