@@ -30,6 +30,7 @@ import (
 	"github.com/nextgridit-team/aegis-dns/internal/storage"
 	"github.com/nextgridit-team/aegis-dns/internal/unixgram"
 	"github.com/nextgridit-team/aegis-dns/internal/verify"
+	"github.com/nextgridit-team/aegis-dns/internal/web"
 )
 
 // compilerVersion is provenance stamped into generations this build publishes. It is not a
@@ -60,6 +61,7 @@ func run() error {
 
 		// M4: the agent faces and the event bus.
 		mcpAddr    = flag.String("mcp-addr", "", "serve MCP over Streamable HTTP on this address (empty = off)")
+		webAddr    = flag.String("web-addr", "", "serve the read-only dashboard on this address (empty = off; loopback by default when set)")
 		mcpStdio   = flag.Bool("mcp-stdio", false, "also serve MCP over stdin/stdout; logs go to stderr so stdout stays protocol")
 		mcpToken   = flag.String("mcp-token", os.Getenv("AEGIS_MCP_TOKEN"), "credential a stdio MCP session acts as (env AEGIS_MCP_TOKEN)")
 		eventCap   = flag.Int("event-capacity", events.DefaultCapacity, "event retrieval window, in events")
@@ -292,6 +294,35 @@ func run() error {
 		logger.Info("aegisd MCP over stdio", "tools", len(mcpSrv.Tools()))
 	}
 
+	// The dashboard is a management face like MCP: off unless an operator names an address, and
+	// a listener that cannot bind is a start-up failure rather than a page nobody can reach. It
+	// is read-only and carries no credential of its own, which is why it is never on by default.
+	var webHTTP *http.Server
+	var dash *web.Server
+	if *webAddr != "" {
+		dashAddr, err := web.ListenAddress(*webAddr)
+		if err != nil {
+			return err
+		}
+		dash, err = web.New(services.Queries, services.Policies, services.Events, logger)
+		if err != nil {
+			return err
+		}
+		wln, err := net.Listen("tcp", dashAddr)
+		if err != nil {
+			return fmt.Errorf("listen %s: %w", dashAddr, err)
+		}
+		webHTTP = &http.Server{Handler: dash.Handler(), ReadHeaderTimeout: *readHeader}
+		go func() {
+			if err := webHTTP.Serve(wln); err != nil && err != http.ErrServerClosed {
+				errCh <- fmt.Errorf("dashboard listen: %w", err)
+				return
+			}
+			errCh <- nil
+		}()
+		logger.Info("aegisd dashboard", "addr", wln.Addr().String())
+	}
+
 	select {
 	case err := <-errCh:
 		if err != nil {
@@ -311,6 +342,14 @@ func run() error {
 	}
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shutdown: %w", err)
+	}
+	// The dashboard goes last: its streams outlive a request until something tells them to stop,
+	// so Close runs first and Shutdown then finds no handler holding the listener open.
+	if webHTTP != nil {
+		dash.Close()
+		if err := webHTTP.Shutdown(shutdownCtx); err != nil {
+			return fmt.Errorf("shutdown dashboard: %w", err)
+		}
 	}
 	return nil
 }

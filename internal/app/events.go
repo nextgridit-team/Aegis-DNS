@@ -61,10 +61,13 @@ func (s *eventsService) ListEvents(ctx context.Context, f EventFilter) (EventPag
 		// not an error: readiness is where a missing component belongs.
 		return EventPage{Events: []events.Event{}, Truncated: false}, nil
 	}
-	raw, truncated := bus.Since(f.Since)
+	// One read, not two: Events and Latest describe the same instant, so a caller comparing how
+	// many events arrived against how many exist cannot mistake a publish that landed between two
+	// reads for a gap.
+	raw, latest, truncated := bus.Snapshot(f.Since)
 	limit := s.limit(f.Limit)
 	page := EventPage{Events: make([]events.Event, 0, len(raw)), Truncated: truncated,
-		Latest: bus.Latest(), Dropped: bus.Dropped()}
+		Latest: latest, Dropped: bus.Dropped()}
 	kept := 0
 	for _, ev := range raw {
 		if f.Type != "" && ev.Type != f.Type {
