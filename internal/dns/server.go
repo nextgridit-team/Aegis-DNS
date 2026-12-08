@@ -368,6 +368,14 @@ func (s *Server) Shutdown(ctx context.Context) (err error) {
 	// D29(a): when the drain deadline passes, the listener and its sockets are closed
 	// rather than left hanging — the clients holding those exchanges are not going to be
 	// answered, and an open socket would let them wait indefinitely.
+	//
+	// This is a second release, not the only one: miekg's ShutdownContext closes the
+	// Listener before it waits and the PacketConn before it returns, on the clean path as
+	// well as the overrun one, so deleting this block alone leaves
+	// TestShutdownReleasesListeningSockets passing. It stays because the property an
+	// operator depends on — the port rebinds after an overrun — must not rest on a
+	// dependency's shutdown order. That test is the evidence: it fails on both transports
+	// when neither this block nor the library closes.
 	if ctx.Err() != nil {
 		if udp != nil && udp.PacketConn != nil {
 			_ = udp.PacketConn.Close()
