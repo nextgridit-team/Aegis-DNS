@@ -274,8 +274,8 @@ func (e *Engine) Evaluate(ctx context.Context, q Question) (Resolution, error) {
 	}
 	set := e.loader.Current()
 	if set == nil {
-		// The management surface must not report a decision it cannot make (review 027
-		// B2). Same two states as the packet path (D24(a)): nothing to load is D13's
+		// The management surface must not report a decision it cannot make. Same two
+		// states as the packet path (D24(a)): nothing to load is D13's
 		// allow-on-nil; a refused candidate is a failure to check, so it is reported as
 		// such rather than as "clean".
 		rcode, detail := prePublication(e.LoadState())

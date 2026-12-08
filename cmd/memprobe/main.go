@@ -5,7 +5,7 @@
 //
 // It exists because the live-heap figure is what "met" means for criterion 7 (D71), and a met
 // verdict resting on a number no successor can re-derive is the defect the M1 record was re-cut
-// for (review 073, N2). Everything below is the shipped code: the hosts adapter produces the
+// for. Everything below is the shipped code: the hosts adapter produces the
 // entries, storage.ApplySync writes them, ingest.BuildRules does the dedupe and winner selection,
 // and policy.Compile does the compile and the digest. What this file adds is the fixture seeding
 // and the memory read-out, so the series is re-runnable from the repository alone.

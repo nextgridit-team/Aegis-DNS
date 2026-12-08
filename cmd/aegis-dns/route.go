@@ -1,6 +1,6 @@
 package main
 
-// Route selection (review 026 B3 / D24(c), tag-scoped by D38(b) and M1.5 criterion 3).
+// Route selection (D24(c), tag-scoped by D38(b) and M1.5 criterion 3).
 //
 // A question is routed in two passes over the configured routes, in config order:
 //

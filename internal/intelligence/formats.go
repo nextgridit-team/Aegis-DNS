@@ -244,7 +244,7 @@ func (a *RPZAdapter) parseLine(raw string, lineNo int) []Entry {
 		a.warns.RedirectCollapsed++
 		// The target is kept as Sink even though the action collapses to NXDOMAIN: it is the
 		// address the list asked for, it is the provenance of the entry, and the collapse count
-		// needs a line to point at (review 066 N).
+		// needs a line to point at.
 		return []Entry{{Pattern: pattern, Match: match, Action: ActionNXDomain, Sink: target, Serial: a.src.Serial, Line: lineNo}}
 	}
 }

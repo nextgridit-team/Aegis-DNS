@@ -507,7 +507,7 @@ func TestRefusedEmptyKeepsEntries(t *testing.T) {
 	}
 }
 
-// TestWhitespaceOnlyBodyRefuses is review 057's exact case: a body that is nothing but blank
+// TestWhitespaceOnlyBodyRefuses pins the exact case: a body that is nothing but blank
 // space is an absence, not a statement that the feed is empty, so it must not destroy the
 // feed's entries.
 func TestWhitespaceOnlyBodyRefuses(t *testing.T) {

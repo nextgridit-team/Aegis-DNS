@@ -205,7 +205,7 @@ tracked_go=$(git -c safe.directory='*' ls-files -z -co --exclude-standard '*.go'
 # repository's git dir. Mount only the worktree - which is what a reviewer grading a clean tree does -
 # and that path does not exist inside the container, so git cannot answer and the scope check would
 # find nothing and fail the gate on a tree that is perfectly good. That made a clean-tree gate run
-# impossible outside the shared checkout (review 080, N2), which is exactly the partition that let a
+# impossible outside the shared checkout, which is exactly the partition that let a
 # revert hide. Fall back to the filesystem, and say so loudly: the scope is then "every .go file not
 # under a dot-directory", which is the same set git would have named for a normal checkout of this
 # repository, but the reader must know which rule produced it.
@@ -216,7 +216,7 @@ if [ -z "$tracked_go" ]; then
 	# parent, git cannot read it, but the tree is a real checkout and the gate should grade it. A
 	# directory that is not a checkout at all - an exported tarball, a copy with `.git` stripped - has
 	# no `.git` entry and no git dir, and grading it under a different rule than the one this file
-	# documents would weaken the refusal review 071 tested. So: `.git` present means "checkout I cannot
+	# documents would weaken the same refusal. So: `.git` present means "checkout I cannot
 	# read", absent means "not a checkout" and the gate stops.
 	if [ ! -e .git ]; then
 		echo "FAIL: $(pwd) has no .git entry — the gate grades a checkout, not a copy. (A tree that has a .git directory git cannot read is a different case: it takes the worktree scope below.)"

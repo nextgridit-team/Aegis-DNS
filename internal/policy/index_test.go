@@ -144,7 +144,7 @@ func oracleCandidates(rules []Rule, qname string, now time.Time) []Rule {
 	return out
 }
 
-// TestEvaluateDeepSuffixChain is review 002 B1. A query name whose suffix chain
+// TestEvaluateDeepSuffixChain: a query name whose suffix chain
 // produces more ordered runs than a fixed-size cursor could hold used to panic
 // inside the one decision function; DNS permits up to 127 labels and the name is
 // attacker-chosen, so the array must not carry a fixed bound.
@@ -230,7 +230,7 @@ func TestIndexMatchesCandidateDefinition(t *testing.T) {
 
 		compiled := mustCompile(t, rules)
 		for q := 0; q < 25; q++ {
-			qname := randomName(12) // long chains: review 002 B1 lived past depth 3
+			qname := randomName(12) // long chains: the defect lived past depth 3
 			got := Evaluate(compiled, MatchInput{QName: qname, Now: base})
 			want := oracleCandidates(compiled.Rules, qname, base)
 

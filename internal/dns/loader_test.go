@@ -427,7 +427,7 @@ func TestEngineStatusSnapshotHashIsOptional(t *testing.T) {
 	}
 }
 
-// TestEngineStatusJSONShape is review 006 B3: the struct must match the pinned
+// TestEngineStatusJSONShape pins that the struct must match the pinned
 // v1.0.4 declaration field-for-field with its json tags, so a renderer emits the
 // contract's member names rather than Go-cased ones.
 func TestEngineStatusJSONShape(t *testing.T) {
@@ -507,7 +507,7 @@ func TestSwappedSetIsCompileOutput(t *testing.T) {
 	}()
 }
 
-// TestLoaderAcceptsSnapshotFromAnotherCompilerVersion is review 005 B1. The loader
+// TestLoaderAcceptsSnapshotFromAnotherCompilerVersion: the loader
 // must not refuse a snapshot because it was written by a different compiler build:
 // the contract detects incompatibility with FormatVersion and the ContentHash
 // recompute, and refusing on the semver alone would make a routine upgrade reject

@@ -4,7 +4,7 @@
 // "0.0.0.0 host<i>.block.example", in index order, nothing else.
 //
 // It exists so the scale baseline is reproducible from the repository rather than only from the
-// proof instrument that happens to live outside it (review 070, N2): the fixture is what the RSS
+// proof instrument that happens to live outside it: the fixture is what the RSS
 // and wall-time numbers are measured on, and a number whose input cannot be regenerated is not a
 // baseline. It is byte-identical to the generator inside the measurement harness — the same line,
 // the same order, the same trailing newline — which is what lets a digest measured with one be

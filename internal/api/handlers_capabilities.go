@@ -25,7 +25,7 @@ type capabilityRoute struct {
 	Path   string `json:"path"`
 	// Scope is the declared minimum scope. It is empty for a route that requires none.
 	// Public is separate: the bootstrap issue requires admin once a token exists, so
-	// flattening it to "public" would misstate the route an agent calls first (review 069 B1).
+	// flattening it to "public" would misstate the route an agent calls first.
 	Scope       string `json:"scope"`
 	Public      bool   `json:"public"`
 	Destructive bool   `json:"destructive"`

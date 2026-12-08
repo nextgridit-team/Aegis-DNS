@@ -301,7 +301,7 @@ func (r *recordingSink) last(t *testing.T) QueryEvent {
 	return r.events[len(r.events)-1]
 }
 
-// TestEventCarriesClientAndUpstream is review 009 B3 + B4: a forwarded answer must
+// TestEventCarriesClientAndUpstream pins that a forwarded answer must
 // record the client address (netip.Addr, never empty when the peer is known) and the
 // upstream that answered. "" is reserved for blocked, cached and synthesised answers.
 func TestEventCarriesClientAndUpstream(t *testing.T) {
@@ -346,7 +346,7 @@ func TestEventCarriesClientAndUpstream(t *testing.T) {
 	}
 }
 
-// TestStartBindsBothTransports is review 009 B2: one exported call starts UDP and
+// TestStartBindsBothTransports pins that one exported call starts UDP and
 // TCP on the same port, and a client can reach both without touching private state.
 func TestStartBindsBothTransports(t *testing.T) {
 	up := startStubUpstream(t, answeringStub(t))
@@ -485,7 +485,7 @@ func TestEvaluateAndWireAgreeWhenPolicyIsUnenforceable(t *testing.T) {
 	}
 }
 
-// TestShutdownWaitsForInflight is the question review 032 left open: does Shutdown block
+// TestShutdownWaitsForInflight answers an open question: does Shutdown block
 // for an exchange that is still running, and does Inflight() see it? The drain guarantee
 // (criterion 8, D28(a)) rests on both, so it is asserted rather than inferred from a
 // timed probe.

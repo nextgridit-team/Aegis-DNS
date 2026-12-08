@@ -134,7 +134,7 @@ func (s *Server) withPrincipal(rt route, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if rt.Public {
 			// A public route stays available when an unusable credential is attached: a
-			// stale token must not make discovery or a liveness probe fail (review 069 N3).
+			// stale token must not make discovery or a liveness probe fail.
 			if cred := bearer(r); cred != "" {
 				if p, err := s.Services.Auth.Authenticate(r.Context(), cred); err == nil {
 					r = r.WithContext(app.WithPrincipal(r.Context(), p))
@@ -177,7 +177,7 @@ func (s *Server) withBody(next http.Handler) http.Handler {
 
 // decode reads exactly one JSON value and rejects unknown fields: a typo in an agent's body
 // must be an error, not a silently ignored field that makes the call mean something else.
-// The returned error names the field when the decoder can identify one (review 069 N5).
+// The returned error names the field when the decoder can identify one.
 func decode(r *http.Request, v any) error {
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()

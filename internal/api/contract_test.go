@@ -240,8 +240,8 @@ func TestContractVersionAgreesAcrossAllCarriers(t *testing.T) {
 			name: "docs/service-interfaces.md Appendix R heading", value: appendixR,
 		})
 	case errors.Is(err, fs.ErrNotExist):
-		t.Logf("not graded: %s Appendix R heading - this tree carries no contract source (a public export does not ship one); the other %d carriers are compared",
-			serviceInterfacesPath, len(carriers)-1)
+		noteToTranscript(t, fmt.Sprintf("not graded: %s Appendix R heading - this tree carries no contract source (a public export does not ship one); the other %d carriers are compared",
+			serviceInterfacesPath, len(carriers)-1))
 	default:
 		t.Fatalf("%s Appendix R heading could not be read: %v", serviceInterfacesPath, err)
 	}
@@ -330,4 +330,33 @@ func upperMethod(s string) string {
 	default:
 		return ""
 	}
+}
+
+// noteToTranscript writes a line that a PASSING run must still be able to show: a public export
+// grades four of the five contract carriers, never five, and this test is the one place that says
+// so out loud. It writes to three sinks, and the judgement on each is different:
+//
+//   - DNS_TEST_TAIL_LOG, the step's own log: load-bearing. The gate exports it, so this is the
+//     record that survives a run nobody watches.
+//   - stderr: for a person running the package by hand. `go test` captures a passing test's
+//     stderr, so it is redundant exactly when the file is set, and essential exactly when it is
+//     not.
+//   - t.Logf: for -v, and nothing else. `go test` without -v discards it, which is why this
+//     helper exists at all.
+//
+// A notice that reaches one of them is a claim the transcript does not carry.
+func noteToTranscript(t *testing.T, line string) {
+	t.Helper()
+	fmt.Fprintln(os.Stderr, line)
+	if path := os.Getenv("DNS_TEST_TAIL_LOG"); path != "" {
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			t.Fatalf("cannot record %q in %q (DNS_TEST_TAIL_LOG): %v - an absent record must never be the pass case", line, path, err)
+		}
+		defer func() { _ = f.Close() }()
+		if _, err := fmt.Fprintln(f, line); err != nil {
+			t.Fatalf("cannot record %q in %q: %v", line, path, err)
+		}
+	}
+	t.Logf("%s", line)
 }

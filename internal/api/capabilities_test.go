@@ -122,7 +122,7 @@ func TestCapabilitiesManifestMatchesRouter(t *testing.T) {
 
 	// The bootstrap issue is the route an agent calls first: it is public only while no
 	// token exists, and its declared minimum scope is admin (Appendix R:
-	// admin-known-or-bootstrap). The manifest must not flatten it to "public" (review 069 B1).
+	// admin-known-or-bootstrap). The manifest must not flatten it to "public".
 	for _, r := range m.Routes {
 		if r.Method == "POST" && r.Path == "/api/v1/auth/tokens" {
 			if r.Scope != "admin" || !r.Public {

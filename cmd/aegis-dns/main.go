@@ -26,7 +26,7 @@ import (
 var errDrainOverrun = fmt.Errorf("drain overrun: in-flight exchanges did not finish within drain_timeout")
 
 // compilerVersion is stamped into the cold-start empty set as provenance; it is not a
-// gate on which snapshots are accepted (review 005 B1).
+// gate on which snapshots are accepted.
 const compilerVersion = "0.1.0"
 
 func main() {
@@ -253,7 +253,7 @@ func (r *runtime) swap(c config.Config) {
 type reloadGate struct{ mu sync.Mutex }
 
 // supervise owns the signal loop: SIGTERM/SIGINT drain within limits.drain_timeout and
-// return cleanly; SIGHUP re-reads the config file (review 026 B2).
+// return cleanly; SIGHUP re-reads the config file.
 func supervise(ctx context.Context, rt *runtime, engine *dns.Engine, r *router, servers []*dns.Server, box *tickbox, gate *reloadGate, logger *slog.Logger) error {
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
@@ -485,7 +485,7 @@ func poll(ctx context.Context, every func() time.Duration, box *tickbox, gate *r
 // assemble builds the runtime from the validated config. Every bound comes from the
 // file: no literals for cache sizes or pool sizes (that wiring was owed since slab 10).
 func assemble(cfg config.Config, logger *slog.Logger, sink dns.EventSink) (*dns.Engine, *router, []*dns.Server, error) {
-	// Review 026 B3: the config must not assert a capability this build lacks (the D14
+	// The config must not assert a capability this build lacks (the D14
 	// class). Routing, client identity and the management surfaces are not wired, so a
 	// file that depends on them is refused rather than quietly served without them.
 	if err := checkWired(cfg); err != nil {

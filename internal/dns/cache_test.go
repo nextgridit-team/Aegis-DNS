@@ -187,7 +187,7 @@ func TestServerServesSecondQueryFromCache(t *testing.T) {
 	}
 }
 
-// TestServerDoesNotCacheTruncatedResponses is review 012 B1: a truncated upstream
+// TestServerDoesNotCacheTruncatedResponses pins that a truncated upstream
 // answer is partial, so caching it would serve the same partial records to the next
 // client with TC cleared — a partial answer wearing a complete answer's flag.
 func TestServerDoesNotCacheTruncatedResponses(t *testing.T) {

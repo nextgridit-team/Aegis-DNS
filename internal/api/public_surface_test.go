@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// TestPublicRoutesIgnoreAnUnusableCredential is review 069 N3: discovery must not depend on
+// TestPublicRoutesIgnoreAnUnusableCredential pins that discovery must not depend on
 // the health of a credential the caller may have cached.
 func TestPublicRoutesIgnoreAnUnusableCredential(t *testing.T) {
 	f := newFixture(t)
@@ -18,7 +18,7 @@ func TestPublicRoutesIgnoreAnUnusableCredential(t *testing.T) {
 	}
 }
 
-// TestMethodNotAllowedTitle is review 069 N4.
+// TestMethodNotAllowedTitle pins the title and the code a wrong method gets.
 func TestMethodNotAllowedTitle(t *testing.T) {
 	f := newFixture(t)
 	code, body, _ := f.do(t, http.MethodDelete, "/api/v1/capabilities", f.tokens["admin"], nil)
@@ -40,7 +40,7 @@ func TestMethodNotAllowedTitle(t *testing.T) {
 	}
 }
 
-// TestDecodeFailuresNameTheField is review 069 N5: the decode class names the field in the
+// TestDecodeFailuresNameTheField pins that the decode class names the field in the
 // machine-readable member, not only in prose.
 func TestDecodeFailuresNameTheField(t *testing.T) {
 	f := newFixture(t)

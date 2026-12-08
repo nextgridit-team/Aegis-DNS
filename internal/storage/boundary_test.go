@@ -42,7 +42,7 @@ func TestPolicyPackageDoesNotLinkStorage(t *testing.T) {
 	root := moduleRoot(t)
 	// The data plane and the compiler's dependencies must not reach storage, and the packages
 	// that own policy and resolution must not reach ingest either: ingest links storage, so a
-	// link from here would carry it into the shipped binary by the back door (D53, review 059).
+	// link from here would carry it into the shipped binary by the back door (D53).
 	const ingestPkg = "github.com/nextgridit-team/aegis-dns/internal/ingest"
 	for _, pkg := range []string{"./internal/policy", "./internal/dns", "./internal/intelligence"} {
 		out, err := runGoList(t, root, pkg)
