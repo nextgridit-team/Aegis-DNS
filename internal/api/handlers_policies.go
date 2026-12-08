@@ -178,6 +178,19 @@ type policyRevertBody struct {
 	Version uint32 `json:"version"`
 }
 
+// handleTestPolicy is POST /api/v1/policies/{id}/test: it asks the engine to probe the live
+// rule table for this policy and returns the refreshed EnforcementStatus, Observed included.
+// It is a read by declaration — it refreshes derived state and changes nothing a policy owns —
+// so it needs read scope, and the probe itself lives in the service layer.
+func (s *Server) handleTestPolicy(w http.ResponseWriter, r *http.Request) {
+	status, err := s.Services.Policies.TestPolicy(r.Context(), pathID(r))
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
 func (s *Server) handleRevertPolicy(w http.ResponseWriter, r *http.Request) {
 	var body policyRevertBody
 	if err := decode(r, &body); err != nil {

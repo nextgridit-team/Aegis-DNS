@@ -204,8 +204,8 @@ func TestNewHashValidates(t *testing.T) {
 	}
 }
 
-// TestValueErrorForm pins the contract's fixed Error() spelling, which the reviewer
-// and the transports both rely on not to drift.
+// TestValueErrorForm pins the contract's fixed Error() spelling: an agent parses this string, so a
+// spelling that drifts in one place and not another is a client that stops matching.
 func TestValueErrorForm(t *testing.T) {
 	err := &ValueError{Field: "Hash", Value: `"abc"`, Reason: "must be 64 lowercase hex characters"}
 	want := `policy: invalid Hash "abc": must be 64 lowercase hex characters`

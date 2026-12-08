@@ -18,6 +18,7 @@ import (
 
 	"github.com/nextgridit-team/aegis-dns/internal/config"
 	"github.com/nextgridit-team/aegis-dns/internal/dns"
+	"github.com/nextgridit-team/aegis-dns/internal/querylog"
 )
 
 // errDrainOverrun makes the process exit non-zero when exchanges were still running at
@@ -55,7 +56,20 @@ func run() error {
 	logger, levelVar := newLogger(cfg)
 	slog.SetDefault(logger)
 
-	sink := newQueryLog(logger, cfg.Limits.EventSinkSize)
+	// The query-log handoff is optional: dns.query_log_socket empty means this resolver keeps
+	// only its DEBUG lines. A socket the process cannot even open is a startup failure, because
+	// an operator who asked for the handoff must not silently get none.
+	var sender *querylog.Sender
+	if cfg.DNS.QueryLogSocket != "" {
+		sender, err = querylog.NewSender(cfg.DNS.QueryLogSocket)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = sender.Close() }()
+		logger.Info("query log handoff", "socket", cfg.DNS.QueryLogSocket)
+	}
+
+	sink := newQueryLog(logger, cfg.Limits.EventSinkSize, sender)
 	engine, rt, servers, err := assemble(cfg, logger, sink)
 	rtc := &runtime{path: *configPath, cfg: cfg, level: levelVar}
 	if err != nil {
@@ -98,6 +112,15 @@ func run() error {
 	gate := &reloadGate{}
 	go poll(ctx, func() time.Duration { return rtc.current().Snapshot.PollInterval }, box, gate, engine, logger)
 
+	// The probe channel, bound beside the query log on the runtime volume. It is started after the
+	// first compile so the common case is a live set, and before the listeners so a management
+	// plane that asks during start-up is told "nothing published yet" rather than finding no
+	// socket at all.
+	verifier := startVerification(ctx, cfg, engine, logger)
+	if verifier != nil {
+		defer func() { _ = verifier.Close() }()
+	}
+
 	var addrs []string
 	for _, srv := range servers {
 		bound, err := srv.Start(ctx)
@@ -129,7 +152,9 @@ func run() error {
 
 	logClientIdentity(logger, cfg, engine, st)
 
-	return supervise(ctx, rtc, engine, rt, servers, box, gate, logger)
+	runErr := supervise(ctx, rtc, engine, rt, servers, box, gate, logger)
+	logVerification(logger, verifier, cfg.DNS.VerifySocket)
+	return runErr
 }
 
 // logClientIdentity states once, at start-up, what client identity is in force and what
@@ -401,6 +426,13 @@ func restartPaths(prev, next config.Config) []string {
 	}
 	if prev.Limits.MaxInflight != next.Limits.MaxInflight {
 		out = append(out, "limits.max_inflight")
+	}
+	// Both handoff sockets are bound once, at start-up: rebinding a live one would drop the
+	// records or the probes in flight between the two processes for the length of the swap,
+	// which is an availability event bought for no safety. Named here so the operator learns it
+	// from the reload line rather than from a socket that never moved.
+	if prev.DNS.VerifySocket != next.DNS.VerifySocket {
+		out = append(out, "dns.verify_socket")
 	}
 	return out
 }

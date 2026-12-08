@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Aegis DNS management API",
-    "version": "1.0.62",
+    "version": "1.0.65",
     "description": "The REST face of the single app.Services layer (ADR-0003, D68(a)). Every route here has exactly one service method behind it, and MCP exposes the same methods."
   },
   "servers": [
@@ -521,6 +521,9 @@
           },
           "detail": {
             "type": "string"
+          },
+          "observed": {
+            "$ref": "#/components/schemas/ObservedAnswer"
           }
         }
       },
@@ -1251,6 +1254,89 @@
           },
           "next": {
             "type": "string"
+          }
+        }
+      },
+      "NameCount": {
+        "type": "object",
+        "required": [
+          "name",
+          "count"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          }
+        }
+      },
+      "Stats": {
+        "type": "object",
+        "required": [
+          "total",
+          "blocked",
+          "cache_hit_pct",
+          "dropped",
+          "window_seconds",
+          "top_blocked",
+          "verify_failed",
+          "verify_dropped"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer"
+          },
+          "blocked": {
+            "type": "integer"
+          },
+          "cache_hit_pct": {
+            "type": "number",
+            "description": "Share of rows answered without an upstream (cache hit or local verdict), as a percentage."
+          },
+          "dropped": {
+            "type": "integer",
+            "description": "Query-log records the ingest path shed under backpressure and never wrote. Reported, never silent."
+          },
+          "window_seconds": {
+            "type": "integer",
+            "description": "The window actually used, after defaulting (15m) and clamping to [1m, 24h]."
+          },
+          "top_blocked": {
+            "type": "array",
+            "maxItems": 10,
+            "description": "Blocked names, count descending then name ascending.",
+            "items": {
+              "$ref": "#/components/schemas/NameCount"
+            }
+          },
+          "verify_failed": {
+            "type": "integer",
+            "description": "Policy probes that produced no observation: no resolver socket, no answer within the probe deadline, or a resolver holding no published set. Reported beside `dropped`, never silent."
+          },
+          "verify_dropped": {
+            "type": "integer",
+            "description": "Probe answers that arrived and could not be used: another request's id, or a record this build cannot read."
+          }
+        }
+      },
+      "ObservedAnswer": {
+        "type": "object",
+        "required": [
+          "rcode"
+        ],
+        "properties": {
+          "rcode": {
+            "type": "integer",
+            "description": "The response code the probe would answer with."
+          },
+          "answers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Addresses the probe observed. Absent for a policy probe: a probe never contacts an upstream."
           }
         }
       }
@@ -2318,7 +2404,7 @@
             "bearerAuth": []
           }
         ],
-        "description": "Create a policy. A body with a ttl and incident_id creates a temporary policy, which is active on creation in any mode \u2014 the respond fast path includes enforce, so a responder can block immediately for the TTL (clamped by policy.max_temp_ttl). Without a ttl the policy is permanent; an enforce permanent policy is stored pending_approval until a second admin approves it."
+        "description": "Create a policy. A body with a ttl and incident_id creates a temporary policy, which is active on creation in any mode — the respond fast path includes enforce, so a responder can block immediately for the TTL (clamped by policy.max_temp_ttl). Without a ttl the policy is permanent; an enforce permanent policy is stored pending_approval until a second admin approves it."
       }
     },
     "/api/v1/policies/preview": {
@@ -3364,6 +3450,149 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/stats": {
+      "get": {
+        "operationId": "getStats",
+        "summary": "Aggregate query traffic over a window: totals, blocked, top blocked names, dropped",
+        "tags": [
+          "stats"
+        ],
+        "responses": {
+          "200": {
+            "description": "Aggregate summary for the resolved window",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Stats"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid window, from or to",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "window",
+            "in": "query",
+            "required": false,
+            "description": "Window shorthand such as 15m or 1h. Defaults to 15m, clamped to [1m, 24h].",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "Start of an explicit window, RFC 3339. An explicit span wider than 24h is clamped to its last 24h (to minus 24h becomes the effective start); window_seconds states what was used.",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "description": "End of an explicit window, RFC 3339. Must not be before from (422). An explicit span wider than 24h is clamped to its last 24h; window_seconds states what was used.",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "client_id",
+            "in": "query",
+            "required": false,
+            "description": "Keep only queries from this client, applied inside the same window as every other count. An unknown client answers zeros rather than every client's traffic.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/policies/{id}/test": {
+      "post": {
+        "operationId": "testPolicy",
+        "summary": "Probe the live rule table for this policy and report the observed answer",
+        "tags": [
+          "policies"
+        ],
+        "responses": {
+          "200": {
+            "description": "Refreshed enforcement status, with the observed answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnforcementStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "policy id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     }
   }

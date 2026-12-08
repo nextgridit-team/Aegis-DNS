@@ -31,11 +31,17 @@ mkdir -p "$GATE_LOG"
 # output, so two different three-file dirty states are different fingerprints rather than the same
 # number. `container=` is the hostname inside the builder image - it identifies the container, not
 # the operator's machine, and naming it `host` would have been read as the latter.
-git_q() { git -c safe.directory='*' "$@" 2>/dev/null; }
-GATE_HEAD="$(git_q rev-parse HEAD || echo unknown)"
-GATE_TREE="$(git_q rev-parse 'HEAD^{tree}' || echo unknown)"
-GATE_DIRTY_N="$(git_q status --porcelain | wc -l | tr -d ' ')"
-GATE_DIRTY_H="$(git_q status --porcelain -z | sha256sum | cut -c1-12)"
+#
+# The four values are passed in by `make gate` when the host has a repository, for the same reason
+# GATE_TRACKED is: in a linked worktree .git is a file naming a path under the parent checkout,
+# which the container cannot see, so a git call inside /src answers "unknown" - and a header that
+# says unknown while the tests pass is a provenance claim nobody can check. Order: what this
+# process can see (a full checkout run bare), then what the host sent, then unknown.
+git_q() { git -c safe.directory='*' "$@"; }
+GATE_HEAD="${GATE_HEAD:-$(git_q rev-parse HEAD || echo unknown)}"
+GATE_TREE="${GATE_TREE:-$(git_q rev-parse 'HEAD^{tree}' || echo unknown)}"
+GATE_DIRTY_N="${GATE_DIRTY_N:-$(git_q status --porcelain | wc -l | tr -d ' ')}"
+GATE_DIRTY_H="${GATE_DIRTY_H:-$(git_q status --porcelain -z | sha256sum | cut -c1-12)}"
 # The image id is what pins everything the Go version does not name - glibc, sqlite, and the git the
 # safe.directory floor depends on. A container cannot discover its own image id, so `make gate`
 # passes it in; run bare, the field says so rather than going quietly blank.
@@ -106,6 +112,11 @@ run() { # run <name> <command...>
 printf '%s\n' "$GATE_HEADER" >"$GATE_LOG/environment.log"
 
 step "gate environment (self-describing evidence)"
+# The header is printed here, not only written to the log. A provenance line a reader has to
+# open .gate/environment.log to find is a number that does not name its tree in the transcript
+# the operator reads; the whole point of head/tree/dirty is that the gate run on screen says
+# which tree produced it. The line is also the first line of every step log below.
+echo "$GATE_HEADER"
 echo "$GATE_MODE_LINE"
 echo "repo:            $(pwd)"
 echo "image go:        $(go version)"
@@ -118,6 +129,54 @@ echo "GOMAXPROCS:      ${GOMAXPROCS:-unset}"
 echo "nproc:           $(nproc)"
 echo "cgroup cpu.max:  $(cat /sys/fs/cgroup/cpu.max 2>/dev/null || echo 'n/a (cgroup v1 or none)')"
 echo "go.mod:          $(grep -E '^(go|module) ' go.mod | tr '\n' ' ')"
+
+# Makefile hygiene. Two failures are invisible in normal use: a target nobody declared `.PHONY`
+# still runs, and a `.PHONY` name with no rule behind it is inert - so both survive every merge,
+# review and `make help` that does not compare the two lists. They have already cost this repo
+# twice: a verbatim port of an older Makefile over a newer one restored one name and dropped two
+# targets, and two reviews graded the port because they checked what it ADDED and never diffed
+# what it DELETED. A comparison is cheap and mechanical, so it belongs here rather than in a
+# reviewer's memory. Direction matters: every explicit rule must be declared phony (in this
+# repository no target's name is a file it builds - the artefacts go under OUT and .make-state),
+# and every declared name must have a rule.
+# Boundaries, so nobody over-reads it: this step reads the root Makefile only, and it does not model
+# prerequisites or recipes - it asks whether the two lists name the same set, which is the invariant
+# that drifted. A target that builds a file of its own name would be a false positive here; there is
+# none in this repository, because artefacts go under OUT and .make-state. If one is ever added, the
+# honest fix is to name it as an exception with its reason, not to weaken the comparison.
+# It runs in public mode too: the export carries this Makefile, so the export gate grades it.
+step "makefile hygiene (.PHONY matches the rules)"
+if [ -f Makefile ]; then
+	# Rule names: a target list at column 0, excluding pattern rules and `:=` assignments. Two arms
+	# in one character class, and both are load-bearing: `[^=]` after the colon separates `target:`
+	# from `NAME := value`, which is the whole trap in a Makefile grep, and `$` catches a rule that
+	# ends at the colon - `target:` with no prerequisites. Dropping either arm hides a real rule:
+	# without `$` a prerequisite-free target is invisible to the comparison (the exact shape a
+	# dropped recipe line leaves behind), and without `[^=]` every `:=` assignment becomes a rule.
+	awk -F: '/^[A-Za-z0-9][A-Za-z0-9_.% -]*:([^=]|$)/ {
+		n = split($1, t, " ")
+		for (i = 1; i <= n; i++) if (t[i] ~ /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) print t[i]
+	}' Makefile | sort -u > "$GATE_LOG/phony-rules.txt"
+	sed -n 's/^\.PHONY:[[:space:]]*//p' Makefile | tr ' ' '\n' | grep -v '^$' | sort -u > "$GATE_LOG/phony-declared.txt"
+	missing=$(comm -23 "$GATE_LOG/phony-rules.txt" "$GATE_LOG/phony-declared.txt" || true)
+	dangling=$(comm -13 "$GATE_LOG/phony-rules.txt" "$GATE_LOG/phony-declared.txt" || true)
+	if [ -n "$missing" ] || [ -n "$dangling" ]; then
+		echo "FAILED: .PHONY and the rule list disagree"
+		if [ -n "$missing" ]; then
+			echo "  rules with no .PHONY declaration (an undeclared target cannot be reached by name twice):"
+			echo "$missing" | sed 's/^/    /'
+		fi
+		if [ -n "$dangling" ]; then
+			echo "  .PHONY names with no rule (dangling, and invisible in make help):"
+			echo "$dangling" | sed 's/^/    /'
+		fi
+		echo "  lists: $GATE_LOG/phony-rules.txt $GATE_LOG/phony-declared.txt"
+		exit 1
+	fi
+	echo "ok: $(wc -l < "$GATE_LOG/phony-rules.txt" | tr -d ' ') rules and $(wc -l < "$GATE_LOG/phony-declared.txt" | tr -d ' ') .PHONY names agree in both directions"
+else
+	echo "ok: no Makefile here"
+fi
 
 step "gofmt -l (formatting, module files only)"
 # Scope: the module's tracked files, not the mount. `.worktrees/` holds sibling
@@ -307,7 +366,7 @@ go vet ./...
 # D72(e) as amended: a test that has something to say on a PASSING run cannot use t.Logf (go test
 # discards it without -v) or plain stderr (the go tool captures and drops it too). The test appends to
 # whatever this names, and it names the step's own log, so the tolerated-breach record lands in the
-# artefact the ruling requires without making every package verbose.
+# artefact the contract requires without making every package verbose.
 # Absolute on purpose: `go test` runs each test binary with its working directory set to the PACKAGE,
 # so a relative path lands in internal/dns/.gate/ and the write fails silently. GATE_LOG is absolute.
 export DNS_TEST_TAIL_LOG="$GATE_LOG/go-test-race.log"

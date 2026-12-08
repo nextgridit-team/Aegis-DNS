@@ -13,7 +13,7 @@ import (
 // ValueError is the typed validation error: the dotted name of the field, the
 // rejected value rendered for a log line, and one clause naming the rule that broke.
 // It is declared here rather than aliased from policy because config is a stdlib-only
-// leaf (ruling D15, the duplicate-not-alias case). The three fields carry
+// leaf (D15, the duplicate-not-alias case). The three fields carry
 // policy.ValueError's meaning exactly, so one errors.As-shaped handler in a transport
 // maps either to 400.
 type ValueError struct {
@@ -60,6 +60,32 @@ type Config struct {
 	Auth      Auth            `json:"auth"`
 	API       API             `json:"api"`
 	Log       Log             `json:"log"`
+	DNS       DNS             `json:"dns"`
+}
+
+// DNS is the resolver's own settings that are neither a listener nor a limit.
+type DNS struct {
+	// QueryLogSocket is the AF_UNIX datagram socket the resolver hands its query-log records
+	// to; the management plane binds it and the resolver only sends. Empty disables the
+	// handoff, which is a legitimate configuration (a resolver-only deployment), not an error.
+	//
+	// The socket is not a journal. A record in flight when either process stops is lost, and
+	// the drop counter accounts for what the resolver knew it could not hand over — not for
+	// what the kernel was still holding. That boundary is accepted because the query log is
+	// telemetry and the resolver's first duty is answering DNS; the counter is not a complete
+	// loss account and must not be read as one.
+	QueryLogSocket string `json:"query_log_socket"`
+
+	// VerifySocket is the AF_UNIX datagram socket the resolver answers verification requests on.
+	// It is the reverse direction of QueryLogSocket: the resolver binds it, and the management
+	// plane asks "what does your live rule table observe for this pattern". Empty disables the
+	// channel, which is a legitimate resolver-only deployment — and the honest state for it is a
+	// management plane that reports a failed probe rather than a verified one.
+	//
+	// It lives on the same writable runtime volume as the query log, because both ends must reach
+	// the inode and connecting to a socket needs write permission on it; the state volume is
+	// mounted read-only in the resolver and would make every request fail.
+	VerifySocket string `json:"verify_socket"`
 }
 
 // Snapshot names the directory the engine polls and the bounds of one scan.
@@ -76,10 +102,12 @@ type Limits struct {
 	DrainTimeout      time.Duration `json:"drain_timeout"`
 	EventSinkSize     int           `json:"event_sink_size"`
 	LogSinkSize       int           `json:"log_sink_size"`
-	QueryLogBuffer    int           `json:"query_log_buffer"`
-	QueryLogBatch     int           `json:"query_log_batch"`
-	QueryLogFlush     time.Duration `json:"query_log_flush"`
 	HeartbeatInterval time.Duration `json:"heartbeat_interval"`
+	// ExpirySweepInterval is the management plane's cadence for announcing temporary policies
+	// that have passed their deadline. It is declared here because the contract is one
+	// document, but the data plane never reads it: aegisd has no config file and takes the
+	// value from this default unless -expiry-interval overrides it.
+	ExpirySweepInterval time.Duration `json:"expiry_sweep_interval"`
 }
 
 // ServerSpec is one listener. Protocol is a string because config must not import dns.
@@ -186,14 +214,16 @@ func Default() Config {
 			MaxBytes:      64 << 20,
 		},
 		Limits: Limits{
-			MaxInflight:       4096,
-			DrainTimeout:      5 * time.Second,
-			EventSinkSize:     8192,
-			LogSinkSize:       8192,
-			QueryLogBuffer:    4096,
-			QueryLogBatch:     256,
-			QueryLogFlush:     100 * time.Millisecond,
-			HeartbeatInterval: 5 * time.Second,
+			MaxInflight:         4096,
+			DrainTimeout:        5 * time.Second,
+			EventSinkSize:       8192,
+			LogSinkSize:         8192,
+			HeartbeatInterval:   5 * time.Second,
+			ExpirySweepInterval: time.Minute,
+		},
+		DNS: DNS{
+			QueryLogSocket: "/run/aegis/querylog.sock",
+			VerifySocket:   "/run/aegis/verify.sock",
 		},
 		Listeners: []ServerSpec{{
 			Name:          "dns-udp",

@@ -561,7 +561,7 @@ func TestSurfacePartitionsTheTrackedSet(t *testing.T) {
 	}
 }
 
-// TestNewDocumentUnderDocsIsScanned is blocker 1's unit proof. A default exclusion - "everything
+// TestNewDocumentUnderDocsIsScanned is the unit proof for the default-exclusion rule. A default exclusion - "everything
 // under docs/ that is not one of these four ships" - passed a full gate over a committed
 // docs/release-notes.md carrying a review identifier, because the rule excluded it without anyone
 // naming it. The surface has no default now, so the same file is read and its token fails.
@@ -584,7 +584,7 @@ func TestNewDocumentUnderDocsIsScanned(t *testing.T) {
 	}
 }
 
-// TestExclusionWidenedOverAShippedPathIsRefused is the other half of blocker 1: the partition
+// TestExclusionWidenedOverAShippedPathIsRefused is the other half of that rule: the partition
 // assertion is satisfied by ANY exclusion rule, so the list has to be checked against something
 // that knows what ships. The pin is that record. Widening an entry until it swallows a tracked,
 // pinned path fails and names the path.
@@ -845,6 +845,62 @@ func TestForbiddenFailsOnReviewIdentifier(t *testing.T) {
 	}
 	if surface.Scanned != 4 {
 		t.Fatalf("scanned %d files, want 4 (the scratch tree's four tracked paths)", surface.Scanned)
+	}
+}
+
+// TestForbiddenFailsOnProseRegister is rule 1's prose arm, and it exists because the identifier
+// rules could not see the twenty-two citations that started it: naming a decision record as the
+// authority for a behaviour is a sentence, not a token, and every gate step passed it. The planted text is assembled at run time
+// for the same reason ref() exists - this file ships, and it is inside the surface it grades.
+func TestForbiddenFailsOnProseRegister(t *testing.T) {
+	phrases := []string{
+		"as " + ref("the ", "ruling") + " requires, one writer per row.",
+		"the shape " + ref("the ", "reviewer") + " could not reach with 16 spinners.",
+		"this runs " + ref("the ", "blocker") + " end to end.",
+		"amended by " + ref("the ", "milestone") + " that asked for it.",
+		"R" + "uling comes first: " + ref("The ", "ruling") + " applies, sentence-initial.",
+		ref("the ", "reviewer") + "s agree, plural.",
+		ref("the  ", "blocker") + " fired, two spaces.",
+		// A no-break space between the words is still a space to a reader, so it is still a
+		// citation: the pattern covers the Zs category, not only ASCII whitespace.
+		strings.Replace(ref("the ", "milestone"), " ", "\u00a0", 1) + " had a no-break space.",
+	}
+	for _, body := range phrases {
+		root, tracked := scratchTree(t, map[string]string{
+			"internal/keep/a.go": "package keep\n\n// " + body + "\n",
+		})
+		hits, _, err := scanForbidden(root, tracked)
+		if err != nil {
+			t.Fatalf("scan %q: %v", body, err)
+		}
+		if len(hits) != 1 {
+			t.Fatalf("the prose register in %q produced %d hits, want 1: %v", body, len(hits), hits)
+		}
+	}
+}
+
+// TestProseRegisterAllowsTheIndefiniteForm is the other half: the rule is about the definite
+// article turning a role into a citation, so ordinary prose about a reader, a finder or a round of
+// work stays legal. Without this the arm would be a ban on four words and the next author would
+// widen it rather than use it.
+func TestProseRegisterAllowsTheIndefiniteForm(t *testing.T) {
+	allowed := []string{
+		"a reviewer can follow this without the code.",
+		"the diff for a reviewer to read.",
+		"a blocking call, not a blocker in the project sense.",
+		"this milestone-free note covers a round of work.",
+	}
+	for _, body := range allowed {
+		root, tracked := scratchTree(t, map[string]string{
+			"internal/keep/a.go": "package keep\n\n// " + body + "\n",
+		})
+		hits, _, err := scanForbidden(root, tracked)
+		if err != nil {
+			t.Fatalf("scan %q: %v", body, err)
+		}
+		if len(hits) != 0 {
+			t.Fatalf("ordinary prose %q was refused: %v", body, hits)
+		}
 	}
 }
 

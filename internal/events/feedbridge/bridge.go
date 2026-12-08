@@ -29,7 +29,7 @@ type Emitter interface {
 // rendered as a duration string.
 //
 // The threshold is the one field that is not a verbatim struct copy. ingest.StaleEvent
-// carries a time.Duration, which JSON-encodes as a nanosecond count; ruling D69(c) says a
+// carries a time.Duration, which JSON-encodes as a nanosecond count; D69(c) says a
 // duration crosses the wire as a string a driving agent can read ("2h0m0s"). Everything
 // else — feed id, name, class, state, last sync, interval — is the emitter's value
 // unchanged, and a test asserts the round trip.

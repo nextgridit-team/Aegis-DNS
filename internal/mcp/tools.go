@@ -24,6 +24,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/nextgridit-team/aegis-dns/internal/app"
 	"github.com/nextgridit-team/aegis-dns/internal/audit"
@@ -518,6 +519,24 @@ func Catalog() []*tool {
 			},
 		},
 		{
+			Name: "policies.test", Title: "Probe a policy's enforcement",
+			Description: "Ask the engine to probe the live rule table for this policy's patterns and return its refreshed EnforcementStatus, including the response code the probe observed. This is the only way an agent moves a policy from accepted or loaded_by_engine to verified_blocking, and only when the probe observed a blocking answer: a policy whose rules were all observed to allow keeps its previous enforcement state and reports the observed rcode. It changes no policy content.",
+			Scope:       app.ScopeRead,
+			Service:     "Policies.TestPolicy",
+			Schema: object(map[string]any{
+				"id": str("Policy id."),
+			}, "id"),
+			Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
+				var in struct {
+					ID string `json:"id"`
+				}
+				if err := args(raw, &in); err != nil {
+					return nil, err
+				}
+				return s.Policies.TestPolicy(ctx, in.ID)
+			},
+		},
+		{
 			Name: "policies.delete", Title: "Revoke a policy",
 			Description: "Revoke a policy. Its rows are retained and still auditable; the rules it contributed leave the compiled set at the next rules.publish.",
 			Scope:       app.ScopeAdmin, Mutating: true,
@@ -626,6 +645,53 @@ func Catalog() []*tool {
 					Since: since, Until: until, ClientID: in.ClientID, Name: in.Name,
 					Action: in.Action, Rcode: in.Rcode, Cursor: in.Cursor, Limit: in.Limit,
 				})
+			},
+		},
+		{
+			Name: "queries.stats", Title: "Aggregate query traffic",
+			Description: "Counts over a window: total, blocked, cache-hit share, the names being blocked, and how many records the ingest path dropped. The window defaults to 15m and is clamped to [1m, 24h]; an explicit from/to span wider than 24h is served as its last 24h; the answer states the window it used. The aggregation happens in app.QueryService.Stats, so this and GET /api/v1/stats cannot disagree. Unknown arguments are refused here and ignored on REST: this face takes a declared document, the query string is a bag of hints, so a caller who sends `until` is corrected on this face and silently served the default window on the other. `to` is the field on both.",
+			Scope:       app.ScopeRead,
+			Service:     "Queries.Stats",
+			Schema: object(map[string]any{
+				"window":    str("Window shorthand such as 15m or 1h. Defaults to 15m, clamped to [1m, 24h]."),
+				"from":      str("Start of an explicit window, RFC 3339. Wins together with to."),
+				"to":        str("End of an explicit window, RFC 3339. Same field name as the query string."),
+				"client_id": str("Keep only queries from this client, applied inside the same window as every other count. An unknown client answers zeros rather than every client's traffic."),
+			}),
+			Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
+				// The field is `to`, not `until`: the same filter has one name on every face,
+				// and the query string already said `to`. `until` is not an
+				// accepted alias — args is strict, so a caller who sends it is told so rather
+				// than silently getting an unbounded end. The REST route is deliberately the
+				// other way round (it ignores every unknown parameter, `until` included);
+				// see handleStats for why the two differ.
+				var in struct {
+					Window   string `json:"window"`
+					From     string `json:"from"`
+					To       string `json:"to"`
+					ClientID string `json:"client_id"`
+				}
+				if err := args(raw, &in); err != nil {
+					return nil, err
+				}
+				f := app.StatsFilter{ClientID: in.ClientID}
+				if in.Window != "" {
+					d, err := time.ParseDuration(in.Window)
+					if err != nil {
+						return nil, app.Invalid("window", "must be a Go duration such as 15m or 1h")
+					}
+					f.Window = d
+				}
+				from, err := parseTimeOpt("from", in.From)
+				if err != nil {
+					return nil, err
+				}
+				to, err := parseTimeOpt("to", in.To)
+				if err != nil {
+					return nil, err
+				}
+				f.From, f.To = from, to
+				return s.Queries.Stats(ctx, f)
 			},
 		},
 		{

@@ -1,6 +1,6 @@
 // Package app is the single service layer every face calls: the resolver's management
 // surface, the REST API, the MCP server and aegisctl all reach the product through these
-// methods and no other (ADR-0003, ruling D68(a)).
+// methods and no other (ADR-0003, D68(a)).
 //
 // Rules of this package:
 //

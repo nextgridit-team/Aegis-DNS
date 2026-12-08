@@ -250,8 +250,28 @@ var (
 	// text: the review pattern would not match its own character class anyway (the source has
 	// "[0-9]" after the hyphen, not a digit), but the other two would match themselves, and a
 	// checker that trips on its own source is a checker nobody can keep green.
-	reviewRefRe  = regexp.MustCompile("REVIEW" + `-[0-9]+`)
-	laneLogRefRe = regexp.MustCompile("CODER" + "-LOG")
+	// registerRe is rule 1's prose arm. The three tokens above are identifiers a grep finds; the
+	// register that produced twenty-two shipped citations in one round is a sentence, and a person
+	// has to read it: a decision record named as the authority for a behaviour, a reviewer credited
+	// with discovering something, a finder list numbered, a round of work cited as the reason a
+	// field exists. Each names a document a public reader cannot open without saying which one,
+	// which is why no identifier rule sees it. The pattern is the definite article followed by one
+	// of four role nouns. The article is what turns a role into a citation of this project's
+	// records, so the indefinite form (the generic software sense of a reader) stays legal simply
+	// because the pattern demands "the"; the word boundary and the optional plural are what make it
+	// match the whole word - a sentence-initial capital, "THE", a plural and a double space all count,
+	// because a rule fitted to the shape of the sentences it was written from is a rule an author
+	// walks around without meaning to.
+	//
+	// Assembled from pieces for the same reason as the tokens above: this file is inside the surface
+	// it grades, so the source may not carry the phrases it forbids.
+	registerRe = regexp.MustCompile(`(?i)\bthe[\s\p{Zs}]+(?:` + strings.Join(registerNouns, "|") + `)s?\b`)
+
+	// registerNouns are the role nouns the prose arm watches. Assembled one word at a time so the
+	// source does not spell any of them next to a definite article.
+	registerNouns = []string{"ru" + "ling", "review" + "er", "block" + "er", "mile" + "stone"}
+	reviewRefRe   = regexp.MustCompile("REVIEW" + `-[0-9]+`)
+	laneLogRefRe  = regexp.MustCompile("CODER" + "-LOG")
 	// lanePathRefRe matches the lane directory's name, not one spelling of a path into it: the rule
 	// is about naming a document a public reader cannot have, and the directory name with no
 	// trailing slash names it exactly as well as a path below it does. A pattern that insisted on
@@ -366,7 +386,8 @@ func walkShipped(root, tracked string, visit func(rel string, body []byte)) (sur
 // rewritten spelling instead would let "<identifier>/.." - the same four-character suffix that used
 // to hide a name from rule 1 - lower a pinned number without the pin (and therefore the ratchet)
 // noticing, which is the one drop the pin exists to refuse. The families are disjoint at the top:
-// rule 1 forbids review identifiers, lane-log names and lane paths, and neither Dnn nor ADR-nnnn is
+// rule 1 forbids review identifiers, lane-log names, lane paths and the definite-article register,
+// and neither Dnn nor ADR-nnnn is
 // one of them, so no hit can escape by being in the other rule's text.
 func scanVocabulary(root, tracked string) (map[string]vocabCounts, int, surfaceScan, error) {
 	out := map[string]vocabCounts{}
@@ -418,6 +439,9 @@ var forbiddenTokens = []struct {
 	{reviewRefRe, func(found string) string { return found }},
 	{laneLogRefRe, func(string) string { return laneLogRefRe.String() }},
 	{lanePathRefRe, func(string) string { return lanePathToken }},
+	// The prose arm reports the phrase it matched, not a rule name: the definite form in a comment
+	// says more to the person fixing it than "an internal process register" does.
+	{registerRe, func(found string) string { return found }},
 }
 
 // normaliseSpellings rewrites the POSIX-equivalent spellings of a path - a repeated separator, a "."
@@ -580,7 +604,7 @@ func refuseUnnamedDrops(outPath string, surface surfaceScan, drops []string) err
 	named := map[string]bool{}
 	for _, d := range drops {
 		if _, pinned := old.Files[d]; !pinned {
-			return fmt.Errorf("refusing to regenerate: -vocab-drop names %s, which the pin at %s does not record as shipped, so there is nothing to drop (a drop that names nothing is a rename the reviewer cannot see)", d, outPath)
+			return fmt.Errorf("refusing to regenerate: -vocab-drop names %s, which the pin at %s does not record as shipped, so there is nothing to drop (a drop that names nothing is a rename no diff would show)", d, outPath)
 		}
 		if surface.tracked[d] {
 			return fmt.Errorf("refusing to regenerate: -vocab-drop names %s, which this tree still tracks - a drop removes a path from the surface, and a path that is still in the surface is not being removed (a file that only lost its references needs a sweep, not a drop)", d)
@@ -655,7 +679,7 @@ func checkVocabulary(root, pinPath, tracked string) (failures []string, notes []
 		// The exclusion rule may not swallow a path the pin records as shipped. The partition
 		// assertion in walkShipped holds for ANY exclusion rule - scanned + excluded is the tracked
 		// set even if the rule named the repository root - so it cannot say where the line falls and
-		// was never meant to. This can: the pin is the record of what ships with a ruling reference
+		// was never meant to. This can: the pin is the record of what ships with a reference
 		// in it, and a pinned path this tree tracks but did not read means an entry was widened over
 		// a shipped document. It fails here rather than printing falls, because nothing was swept.
 		if entry, excluded := exclusionFor(p); surface.tracked[p] && excluded {
@@ -755,7 +779,7 @@ func runVocabulary(root, outPath, checkPath, tracked, drop string) error {
 		}
 		failures = append(failures, ratchet...)
 		if len(hits) == 0 {
-			line := []string{fmt.Sprintf("ok: no forbidden vocabulary in %d of %d tracked paths (%d internal-only excluded; review identifiers, lane-log names, lane paths)",
+			line := []string{fmt.Sprintf("ok: no forbidden vocabulary in %d of %d tracked paths (%d internal-only excluded; review identifiers, lane-log names, lane paths, objects of the definite article)",
 				surface.Scanned, surface.Scanned+surface.Excluded, surface.Excluded)}
 			// The identity of the excluded side, not just its size: a new internal document and a
 			// new shipped one both read as "+1 excluded" in the line above, and only this line can

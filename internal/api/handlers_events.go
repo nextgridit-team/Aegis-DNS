@@ -2,9 +2,9 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -36,6 +36,33 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	since := eventCursor(r)
 	follow := q.Get("follow") != "0" && q.Get("follow") != "false"
 
+	// Subscribe BEFORE the backlog is read, not after it is written. The gap between the two is
+	// a window in which the stream is open (the client is reading `aegis.stream`) and nothing is
+	// listening, so an event published there is in neither the page nor the tail: the client
+	// sees an idle stream and has no way to tell it apart from one that lost an event. Ordering
+	// the subscription first makes the overlap the failure mode instead of the gap, and the
+	// overlap is visible — anything at or below the last sequence already sent is skipped below,
+	// so the same event is never delivered twice.
+	//
+	// It also puts the authorization failure before the headers, so a caller without the scope
+	// gets problem+json with a status rather than an opened stream carrying an error frame.
+	if follow {
+		sub, err := s.Services.Events.Subscribe(r.Context())
+		if err != nil {
+			writeProblem(w, r, err)
+			return
+		}
+		defer sub.Close()
+		s.streamEvents(w, r, sub, since, q)
+		return
+	}
+	s.streamEvents(w, r, nil, since, q)
+}
+
+// streamEvents sends the retained page and, when sub is not nil, tails the bus until the client
+// leaves. It exists so the subscribe-then-snapshot order above is a single shape rather than two
+// copies of the frame-writing code.
+func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, sub *events.Subscription, since uint64, q url.Values) {
 	page, err := s.Services.Events.ListEvents(r.Context(), app.EventFilter{
 		Since: since,
 		Type:  q.Get("type"),
@@ -65,28 +92,26 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		"truncated": page.Truncated,
 		"latest":    page.Latest,
 		"dropped":   page.Dropped,
-		"following": follow,
+		"following": sub != nil,
 	}); err != nil {
 		return
 	}
+	// lastSent is the highest sequence this stream has already written. The page can overlap the
+	// subscription (the subscription was made first), so an event at or below it is one the page
+	// already carried and is skipped rather than sent twice.
+	lastSent := since
 	for _, ev := range page.Events {
 		if err := writeEvent(w, ev); err != nil {
 			return
 		}
+		if ev.Sequence > lastSent {
+			lastSent = ev.Sequence
+		}
 	}
 	flusher.Flush()
-	if !follow {
+	if sub == nil {
 		return
 	}
-
-	sub, err := s.Services.Events.Subscribe(r.Context())
-	if err != nil {
-		// Headers are already sent, so this is a stream frame rather than a status code.
-		_ = writeSSE(w, "", "aegis.stream", map[string]any{"error": streamError(err)})
-		flusher.Flush()
-		return
-	}
-	defer sub.Close()
 
 	heartbeat := time.NewTicker(eventHeartbeat)
 	defer heartbeat.Stop()
@@ -106,9 +131,14 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 				flusher.Flush()
 				return
 			}
+			if ev.Sequence <= lastSent {
+				// Already in the page this stream sent: the subscription overlaps it by design.
+				continue
+			}
 			if err := writeEvent(w, ev); err != nil {
 				return
 			}
+			lastSent = ev.Sequence
 			flusher.Flush()
 		case <-heartbeat.C:
 			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
@@ -117,22 +147,6 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
-}
-
-// streamError renders a service error for a stream frame. Headers are gone by then, so the
-// body has to carry the same vocabulary a problem+json would have.
-func streamError(err error) map[string]any {
-	out := map[string]any{"code": app.CodeOf(err)}
-	var ae *app.Error
-	if errors.As(err, &ae) {
-		out["detail"] = ae.Detail
-		if ae.Need != "" {
-			out["need"] = ae.Need
-		}
-	} else {
-		out["code"] = app.CodeInternal
-	}
-	return out
 }
 
 // eventCursor reads the resume point: the standard Last-Event-ID header first, then ?since.

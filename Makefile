@@ -2,7 +2,7 @@
 #
 # The gate is what the CONTAINER says, not what the host says. Host `go` and host
 # `golangci-lint` may be newer, older or absent; a host run is not evidence and is
-# not accepted by the reviewer lane. Every target below runs `docker run --rm`
+# not accepted by the review lane. Every target below runs `docker run --rm`
 # against the pinned builder image with the repo bind-mounted at /src.
 #
 #   make gate     # gofmt + build + vet + test -race + golangci-lint, one container
@@ -28,7 +28,7 @@ DOCKER_RUN := docker run --rm $(DOCKER_NET) \
 	-v $(GOMODCACHE_VOLUME):/go/pkg/mod \
 	-v $(GOCACHE_VOLUME):/go/cache
 
-.PHONY: help pins bench build cache-clean cache-proof compose-build compose-smoke contract-fixture fmt gate hooks image image-runtime lint pins-env runtime-run test
+.PHONY: help pins bench binary bootstrap build cache-clean cache-proof compose-build compose-smoke contract-fixture drill fmt gate image image-runtime lint pins-env runtime-run test
 
 .DEFAULT_GOAL := help
 
@@ -132,6 +132,35 @@ bench: image ## policy benchmarks in the container (GOMAXPROCS/cpu quota recorde
 	$(DOCKER_RUN) --cpuset-cpus=$(BENCH_CPUSET) -e GOMAXPROCS=$(BENCH_GOMAXPROCS) \
 		$(BUILDER_TAG) sh /src/scripts/bench.sh
 
+# The incident-response drill. It is its own target, never part of `gate`'s test set: it starts
+# a scratch instance (aegisd, aegis-dns, a stub upstream) on loopback ports, drives the M5
+# workflow against it, and stops it again. A test that spawns daemons does not belong in
+# `go test ./...`, where it would race the rest of the suite and fail on a busy host.
+#
+# It leaves nothing on the host, and that is now a property of the recipe rather than of
+# `docker run --rm`. The temp root below is created with `mktemp -d`, which honours TMPDIR, and
+# the builder image sets TMPDIR=/go/cache/tmp — inside the PERSISTENT aegis-dns-gocache volume,
+# which outlives the container. So `--rm` discards nothing that matters: before the trap was
+# added, each run left ~54 MB (four binaries plus the state directory) in that volume, and 14
+# such trees had accumulated. The trap removes the root on success, on a run where a criterion
+# fails, and on interrupt.
+#
+# DRILL_KEEP=1 is the debug switch: the root survives, the drill and the recipe both print
+# where it is, and removing it is then the operator's job. `1` is the only value that turns it
+# on. Any other value — an explicit `0` included — is treated as off, so an unset variable and
+# `DRILL_KEEP=0` keep nothing: a switch whose "off" value meant "on" is one an operator sets to
+# 0, and then wonders why the volume fills.
+#
+# Run `./aegisctl drill --bin-dir ... --state-dir ...` directly when you want the artefacts kept.
+drill: image ## run the agent incident-response drill against a scratch instance
+	$(DOCKER_RUN) -e DRILL_KEEP=$(DRILL_KEEP) $(BUILDER_TAG) sh -c 'set -e; \
+		d=$$(mktemp -d); \
+		trap "rc=\$$?; if [ \"\$$DRILL_KEEP\" = 1 ]; then echo \"drill: kept \$$d (DRILL_KEEP=1; remove it when done)\"; else rm -rf \"\$$d\"; echo \"drill: removed \$$d (binaries, database and logs)\"; fi; exit \$$rc" EXIT; \
+		trap "exit 130" INT TERM; \
+		go build -o $$d/bin/ ./cmd/aegisd ./cmd/aegis-dns ./cmd/aegisctl; \
+		go build -tags proof -o $$d/bin/stub-upstream ./cmd/stub-upstream; \
+		$$d/bin/aegisctl drill --bin-dir $$d/bin --state-dir $$d/state'
+
 fmt: image ## check gofmt -l is empty in the container
 	$(DOCKER_RUN) $(BUILDER_TAG) sh -c 'out=$$(gofmt -l .); if [ -n "$$out" ]; then echo "unformatted:"; echo "$$out"; exit 1; fi; echo "gofmt: clean"'
 
@@ -179,11 +208,21 @@ gate: image ## THE gate: build+vet+test+lint+fmt in one container invocation
 	@### The list is written as `git ls-files -z` writes it: NUL-terminated, with NO `tr`. A path may
 	@### contain a newline, so `tr '\0' '\n'` split one tracked path into two and the gate graded
 	@### neither of them ("204 of 205" over a committed file carrying every forbidden token).
+	@### Provenance comes from the HOST for the same reason the tracked list does: inside a
+	@### linked worktree /src has no history, so rev-parse answers "unknown" and the header
+	@### stops naming the commit that ran. All four are passed only when the host could answer;
+	@### an exported tree still degrades honestly.
 	@TRACKED=$$(mktemp) && trap 'rm -f "$$TRACKED"' EXIT && \
 		git -c safe.directory='*' ls-files -z 2>/dev/null > "$$TRACKED" || true; \
+		H_HEAD=$$(git -c safe.directory='*' rev-parse HEAD 2>/dev/null || true); \
+		H_TREE=$$(git -c safe.directory='*' rev-parse 'HEAD^{tree}' 2>/dev/null || true); \
+		H_DIRTY_N=$$(git -c safe.directory='*' status --porcelain 2>/dev/null | wc -l | tr -d ' '); \
+		H_DIRTY_H=$$(git -c safe.directory='*' status --porcelain -z 2>/dev/null | sha256sum | cut -c1-12); \
 		IMG_ID=$$(docker image inspect --format '{{.Id}}' $(BUILDER_TAG)) && \
 		GATE_IMAGE_ID=$$IMG_ID $(DOCKER_RUN) -v "$$TRACKED":/tmp/gate-tracked:ro \
 		-e GATE_IMAGE_ID=$$IMG_ID -e GATE_TRACKED=/tmp/gate-tracked \
+		-e GATE_HEAD="$$H_HEAD" -e GATE_TREE="$$H_TREE" \
+		-e GATE_DIRTY_N="$$H_DIRTY_N" -e GATE_DIRTY_H="$$H_DIRTY_H" \
 		$(BUILDER_TAG) sh /src/scripts/gate.sh
 
 cache-proof: image ## build twice with the network off (second run must still pass)

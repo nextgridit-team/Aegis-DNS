@@ -203,12 +203,29 @@ func (e *EnforcementState) UnmarshalJSON(b []byte) error {
 	return e.UnmarshalText(b[1 : len(b)-1])
 }
 
+// ObservedAnswer is what a probe actually saw (contract 1.0.63): the response code the engine
+// would answer with. It is evidence carried as data. Detail stays human prose and must never
+// hold an rcode or an address: a value a client can read has to be a field a client can compare.
+//
+// Answers is reserved and always absent: a policy probe is dns.Engine.Verify, which reports the
+// rcode and the action it observed, not a record set, so no producer of this type has addresses
+// to put in it. It is declared rather than removed because the field is additive and a probe
+// that did return records would otherwise change the type. A reader must not read its absence
+// as "the name has no addresses".
+type ObservedAnswer struct {
+	Rcode   int      `json:"rcode"`
+	Answers []string `json:"answers,omitempty"`
+}
+
 // EnforcementStatus is the derived view returned alongside every policy.
 type EnforcementStatus struct {
 	State      EnforcementState `json:"state"`
 	Generation uint64           `json:"generation"`
 	VerifiedAt time.Time        `json:"verified_at"`
 	Detail     string           `json:"detail,omitempty"`
+	// Observed is set only on a response produced by a probe (TestPolicy). A pointer keeps
+	// the extension additive for every existing reader and writer (1.0.63).
+	Observed *ObservedAnswer `json:"observed,omitempty"`
 }
 
 // PolicySpec is an authoring request for a permanent policy.

@@ -45,6 +45,15 @@ func TestRestartPathsGrammar(t *testing.T) {
 		}
 	})
 
+	t.Run("verification socket names its field", func(t *testing.T) {
+		next := base
+		next.DNS.VerifySocket = "/run/aegis/other-verify.sock"
+		got := restartPaths(base, next)
+		if len(got) != 1 || got[0] != "dns.verify_socket" {
+			t.Fatalf("paths = %v, want [dns.verify_socket]", got)
+		}
+	})
+
 	t.Run("no change is no entry", func(t *testing.T) {
 		if got := restartPaths(base, base); len(got) != 0 {
 			t.Fatalf("paths = %v, want none", got)

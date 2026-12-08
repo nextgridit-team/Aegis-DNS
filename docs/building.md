@@ -59,7 +59,7 @@ cannot have. The gate enforces that in two rules over **one surface**, and the s
 here because both rules must agree on what they grade.
 
 The surface is **every tracked path**, minus an internal-only list that names each excluded path:
-the internal contract documents, the ruling, acceptance and lane records, the status notes, the
+the internal contract documents, the decision records, the acceptance records, the status notes, the
 team's git hook and the scripted acceptance transcript. Every other path ships, `docs/` included —
 there is **no default exclusion**, so a new document under `docs/` is scanned the moment it exists
 and has to be either clean or named in that list by hand. A directory is named there only where the
@@ -89,7 +89,22 @@ one to exist, so the same surface is graded in both tree modes.
    single hit. The failure names the file, the line and the token, and one run prints every hit
    rather than the first, because a gate that reports one violation per run costs a cycle per
    violation. There is no path exemption: the only files a reader would want exempt are internal
-   documents, and they are not on the surface at all.
+   documents, and they are not on the surface at all. The same rule has a second form for prose:
+   a definite article in front of *ruling*, *reviewer*, *blocker* or *milestone* — any
+   capitalisation, the plural, and any run of whitespace between the two words, a no-break space
+   included — is a citation of this project's records inside a sentence, which no identifier pattern sees and which twenty-two
+   shipped comments proved. The article is what carries the fault, so the indefinite form stays
+   legal in the ordinary software sense; the boundary and the optional plural are what keep the
+   rule from being fitted to the eight sentences it was mined from. Every byte of a shipped file is
+   graded, so the same words in a string literal or a Markdown paragraph fail as they do in a
+   comment. The two words must be adjacent on one line: `the (reviewer)`, `the **reviewer**` and a
+   line break between them are separate constructions with their own meaning, and this rule does
+   not claim them. The failure quotes the phrase it matched rather than a rule name, because the two
+   words to change are what the author needs. It fails rather than ratchets, and the checker's own
+   fixtures assemble the phrases at run time, because the checker ships inside the surface it
+   grades. It is fitted to the register that was actually written and not to the idea of one: a
+   paraphrase that reaches for the same citation without one of the four words — *the record*, *the
+   round*, *the finding list* — passes, and adding a form to the list is the fix when one is seen.
 2. **Ratcheted.** Ruling references (`Dnn`, `ADR-nnnn`) are usually a parenthesis after a sentence
    that already states the rule, and no grep can tell that from a citation the sentence depends on.
    So they are counted per file against `docs/public-contract/vocabulary-ratchet.json`: a count
@@ -112,6 +127,21 @@ to a path you name rather than printing a default credential:
 
     make bootstrap TOKEN_FILE=./admin.json
     # equivalently: bash deploy/bootstrap.sh --token-file ./admin.json
+
+`aegisd`'s healthcheck is readiness, not liveness: it reports unhealthy until the store is
+migrated, a token is issuable and a generation is loadable. A fresh deployment is honestly
+unhealthy until a first generation exists, so `docker compose up --wait` exits 1 after its
+timeout — by design, not as a defect to work around. The order that converges:
+
+    docker compose up -d
+    make bootstrap TOKEN_FILE=./admin.json     # mints the admin token (no credential is baked in)
+    # then, with that token: create a feed, sync it, and POST /api/v1/publish
+    docker compose up --wait                   # now healthy means ready
+
+Nothing is wrong if `--wait` times out before that publish: the `/readyz` body names the check
+still failing, and a restart does not clear it because a restart is not the answer to a stale or
+missing policy — a publish is. Weakening the check to "the process exists" would delete the only
+surface that says this deployment cannot answer yet, so it stays.
 
 `admin.json` is git-ignored, and it is a real credential: treat it like one. `deploy/config/resolver.json`
 is the resolver config the image ships and its default upstream is `1.1.1.1:53`; change it before

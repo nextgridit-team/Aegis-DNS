@@ -372,6 +372,20 @@ func TestOpenAPIStatusesAreReal(t *testing.T) {
 		t.Fatalf("revert to missing generation = %d, want 404", code)
 	}
 
+	// Contract 1.0.63's two routes: the 200s are observed by the loop above (the scope matrix
+	// and the handler tests), and the codes that are only reachable on demand are produced here
+	// rather than documented blind.
+	codeS, bodyS, _ := f.do(t, http.MethodGet, "/api/v1/stats?window=nonsense", f.tokens["read"], nil)
+	note("GET", "/api/v1/stats", codeS)
+	if codeS != http.StatusUnprocessableEntity {
+		t.Fatalf("stats with a nonsense window = %d (%s), want 422", codeS, truncate(bodyS))
+	}
+	codeT, bodyT, _ := f.do(t, http.MethodPost, "/api/v1/policies/does-not-exist/test", f.tokens["read"], nil)
+	note("POST", "/api/v1/policies/{id}/test", codeT)
+	if codeT != http.StatusNotFound {
+		t.Fatalf("probe of a missing policy = %d (%s), want 404", codeT, truncate(bodyT))
+	}
+
 	for path, ops := range doc.Paths {
 		for method, op := range ops {
 			m := strings.ToUpper(method)

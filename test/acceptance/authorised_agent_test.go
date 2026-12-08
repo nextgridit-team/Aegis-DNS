@@ -12,9 +12,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -24,6 +22,8 @@ import (
 	"time"
 
 	mdns "github.com/miekg/dns"
+
+	"github.com/nextgridit-team/aegis-dns/internal/unixgram"
 )
 
 const (
@@ -37,10 +37,23 @@ const (
 // ---------------------------------------------------------------------------------------------
 // process help
 
+// process is a child of the test. Its output goes to a file rather than a bytes.Buffer because
+// the test reads the log while the child is still writing it — that is how the address a child
+// bound is learned — and a buffer shared with exec's copying goroutine would be a data race under
+// the gate's -race.
 type process struct {
 	name string
 	cmd  *exec.Cmd
-	log  *bytes.Buffer
+	log  string // path of the child's combined stdout and stderr
+}
+
+// output reads the child's log as it stands.
+func (p *process) output() string {
+	b, err := os.ReadFile(p.log)
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
 
 func buildBinary(t *testing.T, dir, name string, tags ...string) string {
@@ -70,31 +83,27 @@ func repoRoot(t *testing.T) string {
 
 func start(t *testing.T, name, bin string, args ...string) *process {
 	t.Helper()
-	p := &process{name: name, log: &bytes.Buffer{}}
+	logPath := filepath.Join(t.TempDir(), name+".log")
+	logFile, err := os.Create(logPath)
+	if err != nil {
+		t.Fatalf("create log for %s: %v", name, err)
+	}
 	cmd := exec.Command(bin, args...)
-	cmd.Stdout, cmd.Stderr = p.log, p.log
+	cmd.Stdout, cmd.Stderr = logFile, logFile
 	if err := cmd.Start(); err != nil {
+		_ = logFile.Close()
 		t.Fatalf("start %s: %v", name, err)
 	}
-	p.cmd = cmd
+	p := &process{name: name, cmd: cmd, log: logPath}
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
 		_, _ = cmd.Process.Wait()
+		_ = logFile.Close()
 		if t.Failed() {
-			t.Logf("---- %s output ----\n%s", name, p.log.String())
+			t.Logf("---- %s output ----\n%s", name, p.output())
 		}
 	})
 	return p
-}
-
-func freePort(t *testing.T) int {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("free port: %v", err)
-	}
-	defer func() { _ = ln.Close() }()
-	return ln.Addr().(*net.TCPAddr).Port
 }
 
 // reachable reports whether an HTTP GET succeeds, without failing the test: it is a readiness
@@ -248,9 +257,8 @@ func TestAuthorisedAgentDrivesResolutionOnBothTransports(t *testing.T) {
 	aegisD := buildBinary(t, bin, "aegisd")
 	stub := buildBinary(t, bin, "stub-upstream", "proof")
 
-	upPort := freePort(t)
-	mgmtPort := freePort(t)
-	dnsPort := freePort(t)
+	// No port is chosen here: every child binds 127.0.0.1:0 and reports the address it took. See
+	// listener_address_test.go for why the harness cannot pick one.
 	snapDir := filepath.Join(dir, "snap")
 	dbPath := filepath.Join(dir, "aegis.db")
 	if err := os.MkdirAll(snapDir, 0o755); err != nil {
@@ -259,8 +267,8 @@ func TestAuthorisedAgentDrivesResolutionOnBothTransports(t *testing.T) {
 
 	// 1. The fixture upstream: the control name's address comes from here, so "the control still
 	// resolves" cannot be satisfied by the resolver inventing an answer.
-	start(t, "stub-upstream", stub, "-addr", fmt.Sprintf("127.0.0.1:%d", upPort))
-	upAddr := fmt.Sprintf("127.0.0.1:%d", upPort)
+	upstream := start(t, "stub-upstream", stub, "-addr", childListenAddr)
+	upAddr := waitReportedAddr(t, upstream, "the fixture upstream", stubServing, 1, 10*time.Second)[0]
 	waitFor(t, "the fixture upstream to answer", 10*time.Second, func() bool {
 		m := new(mdns.Msg)
 		m.SetQuestion(controlName, mdns.TypeA)
@@ -269,14 +277,20 @@ func TestAuthorisedAgentDrivesResolutionOnBothTransports(t *testing.T) {
 		return err == nil && resp.Rcode == mdns.RcodeSuccess && len(resp.Answer) > 0
 	})
 
-	// 2. The management plane, with its own database and snapshot directory.
-	mgmtBase := fmt.Sprintf("http://127.0.0.1:%d", mgmtPort)
-	start(t, "aegisd", aegisD,
-		"-addr", fmt.Sprintf("127.0.0.1:%d", mgmtPort),
+	// 2. The management plane, with its own database and snapshot directory. It also binds the
+	// query-log socket, so the test names a path it owns: the default lives under /run, which a
+	// non-root test run cannot create, and a bind failure there is fatal by design.
+	qlDir := socketDirFor(t, "aegisql", "q.sock", unixgram.PathFits)
+	mgmt := start(t, "aegisd", aegisD,
+		"-addr", childListenAddr,
 		"-db", dbPath,
 		"-snapshot-dir", snapDir,
 		"-token-pepper", "acceptance-pepper",
-		"-log-level", "warn")
+		// info, not warn: the line naming the bound port is an Info line, and the test learns the
+		// management address from it the way an operator would.
+		"-log-level", "info",
+		"-query-log-socket", filepath.Join(qlDir, "q.sock"))
+	mgmtBase := "http://" + waitReportedAddr(t, mgmt, "the management plane", mgmtServing, 1, 20*time.Second)[0]
 	waitFor(t, "the management plane's health endpoint", 20*time.Second, func() bool {
 		return reachable(mgmtBase + "/healthz")
 	})
@@ -366,9 +380,9 @@ func TestAuthorisedAgentDrivesResolutionOnBothTransports(t *testing.T) {
 	cfg := map[string]any{
 		"snapshot": map[string]any{"dir": snapDir, "poll_interval": "100ms"},
 		"listeners": []map[string]any{
-			{"name": "udp", "address": fmt.Sprintf("127.0.0.1:%d", dnsPort), "protocol": "udp",
+			{"name": "udp", "address": childListenAddr, "protocol": "udp",
 				"udp_size": 1232, "read_timeout": "2s", "write_timeout": "2s", "max_tcp_queries": 64},
-			{"name": "tcp", "address": fmt.Sprintf("127.0.0.1:%d", dnsPort), "protocol": "tcp",
+			{"name": "tcp", "address": childListenAddr, "protocol": "tcp",
 				"udp_size": 1232, "read_timeout": "2s", "write_timeout": "2s", "max_tcp_queries": 64},
 		},
 		"upstreams": []map[string]any{{
@@ -385,24 +399,29 @@ func TestAuthorisedAgentDrivesResolutionOnBothTransports(t *testing.T) {
 	if err := os.WriteFile(cfgPath, cfgBytes, 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
-	dnsAddr := fmt.Sprintf("127.0.0.1:%d", dnsPort)
-	start(t, "aegis-dns", aegisDNS, "-config", cfgPath)
+	resolver := start(t, "aegis-dns", aegisDNS, "-config", cfgPath)
+
+	// The two listeners are two servers, so the two :0 entries above take two ports; the serving
+	// line lists them in the order the config declares them, which is the only ordering this test
+	// relies on. Nothing here chooses either number.
+	bound := waitReportedAddr(t, resolver, "the resolver", servingListeners, 2, 25*time.Second)
+	dnsAddr := map[string]string{"udp": bound[0], "tcp": bound[1]}
 
 	// 6. OBSERVE. The policy must land on UDP and on TCP, and the control name must still answer
 	// with the fixture's address — a block that also breaks the control proves nothing.
 	waitFor(t, "the blocked name to become NXDOMAIN", 25*time.Second, func() bool {
-		rcode, _ := polledState(dnsAddr, blockedName)
+		rcode, _ := polledState(dnsAddr["udp"], blockedName)
 		return rcode == mdns.RcodeNameError
 	})
 	for _, network := range []string{"udp", "tcp"} {
-		rcode, addrs := answer(t, dnsAddr, blockedName, network)
+		rcode, addrs := answer(t, dnsAddr[network], blockedName, network)
 		if rcode != mdns.RcodeNameError {
 			t.Fatalf("%s %s: rcode %s, want NXDOMAIN (%s)", network, blockedName, mdns.RcodeToString[rcode], mdns.RcodeToString[mdns.RcodeNameError])
 		}
 		if len(addrs) != 0 {
 			t.Fatalf("%s %s: NXDOMAIN carried answers %v", network, blockedName, addrs)
 		}
-		rcode, addrs = answer(t, dnsAddr, controlName, network)
+		rcode, addrs = answer(t, dnsAddr[network], controlName, network)
 		if rcode != mdns.RcodeSuccess {
 			t.Fatalf("%s %s: rcode %s, want NOERROR — the control name must still resolve", network, controlName, mdns.RcodeToString[rcode])
 		}
@@ -447,11 +466,11 @@ func TestAuthorisedAgentDrivesResolutionOnBothTransports(t *testing.T) {
 		t.Fatalf("generation after the reversal = %d, want > %d: the reversal must produce a new generation", gen2, gen1)
 	}
 	waitFor(t, "the reversed name to resolve again", 25*time.Second, func() bool {
-		rcode, addrs := polledState(dnsAddr, blockedName)
+		rcode, addrs := polledState(dnsAddr["udp"], blockedName)
 		return rcode == mdns.RcodeSuccess && len(addrs) == 1 && addrs[0] == controlAddr
 	})
 	for _, network := range []string{"udp", "tcp"} {
-		rcode, addrs := answer(t, dnsAddr, blockedName, network)
+		rcode, addrs := answer(t, dnsAddr[network], blockedName, network)
 		if rcode != mdns.RcodeSuccess || len(addrs) != 1 || addrs[0] != controlAddr {
 			t.Fatalf("%s %s after reversal: rcode %s answers %v, want NOERROR [%s]", network, blockedName, mdns.RcodeToString[rcode], addrs, controlAddr)
 		}
@@ -528,7 +547,7 @@ func TestAuthorisedAgentDrivesResolutionOnBothTransports(t *testing.T) {
 
 	// 12. The final state: the block is gone, the control answers, and the chain still verifies —
 	// the reversals and the refusals are all in it.
-	if rcode, addrs := answer(t, dnsAddr, blockedName, "udp"); rcode != mdns.RcodeSuccess || len(addrs) != 1 {
+	if rcode, addrs := answer(t, dnsAddr["udp"], blockedName, "udp"); rcode != mdns.RcodeSuccess || len(addrs) != 1 {
 		t.Fatalf("final %s: rcode %s answers %v, want NOERROR with the fixture address", blockedName, mdns.RcodeToString[rcode], addrs)
 	}
 	if v := call(t, "GET", mgmtBase+"/api/v1/audit/verify", adminToken, nil); v.status != http.StatusOK {

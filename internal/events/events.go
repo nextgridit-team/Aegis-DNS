@@ -35,6 +35,14 @@ const (
 	// phishing/malware class). The payload is defined by internal/ingest's StaleEvent and
 	// rendered by internal/events/feedbridge.
 	TypeFeedStale = "feed.stale"
+
+	// TypePolicyExpired is emitted once per expired temporary policy by the management plane's
+	// expiry sweep, after the policy's deadline has passed and before the sweep records that it
+	// was announced. The payload is internal/expirysweep's Payload: policy id, name, expires_at.
+	//
+	// The row it describes still reads `active`: expiry is a read filter, not a lifecycle
+	// transition, and `state` has exactly one writer (SetPolicyState).
+	TypePolicyExpired = "policy.expired"
 )
 
 // Event is one published fact.

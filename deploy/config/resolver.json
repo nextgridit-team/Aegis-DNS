@@ -46,6 +46,10 @@
     "max_ttl": "1h",
     "negative_ttl": "60s"
   },
+  "dns": {
+    "query_log_socket": "/run/aegis/querylog.sock",
+    "verify_socket": "/run/aegis/verify.sock"
+  },
   "log": {
     "level": "info",
     "format": "json"
