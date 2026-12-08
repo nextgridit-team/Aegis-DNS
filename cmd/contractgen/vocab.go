@@ -484,9 +484,10 @@ func writeVocabulary(root, outPath, tracked string) error {
 // new floor. So does a pinned path that has VANISHED from the tree, which is not a fall and not a
 // mode difference: see the block below.
 //
-// widened names the internal-only entries that swallowed a pinned shipped path, one string per
-// entry-and-path pair, so the run's last line can name the exclusion rather than a count that did
-// not move.
+// widened names each failure that a count cannot express - an internal-only entry that swallowed a
+// pinned shipped path, or a pinned path that has vanished from the tree - one clause per failure,
+// so the run's last line can name the rule and the path instead of reporting a count that did not
+// move.
 func checkVocabulary(root, pinPath, tracked string) (failures []string, notes []string, widened []string, err error) {
 	raw, err := os.ReadFile(pinPath)
 	if err != nil {
@@ -543,7 +544,9 @@ func checkVocabulary(root, pinPath, tracked string) (failures []string, notes []
 			seen[p] = true
 		default:
 			vanished++
-			failures = append(failures, fmt.Sprintf("%s: the pin records this path as shipped with %d reference(s) and this tree does not carry it - a shipped file that vanishes silently is the failure the pin exists to catch; restore it, or regenerate the pin in the change that removes it", p, pin.Files[p].Rulings+pin.Files[p].ADRs))
+			refs := pin.Files[p].Rulings + pin.Files[p].ADRs
+			failures = append(failures, fmt.Sprintf("%s: the pin records this path as shipped with %d reference(s) and this tree does not carry it - a shipped file that vanishes silently is the failure the pin exists to catch; restore it, or regenerate the pin in the change that removes it", p, refs))
+			widened = append(widened, fmt.Sprintf("pinned path %s is no longer in this tree (%d reference(s) in the pin)", p, refs))
 		}
 	}
 	sort.Strings(paths)
@@ -594,7 +597,7 @@ func runVocabulary(root, outPath, checkPath, tracked string) error {
 		if err != nil {
 			return err
 		}
-		ratchet, notes, _, err := checkVocabulary(root, checkPath, tracked)
+		ratchet, notes, widened, err := checkVocabulary(root, checkPath, tracked)
 		if err != nil {
 			return err
 		}
@@ -626,11 +629,23 @@ func runVocabulary(root, outPath, checkPath, tracked string) error {
 			_, _ = fmt.Fprintln(os.Stderr, strings.Join(failures, "\n"))
 			switch {
 			case len(hits) > 0 && len(ratchet) > 0:
-				return fmt.Errorf("vocabulary: %d forbidden token(s) and %d ratchet count(s) moved - both rules failed", len(hits), len(ratchet))
+				return fmt.Errorf("vocabulary: %d forbidden token(s) and %d ratchet failure(s) - both rules failed", len(hits), len(ratchet))
 			case len(hits) > 0:
 				return fmt.Errorf("vocabulary: %d forbidden token(s) in the published surface", len(hits))
 			default:
-				return fmt.Errorf("vocabulary ratchet: %d count(s) moved away from the pin", len(ratchet))
+				// Name the rule that failed, not a count. An exclusion widened over a pinned
+				// shipped path used to end the run on "ratchet: N count(s) moved away from the
+				// pin", which names a measurement that did not move and leaves the operator
+				// looking for a drift that does not exist. Each failure that is not a count names
+				// its entry and path; a count movement is reported only for counts that moved.
+				parts := make([]string, 0, 2)
+				if len(widened) > 0 {
+					parts = append(parts, strings.Join(widened, "; "))
+				}
+				if moved := len(ratchet) - len(widened); moved > 0 {
+					parts = append(parts, fmt.Sprintf("%d count(s) moved away from the pin", moved))
+				}
+				return fmt.Errorf("vocabulary: %s", strings.Join(parts, "; "))
 			}
 		}
 		for _, n := range notes {

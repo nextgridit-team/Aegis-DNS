@@ -159,6 +159,21 @@ func TestPinnedPathThatVanishedFails(t *testing.T) {
 	if len(notes) != 0 {
 		t.Fatalf("a failing check still reported %v; a vanished path suppresses the match", notes)
 	}
+
+	// The run's last line names the path and how many references the pin expected from it, rather
+	// than reporting a count movement that no count produced.
+	_, _, runErr := captureOutput(t, func() error { return runVocabulary(root, "", pin, tracked) })
+	if runErr == nil {
+		t.Fatal("a tree missing a pinned path passed the run")
+	}
+	for _, want := range []string{"cmd/elsewhere/main.go is no longer in this tree (3 reference(s) in the pin)"} {
+		if !strings.Contains(runErr.Error(), want) {
+			t.Fatalf("the run's last line %q does not name %q", runErr.Error(), want)
+		}
+	}
+	if strings.Contains(runErr.Error(), "count(s) moved") {
+		t.Fatalf("the run still blames counts that did not move: %q", runErr.Error())
+	}
 }
 
 // TestPinnedPathOnASweptTreeStillMatches: the control for the check above. A pin that describes the
@@ -434,6 +449,21 @@ func TestExclusionWidenedOverAShippedPathIsRefused(t *testing.T) {
 	}
 	if !strings.Contains(failures[0], "may not be widened") {
 		t.Fatalf("the failure does not say an exclusion may not be widened: %v", failures)
+	}
+
+	// The run's last line must name the rule that failed. It used to say "vocabulary ratchet: 1
+	// count(s) moved away from the pin", which describes a measurement that did not move.
+	_, _, err = captureOutput(t, func() error { return runVocabulary(root, "", pin, tracked) })
+	if err == nil {
+		t.Fatal("the widened tree passed the run")
+	}
+	for _, want := range []string{`entry "docs/media" covers docs/media/demo.md`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the run's last line %q does not name %q", err.Error(), want)
+		}
+	}
+	if strings.Contains(err.Error(), "count(s) moved") {
+		t.Fatalf("the run still blames counts that did not move: %q", err.Error())
 	}
 }
 
