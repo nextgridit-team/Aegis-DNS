@@ -1318,7 +1318,7 @@
           },
           "verify_failed": {
             "type": "integer",
-            "description": "Policy probes that produced no observation: no resolver socket, no answer within the probe deadline, or a resolver holding no published set. Reported alongside `dropped` rather than summed with it: this counter is not a total over probes, because a probe whose every answer arrived unusable is counted under `verify_dropped` and not here."
+            "description": "Policy probes that produced no observation: no resolver socket, no answer within the probe deadline, or a resolver holding no published set. Reported alongside `verify_dropped` rather than summed with it: this counter is not a total over probes, because a probe whose every answer arrived unusable is counted under `verify_dropped` and not here."
           },
           "verify_dropped": {
             "type": "integer",
