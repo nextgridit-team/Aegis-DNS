@@ -1,0 +1,363 @@
+{
+  "scope": [
+    "cmd",
+    "internal",
+    "docs/openapi.json",
+    "docs/building.md"
+  ],
+  "total": 328,
+  "files": {
+    "cmd/aegis-dns/main.go": {
+      "d": 20,
+      "adr": 0
+    },
+    "cmd/aegis-dns/querylog.go": {
+      "d": 2,
+      "adr": 0
+    },
+    "cmd/aegis-dns/querylog_test.go": {
+      "d": 1,
+      "adr": 0
+    },
+    "cmd/aegis-dns/reload_test.go": {
+      "d": 7,
+      "adr": 0
+    },
+    "cmd/aegis-dns/restartpaths_test.go": {
+      "d": 1,
+      "adr": 0
+    },
+    "cmd/aegis-dns/route.go": {
+      "d": 2,
+      "adr": 0
+    },
+    "cmd/aegis-dns/route_test.go": {
+      "d": 4,
+      "adr": 0
+    },
+    "cmd/aegisctl/client.go": {
+      "d": 2,
+      "adr": 0
+    },
+    "cmd/aegisd/main.go": {
+      "d": 3,
+      "adr": 0
+    },
+    "cmd/gensnap/main.go": {
+      "d": 1,
+      "adr": 0
+    },
+    "cmd/memprobe/main.go": {
+      "d": 3,
+      "adr": 0
+    },
+    "cmd/stub-upstream/main.go": {
+      "d": 1,
+      "adr": 0
+    },
+    "docs/openapi.json": {
+      "d": 2,
+      "adr": 1
+    },
+    "internal/api/capabilities_test.go": {
+      "d": 1,
+      "adr": 0
+    },
+    "internal/api/events_test.go": {
+      "d": 1,
+      "adr": 0
+    },
+    "internal/api/handlers_policies.go": {
+      "d": 1,
+      "adr": 0
+    },
+    "internal/api/openapi_test.go": {
+      "d": 2,
+      "adr": 0
+    },
+    "internal/api/policies_3b_test.go": {
+      "d": 3,
+      "adr": 0
+    },
+    "internal/api/routes.go": {
+      "d": 2,
+      "adr": 0
+    },
+    "internal/api/server.go": {
+      "d": 1,
+      "adr": 1
+    },
+    "internal/app/errors.go": {
+      "d": 2,
+      "adr": 1
+    },
+    "internal/app/intelligence.go": {
+      "d": 1,
+      "adr": 0
+    },
+    "internal/app/policies.go": {
+      "d": 6,
+      "adr": 0
+    },
+    "internal/app/policies_3b_test.go": {
+      "d": 3,
+      "adr": 0
+    },
+    "internal/app/services.go": {
+      "d": 0,
+      "adr": 1
+    },
+    "internal/audit/audit.go": {
+      "d": 1,
+      "adr": 0
+    },
+    "internal/auth/auth.go": {
+      "d": 0,
+      "adr": 1
+    },
+    "internal/config/checkenv.go": {
+      "d": 3,
+      "adr": 0
+    },
+    "internal/config/config.go": {
+      "d": 9,
+      "adr": 0
+    },
+    "internal/config/config_test.go": {
+      "d": 16,
+      "adr": 0
+    },
+    "internal/config/env.go": {
+      "d": 3,
+      "adr": 0
+    },
+    "internal/config/guard_test.go": {
+      "d": 5,
+      "adr": 0
+    },
+    "internal/config/load.go": {
+      "d": 5,
+      "adr": 0
+    },
+    "internal/config/schema.go": {
+      "d": 4,
+      "adr": 0
+    },
+    "internal/dns/cache_test.go": {
+      "d": 1,
+      "adr": 0
+    },
+    "internal/dns/criterion9_test.go": {
+      "d": 13,
+      "adr": 1
+    },
+    "internal/dns/engine.go": {
+      "d": 18,
+      "adr": 1
+    },
+    "internal/dns/engine_test.go": {
+      "d": 5,
+      "adr": 1
+    },
+    "internal/dns/exchange.go": {
+      "d": 0,
+      "adr": 1
+    },
+    "internal/dns/identity.go": {
+      "d": 6,
+      "adr": 0
+    },
+    "internal/dns/identity_parse_test.go": {
+      "d": 2,
+      "adr": 0
+    },
+    "internal/dns/identity_test.go": {
+      "d": 2,
+      "adr": 0
+    },
+    "internal/dns/loader.go": {
+      "d": 2,
+      "adr": 0
+    },
+    "internal/dns/loader_test.go": {
+      "d": 6,
+      "adr": 0
+    },
+    "internal/dns/pool.go": {
+      "d": 2,
+      "adr": 1
+    },
+    "internal/dns/pool_test.go": {
+      "d": 1,
+      "adr": 0
+    },
+    "internal/dns/query.go": {
+      "d": 7,
+      "adr": 2
+    },
+    "internal/dns/reload_test.go": {
+      "d": 7,
+      "adr": 0
+    },
+    "internal/dns/scope_test.go": {
+      "d": 2,
+      "adr": 0
+    },
+    "internal/dns/server.go": {
+      "d": 9,
+      "adr": 1
+    },
+    "internal/dns/server_test.go": {
+      "d": 10,
+      "adr": 1
+    },
+    "internal/dns/shutdown_order_test.go": {
+      "d": 1,
+      "adr": 0
+    },
+    "internal/dns/status.go": {
+      "d": 9,
+      "adr": 0
+    },
+    "internal/events/feedbridge/bridge.go": {
+      "d": 2,
+      "adr": 0
+    },
+    "internal/events/feedbridge/bridge_test.go": {
+      "d": 1,
+      "adr": 0
+    },
+    "internal/events/feedbridge/e2e_test.go": {
+      "d": 1,
+      "adr": 0
+    },
+    "internal/ingest/compile.go": {
+      "d": 7,
+      "adr": 0
+    },
+    "internal/ingest/compile_test.go": {
+      "d": 12,
+      "adr": 0
+    },
+    "internal/ingest/freshness.go": {
+      "d": 2,
+      "adr": 0
+    },
+    "internal/ingest/freshness_test.go": {
+      "d": 2,
+      "adr": 0
+    },
+    "internal/ingest/publish.go": {
+      "d": 5,
+      "adr": 0
+    },
+    "internal/ingest/stale.go": {
+      "d": 1,
+      "adr": 0
+    },
+    "internal/ingest/sync.go": {
+      "d": 3,
+      "adr": 0
+    },
+    "internal/ingest/sync_test.go": {
+      "d": 3,
+      "adr": 0
+    },
+    "internal/intelligence/adapter.go": {
+      "d": 2,
+      "adr": 0
+    },
+    "internal/intelligence/entry.go": {
+      "d": 5,
+      "adr": 0
+    },
+    "internal/intelligence/formats_test.go": {
+      "d": 2,
+      "adr": 0
+    },
+    "internal/intelligence/hosts.go": {
+      "d": 1,
+      "adr": 0
+    },
+    "internal/intelligence/hosts_test.go": {
+      "d": 1,
+      "adr": 0
+    },
+    "internal/mcp/parity_test.go": {
+      "d": 1,
+      "adr": 0
+    },
+    "internal/mcp/schema.go": {
+      "d": 1,
+      "adr": 0
+    },
+    "internal/mcp/server.go": {
+      "d": 1,
+      "adr": 0
+    },
+    "internal/mcp/server_test.go": {
+      "d": 1,
+      "adr": 0
+    },
+    "internal/mcp/tools.go": {
+      "d": 0,
+      "adr": 1
+    },
+    "internal/policy/compile.go": {
+      "d": 2,
+      "adr": 0
+    },
+    "internal/policy/evaluate.go": {
+      "d": 1,
+      "adr": 4
+    },
+    "internal/policy/hash.go": {
+      "d": 0,
+      "adr": 1
+    },
+    "internal/policy/policy.go": {
+      "d": 2,
+      "adr": 0
+    },
+    "internal/policy/rule.go": {
+      "d": 7,
+      "adr": 1
+    },
+    "internal/policy/scope_test.go": {
+      "d": 2,
+      "adr": 0
+    },
+    "internal/policy/types.go": {
+      "d": 0,
+      "adr": 2
+    },
+    "internal/storage/boundary_test.go": {
+      "d": 4,
+      "adr": 0
+    },
+    "internal/storage/feeds.go": {
+      "d": 3,
+      "adr": 1
+    },
+    "internal/storage/migrations/00001_init.sql": {
+      "d": 2,
+      "adr": 0
+    },
+    "internal/storage/migrations/00003_management.sql": {
+      "d": 1,
+      "adr": 0
+    },
+    "internal/storage/storage_test.go": {
+      "d": 3,
+      "adr": 0
+    },
+    "internal/storage/store.go": {
+      "d": 1,
+      "adr": 0
+    },
+    "internal/storage/syncs.go": {
+      "d": 1,
+      "adr": 0
+    }
+  }
+}

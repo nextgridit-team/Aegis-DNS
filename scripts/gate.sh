@@ -260,6 +260,19 @@ go vet ./...
 export DNS_TEST_TAIL_LOG="$GATE_LOG/go-test-race.log"
 run "go-test-race" go test ./... -race -count=1
 
+# The identifier ratchet (docs/lanes/LOOP.md): per-file counts of ruling references (Dnn, ADR-nnnn)
+# under the shipped paths are pinned; a count that RISES fails, a count that FALLS is allowed. It
+# runs in both tree modes, because its scope is shipped paths rather than internal documents — an
+# exported tree has the same cmd/, internal/, docs/openapi.json and docs/building.md, so the same
+# pin covers the same surface without needing a manifest. A missing fixture is a failure: a ratchet
+# that cannot find its pin has not measured anything.
+if [ ! -e docs/public-contract/vocabulary-ratchet.json ]; then
+	step "vocabulary ratchet"
+	printf 'FAIL: docs/public-contract/vocabulary-ratchet.json is missing; the ratchet has no pin. Regenerate with make contract-fixture in an internal tree.\n'
+	exit 1
+fi
+run "vocabulary ratchet" go run ./cmd/contractgen -vocab-check docs/public-contract/vocabulary-ratchet.json
+
 run "golangci-lint" golangci-lint run ./...
 
 printf '\n=== gate: PASS ===\n'

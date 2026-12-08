@@ -143,7 +143,7 @@ fmt: image ## check gofmt -l is empty in the container
 #
 # Both fixtures, one command: they are generated from documents that change together, and a
 # regeneration that refreshed one and not the other is the drift the gate step exists to catch.
-contract-fixture: ## regenerate both public fixtures from the internal contract sources (internal tree only)
+contract-fixture: ## regenerate the public fixtures (route table, parity audit, vocabulary ratchet)
 	@if [ ! -e docs/service-interfaces.md ] || [ ! -e docs/lanes/CONTRACT-VERSION.md ] || [ ! -e docs/lanes/PARITY-AUDIT.md ]; then \
 		echo "contract-fixture: regenerates from internal sources (docs/service-interfaces.md, docs/lanes/CONTRACT-VERSION.md, docs/lanes/PARITY-AUDIT.md) that do not ship; the exported tree verifies docs/public-contract/*.json through 'make gate' instead."; \
 		exit 1; \
@@ -154,6 +154,7 @@ contract-fixture: ## regenerate both public fixtures from the internal contract 
 	  -out docs/public-contract/route-table.json \
 	  -audit docs/lanes/PARITY-AUDIT.md \
 	  -audit-out docs/public-contract/parity-audit.json
+	@go run ./cmd/contractgen -vocab-out docs/public-contract/vocabulary-ratchet.json
 
 gate: image ## THE gate: build+vet+test+lint+fmt in one container invocation
 	@echo "gate image: $(BUILDER_TAG)"

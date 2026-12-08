@@ -65,7 +65,20 @@ func main() {
 	outPath := flag.String("out", "", "path to write the route fixture to")
 	auditPath := flag.String("audit", "", "path to the internal audit document (parity-audit.json input)")
 	auditOut := flag.String("audit-out", "", "path to write the parity-audit fixture to")
+	vocabOut := flag.String("vocab-out", "", "path to write the vocabulary-ratchet fixture to")
+	vocabCheck := flag.String("vocab-check", "", "path to the vocabulary-ratchet pin to check the tree against")
 	flag.Parse()
+
+	// The vocabulary ratchet is not a contract fixture: it counts references in the shipped tree
+	// rather than normalising a document, and it takes no version. Handled before the rest so its
+	// flags do not have to satisfy the contract fixture's requirements.
+	if *vocabOut != "" || *vocabCheck != "" {
+		if err := runVocabulary(".", *vocabOut, *vocabCheck); err != nil {
+			fmt.Fprintf(os.Stderr, "contractgen: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	// Two fixtures, one binary. The route table and the parity audit are both generated from
 	// internal documents and both ship; a second generator binary would be a second place for the
