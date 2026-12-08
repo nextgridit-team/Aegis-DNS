@@ -1314,7 +1314,7 @@
           },
           "verify_answered": {
             "type": "integer",
-            "description": "Policy probes that produced an observation the caller could use: the answer arrived, echoed this request's id and digest, carried the result set it was asked for, and named a verdict. Read with `verify_failed` and `verify_dropped`, which are the other two outcomes of the same probe: every probe ends in exactly one of the three, with `verify_dropped` counting one per unusable answer where more than one arrived."
+            "description": "Policy probes that produced an observation the caller could use: the answer arrived, echoed this request's id and digest, carried the result set it was asked for, and named a verdict. Exclusive with `verify_failed` - a probe produced an observation or it did not - while `verify_dropped` counts answers that arrived and could not be used, one per answer, so it can move beside either: a probe that discarded a stale answer and then read the honest one moves both it and this field."
           },
           "verify_failed": {
             "type": "integer",

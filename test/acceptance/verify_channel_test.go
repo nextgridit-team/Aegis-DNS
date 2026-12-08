@@ -191,7 +191,10 @@ func TestVerifiedBlockingIsProvenAgainstTheResolver(t *testing.T) {
 
 	// 3. VERIFY: the management plane asks the resolver and stamps what it observed. Neither value
 	// below can be produced by aegisd alone — it holds no rule table, and its own engine is nil.
-	answeredBefore, _ := call(t, "GET", mgmtBase+"/api/v1/stats", reader, nil).json(t)["verify_answered"].(float64)
+	answeredBefore, haveAnswered := call(t, "GET", mgmtBase+"/api/v1/stats", reader, nil).json(t)["verify_answered"].(float64)
+	if !haveAnswered {
+		t.Fatal("stats carries no verify_answered: the probe outcome this test measures is not published")
+	}
 	tested := call(t, "POST", mgmtBase+"/api/v1/policies/"+policyID+"/test", reader, nil)
 	if tested.status != http.StatusOK {
 		t.Fatalf("policy test: status %d, want 200: %s", tested.status, tested.body)
@@ -205,7 +208,11 @@ func TestVerifiedBlockingIsProvenAgainstTheResolver(t *testing.T) {
 	// The verdict the caller just read is countable from the operator's side, beside the two
 	// losses: without this number a dashboard shows two ways a probe can fail and no sign that
 	// anything was ever probed successfully.
-	answeredAfter, _ := call(t, "GET", mgmtBase+"/api/v1/stats", reader, nil).json(t)["verify_answered"].(float64)
+	statsAfterProbe := call(t, "GET", mgmtBase+"/api/v1/stats", reader, nil).json(t)
+	answeredAfter, ok := statsAfterProbe["verify_answered"].(float64)
+	if !ok {
+		t.Fatalf("verify_answered vanished from stats between two reads: %v", statsAfterProbe)
+	}
 	if answeredAfter <= answeredBefore {
 		t.Fatalf("verify_answered = %v after a probe that produced a verdict, want more than the %v it held before it",
 			answeredAfter, answeredBefore)
@@ -314,7 +321,10 @@ func TestVerifiedBlockingIsProvenAgainstTheResolver(t *testing.T) {
 
 	preOutage := call(t, "GET", mgmtBase+"/api/v1/stats", reader, nil).json(t)
 	before, _ := preOutage["verify_failed"].(float64)
-	answeredBeforeOutage, _ := preOutage["verify_answered"].(float64)
+	answeredBeforeOutage, haveAnswered := preOutage["verify_answered"].(float64)
+	if !haveAnswered {
+		t.Fatalf("stats carries no verify_answered before the outage: %v", preOutage)
+	}
 	if err := resolver.cmd.Process.Kill(); err != nil {
 		t.Fatalf("kill resolver: %v", err)
 	}
@@ -348,7 +358,12 @@ func TestVerifiedBlockingIsProvenAgainstTheResolver(t *testing.T) {
 	// "nothing could be probed" are distinguishable from a dashboard.
 	stats := call(t, "GET", mgmtBase+"/api/v1/stats", reader, nil).json(t)
 	failed, _ := stats["verify_failed"].(float64)
-	answeredAfterOutage, _ := stats["verify_answered"].(float64)
+	// Present-ness is asserted here as well as the value: an absent field reads as zero, and zero
+	// would satisfy an inequality against a zero that was never there either.
+	answeredAfterOutage, haveAnsweredAfter := stats["verify_answered"].(float64)
+	if !haveAnsweredAfter {
+		t.Fatalf("stats carries no verify_answered after the outage: %v", stats)
+	}
 	t.Logf("stats after the outage: verify_answered=%v verify_failed=%v verify_dropped=%v query_dropped=%v",
 		answeredAfterOutage, failed, stats["verify_dropped"], stats["dropped"])
 	if failed <= before {
