@@ -22,13 +22,21 @@ package acceptance
 // through one NotifyContext), so no extra flag or second signal is needed to reach the
 // exit-code path.
 //
-// D29(b) budget: these tests spawn a process each, build the binary once, and add about
-// seven seconds of wall clock — measured with -race on the host at 1.2s + 3.3s + 2.7s of
-// test time (8.1s for the whole package) after the TCP-overrun and 2s-timeout cases were
-// added; the original pair was 3.88s, measured 3.79s in the pinned builder container
-// (REVIEW-143). That is inside the ten-second allowance, so they stay in the default suite
-// rather than behind `make proof`. The allowance is spent on evidence, not margin: another
-// case here needs a re-measurement and probably a budget decision, not a quiet addition.
+// D29(b) budget: these tests spawn a process each, build the binary once, and run at about
+// 8.2s with -race on the host (1.2s clean drain, 3.3s overrun udp+tcp, 2.7s two-second
+// timeout). The quantity the rule measures is the INCREMENT, and that is ~3.4s: the
+// test/acceptance package measured 6.35-6.82s before the TCP-overrun and 2s-timeout cases
+// were added and 9.75-9.98s after, confirmed from two directions (whole package, and the
+// drain-only delta 4.74-4.77s -> 8.13-8.19s; REVIEW-144 §6). The original pair was 3.88s,
+// measured 3.79s in the pinned builder container (REVIEW-143).
+//
+// Say the uncomfortable half plainly: 3.4s of increment looks comfortable against a
+// ten-second allowance, but the package's ABSOLUTE latency is now ~10s, which is where the
+// D29(b) line is drawn. The budget is spent. These tests stay in the default suite rather
+// than behind `make proof`, but a fourth spawned-process case here is a budget decision,
+// not a quiet addition: the lever is a build tag or an AEGIS_DRAIN_SLOW-style env var on
+// the two newest cases, which buys back the ~3.4s and leaves the pre-existing udp overrun
+// in the default suite (REVIEW-144 §6).
 //
 // The "in flight" guarantee is a 400ms hold plus an arrival event, not a handshake: the
 // signal lands ~6µs (measured) after the stub reports the query, so the window for the
@@ -452,6 +460,29 @@ func TestDrainOnSigtermExitsZero(t *testing.T) {
 // A sub-second timeout here would prove a configuration no operator can run. The second
 // test, TestDrainOverrunHonoursAConfiguredTwoSecondTimeout, runs the same shape at 2s so the
 // "1s" cannot be a constant in the binary.
+//
+// The wait is bracketed by [1s, 1.7s] and both ends are chosen against measurements, not
+// rounded:
+//
+//   - Upper bound 1.7s. The bracket has to exclude the next plausible constant, 2s, or the
+//     pair proves less than it claims: a config-blind binary that drains at 2s would pass a
+//     timing bracket of [1s, 4s] whenever the exchange stayed in flight past 2s. With 1.7s
+//     the timing check alone rejects a ~2s wait, so the discrimination no longer rides on a
+//     second assertion (the exit code) or on the hold staying below 2s. Justified against
+//     both numbers it has to separate: the clean 1s wait measured 1.005-1.019s at loadavg
+//     220 (REVIEW-144 §5) and 1.0008-1.0018s at loadavg 8-9 on this host, so 1.7s is ~680ms
+//     of headroom above the measurement and 300ms of clearance below the 2s constant it must
+//     exclude. It is the upper end of the only interval that does both; 4s did not, and 2s
+//     would exclude the constant by exactly zero.
+//   - Lower bound 1s, the configured deadline itself. This is the tightest number in the
+//     suite — 0.8ms of measured slack here, 4.5ms at loadavg 220 — but it is structurally
+//     non-negative: `waited` is measured from before Process.Signal, while the deadline clock
+//     starts inside the process only after it has handled the signal, so the earliest
+//     observable return is the full deadline plus the Wait for the kernel to report the exit.
+//     waited >= wantDrain by construction, so the 4.5ms is not a margin that a loaded box can
+//     consume. Lowering it would stop catching an instant return; raising it would tolerate a
+//     short constant for nothing. It stays at the deadline, with the reason written down
+//     instead of a number that reads like zero margin.
 func TestDrainOverrunOnSigtermExitsNonZero(t *testing.T) {
 	const stall = 1600 * time.Millisecond
 
@@ -465,7 +496,7 @@ func TestDrainOverrunOnSigtermExitsNonZero(t *testing.T) {
 			if got := awaitArrival(t, up, pending); got != name {
 				t.Fatalf("the upstream was asked %q, want the test's in-flight query %q", got, name)
 			}
-			assertOverrun(t, transport, d, pending, time.Second, time.Second, 4*time.Second)
+			assertOverrun(t, transport, d, pending, time.Second, time.Second, 1700*time.Millisecond)
 		})
 	}
 }
@@ -473,9 +504,19 @@ func TestDrainOverrunOnSigtermExitsNonZero(t *testing.T) {
 // TestDrainOverrunHonoursAConfiguredTwoSecondTimeout proves the drain uses the CONFIGURED
 // drain_timeout rather than a constant that happens to be 1s: with
 // 2s configured against a 2.6s hold, an overrun must surface at ~2s — still 600ms of
-// exchange open past the deadline. A hardcoded 1s fails the lower bound; any larger
-// constant fails the upper. Without this pair, "it drains at 1s" would be proved by a binary
-// that always drains at 1s, and the config would be decoration.
+// exchange open past the deadline. A hardcoded 1s fails the lower bound; a hardcoded 2s or
+// more fails the 1s case above (its bracket ends at 1.7s, and a constant that outlasts the
+// 1.6s hold turns the overrun into a clean drain that exits 0). Without this pair, "it
+// drains at 1s" would be proved by a binary that always drains at 1s, and the config would
+// be decoration.
+//
+// UDP only, deliberately, and that is a budget decision rather than an oversight
+// (REVIEW-144 NIT-4 / §8.3): what this case adds over the pair above is config-vs-constant,
+// a property of supervise, which both transports share — and the 1s case already proves
+// that both transports reach the overrun exit path. A tcp subtest here would re-prove the
+// transport half while adding ~1.6s (measured: the 1s case's tcp subtest) and pushing
+// test/acceptance past the ~10s the D29(b) line draws, which it already sits on. Buy the
+// matrix back with a budget decision, not by spending the last second quietly.
 func TestDrainOverrunHonoursAConfiguredTwoSecondTimeout(t *testing.T) {
 	up := startDelayedUpstream(t, 2600*time.Millisecond)
 	d := startDaemon(t, "udp", up.addr, 2*time.Second, 6*time.Second)
@@ -486,7 +527,9 @@ func TestDrainOverrunHonoursAConfiguredTwoSecondTimeout(t *testing.T) {
 		t.Fatalf("the upstream was asked %q, want the test's in-flight query %q", got, name)
 	}
 	// Brackets around 2s wide enough for scheduler noise on a loaded box and far enough
-	// from both 1s and 3s that neither a 1s nor a 3s constant can pass.
+	// from both 1s and 3s that neither a 1s nor a 3s constant can pass. The lower end is
+	// also disjoint from the 1s case's 1.7s upper bound by design: no single wait can satisfy
+	// both cases, so a constant cannot straddle them.
 	assertOverrun(t, "udp", d, pending, 2*time.Second, 1800*time.Millisecond, 3*time.Second)
 }
 
