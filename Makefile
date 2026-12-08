@@ -136,24 +136,26 @@ fmt: image ## check gofmt -l is empty in the container
 	$(DOCKER_RUN) $(BUILDER_TAG) sh -c 'out=$$(gofmt -l .); if [ -n "$$out" ]; then echo "unformatted:"; echo "$$out"; exit 1; fi; echo "gofmt: clean"'
 
 # Internal tree only. The exported tree ships docs/public-contract/{route-table,parity-audit}.json
-# but not the contract document, the lane ledger or the parity audit, so this target cannot run
+# but not the contract document, the contract ledger or the parity audit, so this target cannot run
 # there - which is why the drift guard is a gate step (regenerate to temp files, diff) rather than a
 # test: a test in the exported tree would have no input. Host `go` is used for convenience; the
 # gate's step is the authoritative regeneration because it runs in the pinned builder image.
 #
 # Both fixtures, one command: they are generated from documents that change together, and a
 # regeneration that refreshed one and not the other is the drift the gate step exists to catch.
+#
+# The internal documents are addressed by ROLE, never by path: contractgen finds the three of them by
+# file name under its -internal-docs directory, because a path into the internal tree is internal
+# process vocabulary and this file ships (docs/building.md, "The published vocabulary check"). The
+# presence of the contract document is the whole test for "is this an internal tree"; a ledger or
+# parity audit that is missing from one is a broken internal tree, and the generator says which role
+# it could not resolve rather than writing a half fixture.
 contract-fixture: ## regenerate the public fixtures (route table, parity audit, vocabulary ratchet)
-	@if [ ! -e docs/service-interfaces.md ] || [ ! -e docs/lanes/CONTRACT-VERSION.md ] || [ ! -e docs/lanes/PARITY-AUDIT.md ]; then \
-		echo "contract-fixture: regenerates from internal sources (docs/service-interfaces.md, docs/lanes/CONTRACT-VERSION.md, docs/lanes/PARITY-AUDIT.md) that do not ship; the exported tree verifies docs/public-contract/*.json through 'make gate' instead."; \
+	@if [ ! -e docs/service-interfaces.md ]; then \
+		echo "contract-fixture: regenerates from the internal contract documents, which do not ship; the exported tree verifies docs/public-contract/*.json through 'make gate' instead."; \
 		exit 1; \
 	fi
-	@go run ./cmd/contractgen \
-	  -contract docs/service-interfaces.md \
-	  -version-file docs/lanes/CONTRACT-VERSION.md \
-	  -out docs/public-contract/route-table.json \
-	  -audit docs/lanes/PARITY-AUDIT.md \
-	  -audit-out docs/public-contract/parity-audit.json
+	@go run ./cmd/contractgen -drift-out docs/public-contract
 	@go run ./cmd/contractgen -vocab-out docs/public-contract/vocabulary-ratchet.json
 
 gate: image ## THE gate: build+vet+test+lint+fmt in one container invocation
