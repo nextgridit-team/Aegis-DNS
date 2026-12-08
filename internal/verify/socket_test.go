@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -23,7 +24,14 @@ import (
 
 // stubTable is a live rule table whose answers the test decides, and which records what it was
 // asked so the assertion can be about the probe that reached it rather than about the reply alone.
+//
+// The record is written on the serving goroutine and read on the test's, so it is behind a mutex.
+// That was latent until the answer counter moved ahead of the write: while the count came after the
+// send, the append almost always landed before the client returned, and -race -count=1 never saw the
+// pair. It is the same class of defect one layer into the test, and the next person to reach for
+// -count=2 while checking a flake would meet it instead of the flake.
 type stubTable struct {
+	mu      sync.Mutex
 	results []dns.Verification
 	err     error
 	seen    [][]string
@@ -31,12 +39,22 @@ type stubTable struct {
 }
 
 func (s *stubTable) Verify(ctx context.Context, patterns []string, expected policy.Action) ([]dns.Verification, error) {
+	s.mu.Lock()
 	s.seen = append(s.seen, patterns)
 	s.expects = append(s.expects, expected)
+	s.mu.Unlock()
 	if s.err != nil {
 		return nil, s.err
 	}
 	return s.results, nil
+}
+
+// observed reports what the table was asked, copied under the lock so an assertion cannot read a
+// slice the serving goroutine is still appending to.
+func (s *stubTable) observed() (seen [][]string, expects []policy.Action) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([][]string(nil), s.seen...), append([]policy.Action(nil), s.expects...)
 }
 
 // socketPair starts a server in a temporary directory and returns a client bound beside it. A
@@ -70,6 +88,22 @@ func socketPair(t *testing.T, table Prober) (*Server, *Client) {
 	return server, client
 }
 
+// waitForCounters polls the server's counters until want is satisfied or a short deadline passes,
+// and returns the last reading either way. The counters are atomic and the caller can outrun the
+// serving goroutine; a fixed sleep would make the suite slower for no more certainty, and no wait
+// at all is what turned a green tree red under a full gate run.
+func waitForCounters(t *testing.T, server *Server, want func(Counters) bool) Counters {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		c := server.Counters()
+		if want(c) || time.Now().After(deadline) {
+			return c
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestProbeAnswersFromTheLiveRuleTable(t *testing.T) {
 	table := &stubTable{results: []dns.Verification{{
 		Pattern: "ads.example.com", Expected: policy.ActionNXDomain, Observed: policy.ActionNXDomain,
@@ -84,13 +118,18 @@ func TestProbeAnswersFromTheLiveRuleTable(t *testing.T) {
 	if len(got) != 1 || got[0].Generation != 12 || got[0].Rcode != 3 || !got[0].OK {
 		t.Fatalf("observation = %+v, want the stub's generation 12 / rcode 3 / ok", got)
 	}
-	if len(table.seen) != 1 || len(table.seen[0]) != 1 || table.seen[0][0] != "ads.example.com" {
-		t.Fatalf("the live table was asked %v, want the caller's pattern", table.seen)
+	seen, expects := table.observed()
+	if len(seen) != 1 || len(seen[0]) != 1 || seen[0][0] != "ads.example.com" {
+		t.Fatalf("the live table was asked %v, want the caller's pattern", seen)
 	}
-	if table.expects[0] != policy.ActionNXDomain {
-		t.Fatalf("the live table was asked to expect %v, want nxdomain", table.expects[0])
+	if len(expects) != 1 || expects[0] != policy.ActionNXDomain {
+		t.Fatalf("the live table was asked to expect %v, want nxdomain", expects)
 	}
-	if c := server.Counters(); c.Answered != 1 || c.Failed != 0 || c.Dropped != 0 {
+	// The answer is counted before it is written, so this normally reads settled counters on the
+	// first attempt. The wait is not a substitute for that ordering - it is what makes the test
+	// measure the counters rather than the scheduler: a gate run that puts this goroutine behind a
+	// hundred others must not turn a correct answer into a red build.
+	if c := waitForCounters(t, server, func(c Counters) bool { return c.Answered == 1 && c.Failed == 0 && c.Dropped == 0 }); c.Answered != 1 || c.Failed != 0 || c.Dropped != 0 {
 		t.Fatalf("server counters = %+v, want one answer and nothing lost", c)
 	}
 	if client.Failed() != 0 || client.Dropped() != 0 {

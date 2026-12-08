@@ -120,12 +120,14 @@ one to exist, so the same surface is graded in both tree modes.
    thirty-one times for its entropy. A line is text when it is valid UTF-8 with no control character
    other than a tab.
    A **record number written as prose** is the same citation. Nine or ten shipped comments said
-   nine or ten of them said "in review" and then a number, or named a number and then "said" — the
-   identifier arm only ever saw the capital-and-hyphen spelling, so those went unseen through four
-   review rounds, and a failure message is the worst place for one. The arm is the word (or its plural), any run of the
+   "in review" and then a number, or named a number and then "said" — the identifier arm only ever
+   saw the capital-and-hyphen spelling, so those went unseen through four review rounds, and a
+   failure message is the worst place for one. The arm is the word (or its plural), any run of the
    separators a writer reaches for, then a three-digit number: `0[0-9]{2}` padded at any value,
    `1[0-9]{2}` or `20[0-9]` unpadded, since 100–209 is the range this project has used and a count
-   in prose is two digits or a round number. The cost is stated rather than hidden: a sentence that
+   in prose is two digits or a round number. A citation that lists several numbers is one finding
+   and quotes them all, whether the writer joined them with punctuation or with the word that
+   belongs between the last two. The cost is stated rather than hidden: a sentence that
    puts the word in front of "200 lines" is refused, because 200 is inside the range. A rule that
    cannot tell a count from a citation has to pick one.
 2. **Ratcheted.** Ruling references (`Dnn`, `ADR-nnnn`) are usually a parenthesis after a sentence

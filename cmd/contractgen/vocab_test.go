@@ -890,16 +890,22 @@ func TestForbiddenFailsOnProseRegister(t *testing.T) {
 	}
 	// A citation that lists two numbers is one finding, and the finding quotes both: a report
 	// naming only the first would leave the second for the next round to find.
-	body := "two records settled it: " + ref("rev", "iew") + "s 066, 068 and 069."
-	root, tracked := scratchTree(t, map[string]string{
-		"internal/keep/a.go": "package keep\n\n// " + body + "\n",
-	})
-	hits, _, err := scanForbidden(root, tracked)
-	if err != nil {
-		t.Fatalf("scan %q: %v", body, err)
-	}
-	if len(hits) != 1 || !strings.Contains(hits[0].Token, "066") || !strings.Contains(hits[0].Token, "068") {
-		t.Fatalf("a citation listing two numbers produced %v, want one finding quoting both", hits)
+	for _, body := range []string{
+		"two records settled it: " + ref("rev", "iew") + "s 066, 068 and 069.",
+		"two records settled it: " + ref("rev", "iew") + "s 066 and 068.",
+	} {
+		root, tracked := scratchTree(t, map[string]string{
+			"internal/keep/a.go": "package keep\n\n// " + body + "\n",
+		})
+		hits, _, err := scanForbidden(root, tracked)
+		if err != nil {
+			t.Fatalf("scan %q: %v", body, err)
+		}
+		// One finding, and it quotes every number in the list, whether the writer joined them
+		// with punctuation or with the word that belongs between the last two.
+		if len(hits) != 1 || strings.Count(hits[0].Token, "06") != strings.Count(body, "06") {
+			t.Fatalf("a citation listing several numbers produced %v, want one finding quoting all of them", hits)
+		}
 	}
 }
 
