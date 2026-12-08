@@ -5,7 +5,8 @@ describes the one command, the seven acceptance criteria the drill tries to evid
 report line that proves each one, and what to do when a leg fails. It is written against the
 stack as it is: `make drill` starts a scratch `aegisd`, `aegis-dns` and a stub upstream on
 loopback and drives the responder workflow against them. The drill is not part of `make gate`
-because it spawns daemons; `make drill` is the only way to run it.
+because it spawns daemons; `make drill` is the supported way to run it, and the two direct
+invocations below are for reading its output without the recipe around it.
 
 ## Criterion 1: what it needs, and what it now passes on
 
@@ -164,15 +165,22 @@ is the debug switch: the root survives, and both the drill and the recipe print 
 - **`make drill DRILL_KEEP=1` — leaves the temp root, named twice.** The drill prints its kept
   run directory, then the recipe prints the root:
   `drill: kept /go/cache/tmp/tmp.4o9PeQ6g6n (DRILL_KEEP=1; remove it when done)`.
-  Measured in the builder image on the current tree, after a run that passes: `du -sb` =
-  `54724395` B (`du -sh` `53M`), and the four binaries are all of it — `bin/aegisd` `22908499` B,
-  `bin/aegisctl` `14535216` B, `bin/aegis-dns` `10577432` B, `bin/stub-upstream` `6703248` B,
-  which sum to `54724395` exactly. `state/` measures `0`: a passing run removes its `run-*`
-  directory, so the kept root holds the binaries and an empty `state/`. Where a criterion fails,
-  the run directory stays and `state/` adds about `204191` B — one `run-*` holding `aegis.db`,
-  `resolver.json`, `snapshots/`, and the four logs (`aegisd.log`, `aegisd-mcp.log`,
-  `aegis-dns.log`, `stub-upstream.log`); that figure is from a run that failed rather than passed - the
-  interrupt above, whose report named the one failed assertion. Removing the root is the operator's job. This is the only place
+  Measured in the builder image after a run that passes: `du -sb` = `54722651` B (`du -sh` `53M`),
+  and the four binaries are all of it — `bin/aegisd` `22907515` B, `bin/aegisctl` `14535216` B,
+  `bin/aegis-dns` `10576672` B, `bin/stub-upstream` `6703248` B, which sum to `54722651` exactly.
+  The total moves with the build, since it is four binaries and nothing else: read it as 53M and
+  check the sum against the four figures rather than against this one. `state/` measures `0`: a
+  passing run removes its `run-*` directory, so the kept root holds the binaries and an empty
+  `state/`. Where a criterion fails, the run directory stays: one `run-*` holding `aegis.db`,
+  `resolver.json`, `snapshots/`, and the logs the phases got as far as writing (`aegisd.log`,
+  `aegis-dns.log`, `stub-upstream.log`, and `aegisd-mcp.log` once the MCP phase has started). No
+  single figure describes its size, because what dominates it is whether the database still had a
+  write-ahead log when the run stopped: a recorded failing run whose window held 52 entries kept
+  `204191` B, the same command interrupted twice measured `169474` B in one run and `1290906` B in
+  another, and the difference between those two is an `aegis.db-wal` the teardown never folded back
+  into the database, not the entry count. So read any figure here as what one ending cost, not as
+  what a failure costs, and check `du -sb` on the run directory you actually have. Removing the
+  root is the operator's job. This is the only place
   the four built binaries live; `--keep` and `--state-dir` keep state, not binaries.
 
 - **`aegisctl drill` run directly — leaves nothing unless you named a directory.** With no
@@ -204,8 +212,8 @@ is the debug switch: the root survives, and both the drill and the recipe print 
   `10.8ms`); and the five snapshots differ only in `written_at`, `compiled_at`, the `feed-` id, the
   `policy_id` and the content hash, their `.sources.json` sidecars being byte-identical. So compare
   the database and the row count, not the directory total. The 53M belongs to the recipe's temp root because that root
-  carries the four built binaries (`54724395` B on this tree); `--keep` builds nothing, and a
-  drill run against an already-built `aegisctl` keeps only that state directory.
+  carries the four built binaries (`54722651` B in the current builder image); `--keep` builds
+  nothing, and a drill run against an already-built `aegisctl` keeps only that state directory.
 
 - **A `TMPDIR` that is too deep fails at startup.** The drill puts `querylog.sock` under the run
   directory, and the kernel's `sockaddr_un` carries at most 107 bytes. With a `TMPDIR` deep
@@ -283,8 +291,9 @@ Expected: `state=active`, a positive TTL, and the name answering NXDOMAIN. **Rev
 leg (`c3`) is the reversal; at the deadline the name resolves again. Only an admin explicitly
 removes it with the admin credential, which is an operator action the drill does not take.
 
-Two credentials can reach this route, and the difference is the body: with a `ttl` and an
-`incident_id` the request is the respond-scope path, which mints a policy that expires on its own
+Two credentials can reach this route, and the difference is the body: with a `ttl` the request is
+the respond-scope path - the handler branches on that field alone, and the temporary path then
+requires an `incident_id` - and it mints a policy that expires on its own
 (`CreateTemporary`, `internal/app/policies.go:348`); without a `ttl` it is the admin path. The
 drill uses the first, under the `respond` credential, which is why the block carries `by=drill-respond`
 and needs no approval.
@@ -320,12 +329,13 @@ twenty runs. Both are artifacts of two intervals in the drill rather than proper
 product: `probes` counts how many probes its 100 ms loop sent in the window
 (`cmd/aegisctl/drill_phases.go:1143` increments the count, `:1144` sends the query, `:1154` sleeps
 100 ms between attempts), which is why 21–23 probes take 2.14–2.36 s, and `wall_after_expiry`
-measures from the expiry instant to the probe that saw the generation restored. Its ceiling is
-arithmetic rather than luck: the drill ticks the expiry sweep every 250 ms (`-expiry-interval 250ms`,
-`cmd/aegisctl/drill.go:471`; the product default is one minute, `limits.expiry_sweep_interval` in
-`internal/config/config.go:222`) and the restore loop polls every 100 ms, so the first probe after the
-generation returns lands within one sweep tick plus at most one further 100 ms interval - which is a
-property of the drill's interval, not of a deployment. Measured `133` ms at the fastest and `358` ms at the slowest; the
+measures from the expiry instant to the probe that saw the generation restored. Two intervals set
+it, neither of them a deployment's: the drill ticks the expiry sweep every 250 ms (`-expiry-interval
+250ms`, `cmd/aegisctl/drill.go:471`; the product default is one minute, `limits.expiry_sweep_interval`
+in `internal/config/config.go:222`) and the restore loop polls every 100 ms. Those two together contribute
+350 ms, and the eight milliseconds above that the slowest run shows is the publish and the probe
+themselves - so read the figure as two intervals plus a publish, not as a ceiling the product
+promises. Measured `133` ms at the fastest and `358` ms at the slowest; the
 number to read is the rcode on the probe's line, not the duration.
 
 Expected: the upstream answer returns (`rcode=0`), the block is gone from enforcement — after
