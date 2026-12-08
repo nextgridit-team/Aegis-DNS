@@ -160,8 +160,18 @@ gate: image ## THE gate: build+vet+test+lint+fmt in one container invocation
 	@echo "gate image: $(BUILDER_TAG)"
 	@echo "gate base:  $(GO_IMAGE)"
 	@docker image inspect --format 'gate image id: {{.Id}}' $(BUILDER_TAG)
-	@IMG_ID=$$(docker image inspect --format '{{.Id}}' $(BUILDER_TAG)) && \
-		GATE_IMAGE_ID=$$IMG_ID $(DOCKER_RUN) -e GATE_IMAGE_ID=$$IMG_ID $(BUILDER_TAG) sh /src/scripts/gate.sh
+	@### The tracked-file list comes from the HOST, not from inside the container. In a linked
+	@### worktree .git is a file naming an absolute path under the parent checkout, which the
+	@### container never sees, so a git call inside /src cannot answer "is this file tracked" -
+	@### and the lanes author in worktrees. `git ls-tree` at HEAD is the same question asked
+	@### where the answer exists. If the host has no repository the file stays empty and the
+	@### gate reports an exported tree instead of pretending to have checked.
+	@TRACKED=$$(mktemp) && trap 'rm -f "$$TRACKED"' EXIT && \
+		git -c safe.directory='*' ls-tree -r --name-only HEAD > "$$TRACKED" 2>/dev/null || true; \
+		IMG_ID=$$(docker image inspect --format '{{.Id}}' $(BUILDER_TAG)) && \
+		GATE_IMAGE_ID=$$IMG_ID $(DOCKER_RUN) -v "$$TRACKED":/tmp/gate-tracked:ro \
+		-e GATE_IMAGE_ID=$$IMG_ID -e GATE_TRACKED=/tmp/gate-tracked \
+		$(BUILDER_TAG) sh /src/scripts/gate.sh
 
 cache-proof: image ## build twice with the network off (second run must still pass)
 	@echo "== run 1 (network on) =="

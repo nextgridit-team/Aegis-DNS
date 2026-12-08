@@ -253,15 +253,39 @@ step "package provenance"
 # directory inside the module therefore compiles, vets and tests as if it were product: it
 # widens the step list, changes the package count and can turn the gate red for code that was
 # never committed. A green gate has to describe the tree that was committed, so a package with
-# no tracked files is a failure rather than a note. Exported trees carry no .git and are
-# composed only of manifest paths, so the check is skipped there by construction.
-if [ -d .git ]; then
+# no tracked files is a failure rather than a note.
+#
+# The subject is "is there a repository to ask", not "does .git sit here as a directory": in a
+# linked worktree .git is a small FILE naming metadata under the parent checkout, which this
+# container never sees, so a -d .git test sends the lanes - where the authoring happens - down
+# the no-repository branch and the check never runs there. `make gate` therefore passes the
+# tracked-file list in from the host ($GATE_TRACKED); a direct `sh scripts/gate.sh` falls back to
+# git when the metadata is visible. Three cases are named differently on purpose: a mounted list,
+# a readable repository, and no repository at all. Calling a worktree an export is how a green
+# comes to describe a tree it did not measure.
+tracked_list="${GATE_TRACKED:-}"
+if [ -n "$tracked_list" ] && [ ! -s "$tracked_list" ]; then
+	tracked_list=""
+fi
+git_dir="$(git -c safe.directory='*' rev-parse --git-dir 2>/dev/null || true)"
+if [ -n "$tracked_list" ] || [ -n "$git_dir" ]; then
 	provenance_bad=""
+	provenance_src=""
+	if [ -n "$tracked_list" ]; then
+		provenance_src="host list ($(wc -l <"$tracked_list" | tr -d ' ') tracked paths at HEAD)"
+	fi
 	for dir in $(go list -f '{{.Dir}}' ./...); do
 		rel=${dir#"$PWD"}
 		rel=${rel#/}
 		[ -z "$rel" ] && rel=.
-		if [ -z "$(git -c safe.directory='*' ls-files -- "$rel" | head -1)" ]; then
+		if [ "$rel" = "." ]; then
+			continue
+		fi
+		if [ -n "$tracked_list" ]; then
+			if ! awk -v p="$rel/" 'index($0, p) == 1 { found = 1; exit } END { exit !found }' "$tracked_list"; then
+				provenance_bad="$provenance_bad $rel"
+			fi
+		elif [ -z "$(git -c safe.directory='*' ls-files -- "$rel" | head -1)" ]; then
 			provenance_bad="$provenance_bad $rel"
 		fi
 	done
@@ -270,9 +294,15 @@ if [ -d .git ]; then
 		printf '      Move scratch code out of the module, or commit it. The gate grades committed trees.\n'
 		exit 1
 	fi
-	echo "ok: every package directory holds tracked files"
+	echo "ok: every package directory holds tracked files${provenance_src:+ - $provenance_src}"
+elif [ -e .git ]; then
+	# A repository marker that git refuses, and no list was mounted: not an export, and not
+	# something to wave through.
+	printf 'repository marker present but git cannot read it (%s) and no tracked list was passed\n' "$([ -d .git ] && echo 'directory' || echo 'file')"
+	exit 1
 else
-	echo "ok: exported tree, no inside-module scratch possible"
+	echo "ok: no repository here; unreachable in a graded run because the gofmt scope step refuses a tree with no .git"
+	exit 1
 fi
 
 step "go vet"
