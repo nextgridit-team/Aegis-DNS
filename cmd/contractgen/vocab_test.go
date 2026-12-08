@@ -90,7 +90,7 @@ func TestRatchetFailsWhenACountRises(t *testing.T) {
 	})
 	pin := writePin(t, map[string]vocabCounts{"cmd/keep/main.go": {Rulings: 0}}, 0)
 
-	failures, _, err := checkVocabulary(root, pin, tracked)
+	failures, _, _, err := checkVocabulary(root, pin, tracked)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestRatchetFailsWhenACountFalls(t *testing.T) {
 	})
 	pin := writePin(t, map[string]vocabCounts{"internal/keep/a.go": {Rulings: 4, ADRs: 1}}, 5)
 
-	failures, _, err := checkVocabulary(root, pin, tracked)
+	failures, _, _, err := checkVocabulary(root, pin, tracked)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -129,23 +129,56 @@ func TestRatchetFailsWhenACountFalls(t *testing.T) {
 	}
 }
 
-// TestPinnedPathOffThisSurfaceIsNotAFall: the surface is what THIS checkout carries, and an
-// internal and a public tree of one revision differ outside it. A pinned path that is not here
-// contributes nothing - but it is counted and said out loud, so a pin drifting away from the tree
-// is visible rather than silent.
-func TestPinnedPathOffThisSurfaceIsNotAFall(t *testing.T) {
-	root, tracked := scratchTree(t, nil)
-	pin := writePin(t, map[string]vocabCounts{"cmd/elsewhere/main.go": {Rulings: 3}}, 3)
+// TestPinnedPathThatVanishedFails is the other half of the fall check, and the one the pin exists
+// for: a shipped file that disappears. A count that falls fails; a path that goes away used to pass
+// - "354 references, pinned 357, 1 pinned path(s) not carried by this tree", exit 0 - because the
+// vanishing was reported as a note and never compared. Deleting the file was therefore the cheapest
+// way to lower a number without sweeping the pin. It fails now, and the message names the path.
+func TestPinnedPathThatVanishedFails(t *testing.T) {
+	root, tracked := scratchTree(t, map[string]string{
+		"internal/keep/a.go": "package keep\n\n// " + ref("D", "40") + "\n",
+	})
+	// The pin records a shipped path that this tree does not carry at all: no file, not in the list.
+	pin := writePin(t, map[string]vocabCounts{
+		"internal/keep/a.go":    {Rulings: 1},
+		"cmd/elsewhere/main.go": {Rulings: 3},
+	}, 4)
 
-	failures, notes, err := checkVocabulary(root, pin, tracked)
+	failures, notes, _, err := checkVocabulary(root, pin, tracked)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(failures) != 1 {
+		t.Fatalf("a pinned path that vanished produced %v, want one failure", failures)
+	}
+	for _, want := range []string{"cmd/elsewhere/main.go", "does not carry it", "vanishes silently"} {
+		if !strings.Contains(failures[0], want) {
+			t.Fatalf("failure %q does not name %q", failures[0], want)
+		}
+	}
+	if len(notes) != 0 {
+		t.Fatalf("a failing check still reported %v; a vanished path suppresses the match", notes)
+	}
+}
+
+// TestPinnedPathOnASweptTreeStillMatches: the control for the check above. A pin that describes the
+// tree exactly - every pinned path present, every count equal - still passes, so the new failure is
+// about absence and not about pinning at all.
+func TestPinnedPathOnASweptTreeStillMatches(t *testing.T) {
+	root, tracked := scratchTree(t, map[string]string{
+		"internal/keep/a.go": "package keep\n\n// " + ref("D", "40") + "\n",
+	})
+	pin := writePin(t, map[string]vocabCounts{"internal/keep/a.go": {Rulings: 1}}, 1)
+
+	failures, notes, _, err := checkVocabulary(root, pin, tracked)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
 	if len(failures) != 0 {
-		t.Fatalf("a pinned path this tree does not carry failed the gate: %v", failures)
+		t.Fatalf("a pin that matches the tree failed: %v", failures)
 	}
-	if !strings.Contains(strings.Join(notes, "\n"), "1 pinned path(s) not carried by this tree") {
-		t.Fatalf("notes do not report the off-surface pin entry: %v", notes)
+	if !strings.Contains(strings.Join(notes, "\n"), "matches the pin exactly (1 references, pinned 1, falls 0)") {
+		t.Fatalf("notes do not report the match: %v", notes)
 	}
 }
 
@@ -156,7 +189,7 @@ func TestRatchetAcceptsARegeneratedPin(t *testing.T) {
 	})
 	lowered := writePin(t, map[string]vocabCounts{"internal/keep/a.go": {Rulings: 0, ADRs: 0}}, 0)
 
-	failures, notes, err := checkVocabulary(root, lowered, tracked)
+	failures, notes, _, err := checkVocabulary(root, lowered, tracked)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -182,7 +215,7 @@ func TestRatchetCountsOnlyRulingIdentifiers(t *testing.T) {
 	})
 	pin := writePin(t, map[string]vocabCounts{}, 0)
 
-	failures, notes, err := checkVocabulary(root, pin, tracked)
+	failures, notes, _, err := checkVocabulary(root, pin, tracked)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -247,7 +280,7 @@ func TestRatchetFixtureIsDeterministic(t *testing.T) {
 // TestRatchetMissingPinIsAFailure: the gate must not treat an absent pin as nothing to check.
 func TestRatchetMissingPinIsAFailure(t *testing.T) {
 	root, tracked := scratchTree(t, nil)
-	_, _, err := checkVocabulary(root, filepath.Join(t.TempDir(), "absent.json"), tracked)
+	_, _, _, err := checkVocabulary(root, filepath.Join(t.TempDir(), "absent.json"), tracked)
 	if err == nil {
 		t.Fatal("a missing pin was accepted; it must be a failure, not a skip")
 	}
@@ -372,7 +405,7 @@ func TestExclusionWidenedOverAShippedPathIsRefused(t *testing.T) {
 	pin := writePin(t, map[string]vocabCounts{"docs/media/demo.md": {Rulings: 1}}, 1)
 
 	// The control: before the widening the pin matches the tree exactly.
-	failures, notes, err := checkVocabulary(root, pin, tracked)
+	failures, notes, _, err := checkVocabulary(root, pin, tracked)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -389,7 +422,7 @@ func TestExclusionWidenedOverAShippedPathIsRefused(t *testing.T) {
 	vocabularyExcludedTrees = append(vocabularyExcludedTrees, "docs/media")
 	defer func() { vocabularyExcludedTrees = prev }()
 
-	failures, _, err = checkVocabulary(root, pin, tracked)
+	failures, _, _, err = checkVocabulary(root, pin, tracked)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}

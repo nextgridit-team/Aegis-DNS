@@ -481,69 +481,75 @@ func writeVocabulary(root, outPath, tracked string) error {
 // fail: a rise means a published sentence may now depend on an identifier, and a fall means the pin
 // no longer describes the tree, so a later change could climb back to the old allowance unseen. A
 // sweep is never blocked - it regenerates the pin in the same change, and the lower number is the
-// new floor.
+// new floor. So does a pinned path that has VANISHED from the tree, which is not a fall and not a
+// mode difference: see the block below.
 //
-// A pinned path that this tree does not carry contributes nothing: the surface is what THIS
-// checkout ships, and an internal and a public tree of one revision legitimately differ outside it
-// (the internal tree's extra documents are excluded, the public tree's extra sources are not). A
-// path that IS on this tree carrying references with no pin entry is a rise from zero and fails.
-func checkVocabulary(root, pinPath, tracked string) (failures []string, notes []string, err error) {
+// widened names the internal-only entries that swallowed a pinned shipped path, one string per
+// entry-and-path pair, so the run's last line can name the exclusion rather than a count that did
+// not move.
+func checkVocabulary(root, pinPath, tracked string) (failures []string, notes []string, widened []string, err error) {
 	raw, err := os.ReadFile(pinPath)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read the pin %s: %w — a missing fixture is a failure, not a skip", pinPath, err)
+		return nil, nil, nil, fmt.Errorf("read the pin %s: %w — a missing fixture is a failure, not a skip", pinPath, err)
 	}
 	var pin vocabFixture
 	if err := json.Unmarshal(raw, &pin); err != nil {
-		return nil, nil, fmt.Errorf("decode the pin %s: %w", pinPath, err)
+		return nil, nil, nil, fmt.Errorf("decode the pin %s: %w", pinPath, err)
 	}
 	actual, total, surface, err := scanVocabulary(root, tracked)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	// Compare over the pins this tree can answer for: every pinned path that is in the scanned
-	// set, plus every path that carries references here. A pinned path that is not on the surface
-	// at all is counted and reported instead, because a public and an internal tree of one
-	// revision legitimately carry different paths outside the shipped set.
+	// set, plus every pinned path the walk read and counted zero references in (that one is a fall,
+	// and the comparison below fails it). A pinned path the walk did not read at all is neither: it
+	// is not a mode difference, because every path the pin records is a SHIPPED path and the
+	// internal-only list does not depend on the tree's mode, so a public and an internal tree of one
+	// revision both read it. It is either excluded by an entry - reported below, with the entry
+	// named - or the file is gone. Gone fails here, by name: a shipped file that vanishes silently
+	// is the exact failure the pin exists to catch, and deleting one is the cheapest way to move a
+	// number without sweeping the pin.
 	seen := map[string]bool{}
 	paths := make([]string, 0, len(actual)+len(pin.Files))
 	for p := range actual {
 		paths = append(paths, p)
 		seen[p] = true
 	}
-	offSurface := 0
 	pinned := make([]string, 0, len(pin.Files))
 	for p := range pin.Files {
 		pinned = append(pinned, p)
 	}
 	sort.Strings(pinned)
+	vanished, excludedShipped := 0, 0
 	for _, p := range pinned {
+		// The exclusion rule may not swallow a path the pin records as shipped. The partition
+		// assertion in walkShipped holds for ANY exclusion rule - scanned + excluded is the tracked
+		// set even if the rule named the repository root - so it cannot say where the line falls and
+		// was never meant to. This can: the pin is the record of what ships with a ruling reference
+		// in it, and a pinned path this tree tracks but did not read means an entry was widened over
+		// a shipped document. It fails here rather than printing falls, because nothing was swept.
+		if entry, excluded := exclusionFor(p); surface.tracked[p] && excluded {
+			excludedShipped++
+			failures = append(failures, fmt.Sprintf("%s: the pin records this path as shipped and this tree tracks it, but the internal-only entry %q excluded it from the scan - an exclusion entry may not be widened over a document the pin counts", p, entry))
+			widened = append(widened, fmt.Sprintf("entry %q covers %s", entry, p))
+			continue
+		}
 		switch {
 		case seen[p]:
 		case surface.carries(p):
+			// Read by the walk with no reference left in it: a fall, and the comparison below fails it.
 			paths = append(paths, p)
 			seen[p] = true
 		default:
-			offSurface++
+			vanished++
+			failures = append(failures, fmt.Sprintf("%s: the pin records this path as shipped with %d reference(s) and this tree does not carry it - a shipped file that vanishes silently is the failure the pin exists to catch; restore it, or regenerate the pin in the change that removes it", p, pin.Files[p].Rulings+pin.Files[p].ADRs))
 		}
 	}
 	sort.Strings(paths)
 
-	// The exclusion rule may not swallow a path the pin records as shipped. The partition assertion
-	// in walkShipped holds for ANY exclusion rule - scanned + excluded is the tracked set even if
-	// the rule named the repository root - so it cannot say where the line falls and was never
-	// meant to. This can: the pin is the record of what ships with a ruling reference in it, and a
-	// pinned path this tree tracks but did not read means an entry was widened over a shipped
-	// document. It fails here rather than printing falls, because nothing was swept.
-	excludedShipped := 0
-	for _, p := range pinned {
-		if surface.tracked[p] && !surface.carries(p) {
-			excludedShipped++
-			failures = append(failures, fmt.Sprintf("%s: the pin records this path as shipped and this tree tracks it, but the internal-only list excluded it from the scan - an exclusion entry may not be widened over a document the pin counts", p))
-		}
-	}
-	if excludedShipped > 0 {
-		return failures, notes, nil
+	if excludedShipped > 0 || vanished > 0 {
+		return failures, nil, widened, nil
 	}
 
 	moved, falls := false, 0
@@ -568,13 +574,9 @@ func checkVocabulary(root, pinPath, tracked string) (failures []string, notes []
 		}
 	}
 	if !moved {
-		absent := ""
-		if offSurface > 0 {
-			absent = fmt.Sprintf(", %d pinned path(s) not carried by this tree", offSurface)
-		}
-		notes = append(notes, fmt.Sprintf("ok: the tree matches the pin exactly (%d references, pinned %d, falls %d%s)", total, pin.Total, falls, absent))
+		notes = append(notes, fmt.Sprintf("ok: the tree matches the pin exactly (%d references, pinned %d, falls %d)", total, pin.Total, falls))
 	}
-	return failures, notes, nil
+	return failures, notes, widened, nil
 }
 
 // runVocabulary dispatches the two flags. Kept here so main stays a flag table. -vocab-check runs
@@ -592,7 +594,7 @@ func runVocabulary(root, outPath, checkPath, tracked string) error {
 		if err != nil {
 			return err
 		}
-		ratchet, notes, err := checkVocabulary(root, checkPath, tracked)
+		ratchet, notes, _, err := checkVocabulary(root, checkPath, tracked)
 		if err != nil {
 			return err
 		}
