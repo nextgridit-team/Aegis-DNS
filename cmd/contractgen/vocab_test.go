@@ -162,7 +162,7 @@ func TestPinnedPathThatVanishedFails(t *testing.T) {
 
 	// The run's last line names the path and how many references the pin expected from it, rather
 	// than reporting a count movement that no count produced.
-	_, _, runErr := captureOutput(t, func() error { return runVocabulary(root, "", pin, tracked) })
+	_, _, runErr := captureOutput(t, func() error { return runVocabulary(root, "", pin, tracked, "") })
 	if runErr == nil {
 		t.Fatal("a tree missing a pinned path passed the run")
 	}
@@ -264,6 +264,103 @@ func TestRatchetAcceptsARegeneratedPin(t *testing.T) {
 	}
 }
 
+// TestRegeneratorRefusesToDropAnUnnamedPinnedPath is the pin's own guard: regenerating is the remedy
+// the vanished message recommends, and it is also the move that hides a deletion. A pin that records
+// a path this tree no longer carries must stop the write by name, and the pin must be unchanged on
+// disk - a refusal that had already truncated the file would be worse than the silence it prevents.
+func TestRegeneratorRefusesToDropAnUnnamedPinnedPath(t *testing.T) {
+	root, tracked := scratchTree(t, map[string]string{
+		"internal/keep/a.go": "package keep\n\n// " + ref("D", "40") + "\n",
+	})
+	pin := writePin(t, map[string]vocabCounts{
+		"internal/keep/a.go": {Rulings: 1},
+		"docs/gone.md":       {Rulings: 2},
+	}, 3)
+	before, err := os.ReadFile(pin)
+	if err != nil {
+		t.Fatalf("read pin: %v", err)
+	}
+
+	err = writeVocabulary(root, pin, tracked, nil)
+	if err == nil {
+		t.Fatal("the regenerator dropped a pinned path that this tree no longer carries, silently: that is the deletion the pin exists to make loud")
+	}
+	for _, want := range []string{"refusing to regenerate the pin", "docs/gone.md", "-vocab-drop"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the refusal %q does not carry %q", err.Error(), want)
+		}
+	}
+	after, err := os.ReadFile(pin)
+	if err != nil {
+		t.Fatalf("read pin after the refusal: %v", err)
+	}
+	if string(before) != string(after) {
+		t.Fatal("the refusal rewrote the pin anyway")
+	}
+}
+
+// TestRegeneratorAcceptsADeletionTheChangeNames is the other half: an intended removal is allowed
+// once the operator names it, the regenerated pin no longer records it, and the tree then matches.
+func TestRegeneratorAcceptsADeletionTheChangeNames(t *testing.T) {
+	root, tracked := scratchTree(t, map[string]string{
+		"internal/keep/a.go": "package keep\n\n// " + ref("D", "40") + "\n",
+	})
+	pin := writePin(t, map[string]vocabCounts{
+		"internal/keep/a.go": {Rulings: 1},
+		"docs/gone.md":       {Rulings: 2},
+	}, 3)
+
+	if err := writeVocabulary(root, pin, tracked, []string{"docs/gone.md"}); err != nil {
+		t.Fatalf("a named removal was refused: %v", err)
+	}
+	failures, notes, _, err := checkVocabulary(root, pin, tracked)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(failures) != 0 {
+		t.Fatalf("the regenerated pin does not describe the tree: %v", failures)
+	}
+	if !strings.Contains(strings.Join(notes, "\n"), "references, pinned 1, falls 0") {
+		t.Fatalf("the pin still counts the dropped path: %v", notes)
+	}
+	raw, err := os.ReadFile(pin)
+	if err != nil {
+		t.Fatalf("read pin: %v", err)
+	}
+	if strings.Contains(string(raw), "docs/gone.md") {
+		t.Fatal("the dropped path is still in the pin")
+	}
+}
+
+// TestRegeneratorRefusesADropThatNamesNothing closes the two ways -vocab-drop can be a lie: a name
+// the pin does not record (a typo, which drops nothing while reading as if it had) and a name this
+// tree still carries (nothing is being removed, so the flag describes a change that is not here).
+func TestRegeneratorRefusesADropThatNamesNothing(t *testing.T) {
+	root, tracked := scratchTree(t, map[string]string{
+		"internal/keep/a.go": "package keep\n\n// " + ref("D", "40") + "\n",
+	})
+	pin := writePin(t, map[string]vocabCounts{"internal/keep/a.go": {Rulings: 1}}, 1)
+
+	for _, c := range []struct{ drop, why string }{
+		{"docs/typo.md", "does not record"},
+		{"internal/keep/a.go", "still tracks"},
+	} {
+		err := writeVocabulary(root, pin, tracked, []string{c.drop})
+		if err == nil {
+			t.Fatalf("%q was accepted as a drop", c.drop)
+		}
+		if !strings.Contains(err.Error(), c.why) {
+			t.Fatalf("the refusal for %q does not say %q: %v", c.drop, c.why, err)
+		}
+	}
+
+	// And the dispatch: a drop is a statement about the pin, so -vocab-check refuses it.
+	err := runVocabulary(root, "", pin, tracked, "docs/gone.md")
+	if err == nil || !strings.Contains(err.Error(), "belongs to -vocab-out") {
+		t.Fatalf("-vocab-drop with -vocab-check was not refused by name: %v", err)
+	}
+}
+
 // TestRatchetCountsOnlyRulingIdentifiers keeps the token floor honest in the other direction: a
 // legitimate addition that mentions no ruling identifier does not move any count, so the ratchet
 // never punishes prose.
@@ -351,10 +448,10 @@ func TestRatchetFixtureIsDeterministic(t *testing.T) {
 	})
 	a := filepath.Join(t.TempDir(), "a.json")
 	b := filepath.Join(t.TempDir(), "b.json")
-	if err := writeVocabulary(root, a, tracked); err != nil {
+	if err := writeVocabulary(root, a, tracked, nil); err != nil {
 		t.Fatalf("write a: %v", err)
 	}
-	if err := writeVocabulary(root, b, tracked); err != nil {
+	if err := writeVocabulary(root, b, tracked, nil); err != nil {
 		t.Fatalf("write b: %v", err)
 	}
 	ba, err := os.ReadFile(a)
@@ -539,7 +636,7 @@ func TestExclusionWidenedOverAShippedPathIsRefused(t *testing.T) {
 
 	// The run's last line must name the rule that failed. It used to say "vocabulary ratchet: 1
 	// count(s) moved away from the pin", which describes a measurement that did not move.
-	_, _, err = captureOutput(t, func() error { return runVocabulary(root, "", pin, tracked) })
+	_, _, err = captureOutput(t, func() error { return runVocabulary(root, "", pin, tracked, "") })
 	if err == nil {
 		t.Fatal("the widened tree passed the run")
 	}
@@ -1117,7 +1214,7 @@ func TestFailingRunPrintsNoOKLine(t *testing.T) {
 	pin := writePin(t, map[string]vocabCounts{}, 0) // the ratchet alone would print "ok: ... matches"
 
 	stdout, stderr, err := captureOutput(t, func() error {
-		return runVocabulary(root, "", pin, tracked)
+		return runVocabulary(root, "", pin, tracked, "")
 	})
 	if err == nil {
 		t.Fatal("a tree carrying a forbidden token passed the run")
@@ -1143,7 +1240,7 @@ func TestCleanRunStillPrintsItsOKLines(t *testing.T) {
 	pin := writePin(t, map[string]vocabCounts{}, 0)
 
 	stdout, _, err := captureOutput(t, func() error {
-		return runVocabulary(root, "", pin, tracked)
+		return runVocabulary(root, "", pin, tracked, "")
 	})
 	if err != nil {
 		t.Fatalf("a clean tree failed: %v", err)

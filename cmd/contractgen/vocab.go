@@ -502,9 +502,21 @@ func scanForbidden(root, tracked string) ([]vocabHit, surfaceScan, error) {
 
 // writeVocabulary writes the pin. Deterministic by construction: the surface rule, map keys sorted
 // by encoding/json, two-space indent, one trailing newline.
-func writeVocabulary(root, outPath, tracked string) error {
-	files, total, _, err := scanVocabulary(root, tracked)
+//
+// IT REFUSES TO DROP A PINNED PATH IT CANNOT SEE, unless the caller names that path in drops. The
+// pin exists to make a shipped file's disappearance loud, and regenerating it in the same change is
+// exactly the move that makes the disappearance quiet: delete docs/openapi.json, regenerate, and the
+// gate reports "354 references, pinned 354, falls 0" over a tree that lost a shipped document. So a
+// path the OLD pin records as shipped, that this tree no longer carries, stops the regeneration by
+// name; the operator names it with -vocab-drop in the change that removes it, and that name is then
+// in the diff for a reviewer to read. A pinned path that is still in the tree and simply lost its
+// references is not a drop: that is a fall, and a fall is what a sweep is for.
+func writeVocabulary(root, outPath, tracked string, drops []string) error {
+	files, total, surface, err := scanVocabulary(root, tracked)
 	if err != nil {
+		return err
+	}
+	if err := refuseUnnamedDrops(outPath, surface, drops); err != nil {
 		return err
 	}
 	fx := vocabFixture{Scope: vocabularySurface, Total: total, Files: files}
@@ -517,6 +529,54 @@ func writeVocabulary(root, outPath, tracked string) error {
 		return err
 	}
 	return os.WriteFile(outPath, body, 0o644)
+}
+
+// refuseUnnamedDrops is writeVocabulary's guard: every pinned path the new surface does not carry is
+// either named in drops or the write is refused. Both directions of a bad drop are refused too - a
+// name the old pin does not record (a typo, which would drop nothing and read as if it had) and a
+// name this tree still carries (nothing is being removed, so the flag is describing a change that is
+// not in the diff). A pin that does not exist yet is a first generation and has nothing to lose.
+func refuseUnnamedDrops(outPath string, surface surfaceScan, drops []string) error {
+	raw, err := os.ReadFile(outPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			if len(drops) > 0 {
+				return fmt.Errorf("refusing to regenerate: -vocab-drop names %s, but there is no pin at %s to drop it from", strings.Join(drops, ", "), outPath)
+			}
+			return nil
+		}
+		return fmt.Errorf("read the pin being replaced, %s: %w", outPath, err)
+	}
+	var old vocabFixture
+	if err := json.Unmarshal(raw, &old); err != nil {
+		return fmt.Errorf("decode the pin being replaced, %s: %w", outPath, err)
+	}
+	named := map[string]bool{}
+	for _, d := range drops {
+		if _, pinned := old.Files[d]; !pinned {
+			return fmt.Errorf("refusing to regenerate: -vocab-drop names %s, which the pin at %s does not record as shipped, so there is nothing to drop (a drop that names nothing is a rename the reviewer cannot see)", d, outPath)
+		}
+		if surface.tracked[d] {
+			return fmt.Errorf("refusing to regenerate: -vocab-drop names %s, which this tree still tracks - a drop removes a path from the surface, and a path that is still in the surface is not being removed (a file that only lost its references needs a sweep, not a drop)", d)
+		}
+		named[d] = true
+	}
+	gone := make([]string, 0, len(old.Files))
+	for p := range old.Files {
+		if !surface.tracked[p] && !named[p] {
+			gone = append(gone, p)
+		}
+	}
+	if len(gone) == 0 {
+		return nil
+	}
+	sort.Strings(gone)
+	seen := "them"
+	if len(gone) == 1 {
+		seen = "it"
+	}
+	return fmt.Errorf("refusing to regenerate the pin: it records %s as shipped and this tree no longer carries %s - regenerating over a vanished path is how a shipped document's disappearance leaves no record; if the removal is intended, name %s with -vocab-drop in this change so the deletion is in the diff",
+		strings.Join(gone, ", "), seen, strings.Join(gone, ", "))
 }
 
 // checkVocabulary compares the tree against the pin and returns the report lines. Both directions
@@ -587,7 +647,7 @@ func checkVocabulary(root, pinPath, tracked string) (failures []string, notes []
 		default:
 			vanished++
 			refs := pin.Files[p].Rulings + pin.Files[p].ADRs
-			failures = append(failures, fmt.Sprintf("%s: the pin records this path as shipped with %d reference(s) and this tree does not carry it - a shipped file that vanishes silently is the failure the pin exists to catch; restore it, or regenerate the pin in the change that removes it", p, refs))
+			failures = append(failures, fmt.Sprintf("%s: the pin records this path as shipped with %d reference(s) and this tree does not carry it - a shipped file that vanishes silently is the failure the pin exists to catch; restore it, or, if the removal is intended, regenerate the pin in that change with -vocab-drop %s so the deletion is in the diff", p, refs, p))
 			widened = append(widened, fmt.Sprintf("pinned path %s is no longer in this tree (%d reference(s) in the pin)", p, refs))
 		}
 	}
@@ -631,12 +691,29 @@ func checkVocabulary(root, pinPath, tracked string) (failures []string, notes []
 // both rules: the prohibition first (it is absolute and needs no fixture), then the ratchet. Both
 // report in one run - a gate that stops at the first failing rule wastes the same cycle per rule
 // that reporting one hit per run wastes per hit.
-func runVocabulary(root, outPath, checkPath, tracked string) error {
+//
+// drop belongs to -vocab-out only: it is the operator's name for a shipped path this change removes,
+// and it is what lets the pin be regenerated over a deletion (writeVocabulary). With -vocab-check it
+// would name a change to the record rather than to the tree, so it is refused there by name.
+func runVocabulary(root, outPath, checkPath, tracked, drop string) error {
+	drops := []string{}
+	if drop != "" {
+		if checkPath != "" {
+			return fmt.Errorf("-vocab-drop belongs to -vocab-out: it names a path this change removes, so that the regenerated pin may drop it; a check does not rewrite the pin")
+		}
+		for _, d := range strings.Split(drop, ",") {
+			d = strings.TrimSpace(d)
+			if d == "" {
+				return fmt.Errorf("-vocab-drop names an empty path; an empty entry is a path that does not exist, named as if it did")
+			}
+			drops = append(drops, d)
+		}
+	}
 	switch {
 	case outPath != "" && checkPath != "":
 		return fmt.Errorf("-vocab-out and -vocab-check are different operations; give one")
 	case outPath != "":
-		return writeVocabulary(root, outPath, tracked)
+		return writeVocabulary(root, outPath, tracked, drops)
 	case checkPath != "":
 		hits, surface, err := scanForbidden(root, tracked)
 		if err != nil {

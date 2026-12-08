@@ -98,7 +98,11 @@ one to exist, so the same surface is graded in both tree modes.
 
 `make contract-fixture` regenerates the pin; do not edit it by hand. The pin is a count, not an
 allowance: a forbidden token is never counted, so the two rules cannot be played against each
-other.
+other. Regenerating refuses to drop a pinned file that this tree no longer carries, because
+regenerating in the same change is exactly how a shipped file's deletion would leave no record: a
+deliberate removal has to name the file, `make contract-fixture VOCAB_DROP=<path>`, so the deletion
+is in the diff a reviewer reads. A file that only lost references is a sweep, not a removal, and
+needs no flag.
 
 ## Running the stack
 

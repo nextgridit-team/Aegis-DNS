@@ -158,7 +158,10 @@ contract-fixture: ## regenerate the public fixtures (route table, parity audit, 
 		exit 1; \
 	fi
 	@go run ./cmd/contractgen -drift-out docs/public-contract
-	@go run ./cmd/contractgen -vocab-out docs/public-contract/vocabulary-ratchet.json
+	@### The pin refuses to lose a pinned path it cannot see: deleting a shipped file and
+	@### regenerating in the same change is how that deletion leaves no record. A deliberate
+	@### removal names it here, so the name is in the diff: make contract-fixture VOCAB_DROP=docs/x.md
+	@go run ./cmd/contractgen -vocab-out docs/public-contract/vocabulary-ratchet.json$(if $(VOCAB_DROP), -vocab-drop "$(VOCAB_DROP)")
 
 gate: image ## THE gate: build+vet+test+lint+fmt in one container invocation
 	@echo "gate image: $(BUILDER_TAG)"
