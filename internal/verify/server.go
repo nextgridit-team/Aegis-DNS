@@ -76,10 +76,12 @@ type Server struct {
 // exposed rather than only logged because "probes were dropped" and "no probe was ever asked" are
 // different operator questions with the same visible answer (a policy that stays unverified).
 //
-// Every datagram is accounted for exactly once: it is answered, or it is failed, or its answer was
-// produced and could not be delivered (dropped). Oversized, Malformed and Unbound are named subsets
-// of Failed, so failed - (oversized+malformed+unbound) is the count of well-formed requests the
-// engine itself refused.
+// Every datagram is counted once, in Answered or in Failed, and a reply that never left moves it to
+// Dropped: an answered datagram whose reply was not handed back has its Answered taken back and
+// stands in Dropped alone, while a refusal whose reply never left keeps its Failed and gains a
+// Dropped. So Answered plus Failed counts what the engine decided and Dropped counts what never
+// reached the caller - the three do not sum to the datagrams read, and the named subsets below are
+// what to subtract from Failed rather than the totals to add.
 type Counters struct {
 	Answered  uint64
 	Failed    uint64
@@ -213,16 +215,17 @@ func (s *Server) serve(buf []byte, from *net.UnixAddr) {
 	// The answer is counted before it is written. A reader of Counters can win the race otherwise:
 	// it wakes on the datagram this reply carries, and while this goroutine waits to be scheduled
 	// again it sees an answer that happened and is not counted. The readers are the package tests
-	// and the CLI's verification-stopped record; none of them reads the count through the contract.
+	// and the resolver daemon's verification-channel-stopped line. The management stats route
+	// publishes a different pair: the probe client's own failures and answers it could not use,
+	// which is the caller's vantage on this channel and not a reading of these counters at all.
 	// The window is a few instructions wide, which is why it took a full gate run to expose and
 	// thirty attempts later could not be made to happen again - the fix rests on the ordering, not
 	// on a reproduced failure.
 	//
-	// What the counters mean when a write fails: send counts the failure in dropped, and the answer
-	// count goes back, so that datagram is accounted for once, as an answer that did not arrive.
-	// The refusal paths above are the only place a datagram is counted twice, and deliberately:
-	// failed names the outcome and dropped names what happened to the answer, because both are
-	// facts a reader wants and either one alone would hide the other.
+	// A reply that cannot be delivered is counted in dropped and the answer is taken back: that
+	// datagram stands in Dropped alone, an answer that did not arrive. On the refusal paths above
+	// it keeps its Failed and gains a Dropped when the refusal does not leave - two facts about one
+	// datagram, which is why the totals are read against the taxonomy above rather than summed.
 	s.answered.Add(1)
 	if err := s.send(Response{ID: req.ID, Digest: digest, Probes: probesOf(results)}, to); err != nil {
 		addSigned(&s.answered, -1)
