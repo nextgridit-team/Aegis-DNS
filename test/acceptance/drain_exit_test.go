@@ -27,8 +27,8 @@ package acceptance
 // timeout). The quantity the rule measures is the INCREMENT, and that is ~3.4s: the
 // test/acceptance package measured 6.35-6.82s before the TCP-overrun and 2s-timeout cases
 // were added and 9.75-9.98s after, confirmed from two directions (whole package, and the
-// drain-only delta 4.74-4.77s -> 8.13-8.19s; REVIEW-144 §6). The original pair was 3.88s,
-// measured 3.79s in the pinned builder container (REVIEW-143).
+// drain-only delta 4.74-4.77s -> 8.13-8.19s). The original pair was 3.88s, measured 3.79s in
+// the pinned builder container.
 //
 // Say the uncomfortable half plainly: 3.4s of increment looks comfortable against a
 // ten-second allowance, but the package's ABSOLUTE latency is now ~10s, which is where the
@@ -36,7 +36,7 @@ package acceptance
 // than behind `make proof`, but a fourth spawned-process case here is a budget decision,
 // not a quiet addition: the lever is a build tag or an AEGIS_DRAIN_SLOW-style env var on
 // the two newest cases, which buys back the ~3.4s and leaves the pre-existing udp overrun
-// in the default suite (REVIEW-144 §6).
+// in the default suite.
 //
 // The "in flight" guarantee is a 400ms hold plus an arrival event, not a handshake: the
 // signal lands ~6µs (measured) after the stub reports the query, so the window for the
@@ -84,7 +84,7 @@ const stubAnswer = "192.0.2.53"
 
 // drainTempDir is the one directory drainBinary builds into. TestMain creates it and
 // removes it after m.Run, so an invocation of the package leaves no binary behind: the
-// directory holds a ~11MB executable (measured, REVIEW-143) and leaking one per run
+// directory holds a ~11MB executable (measured) and leaking one per run
 // accumulates without bound on a developer's host. sync.OnceValues cannot take a *testing.T,
 // so the removal cannot hang off t.Cleanup here; TestMain is the hook that owns the whole
 // test binary.
@@ -226,7 +226,7 @@ type daemon struct {
 // msg=serving listeners=[...] line. The alternative — probe a free port with net.Listen,
 // close it, and hand the number to the daemon — is a TOCTOU: another process can take the
 // port in the gap, and in a test whose whole subject is a socket that is the one flake
-// vector worth designing out (REVIEW-143, NIT-2). Reading the address the daemon says it is
+// vector worth designing out. Reading the address the daemon says it is
 // serving on is also what an operator does, so the test trusts the same evidence a reader
 // of the log would. It is practical because internal/dns supports a :0 listener and
 // already retries the UDP/TCP pairing when it does (server.go Start), so the retry lives in
@@ -486,7 +486,7 @@ func TestDrainOnSigtermExitsZero(t *testing.T) {
 //     the timing check alone rejects a ~2s wait, so the discrimination no longer rides on a
 //     second assertion (the exit code) or on the hold staying below 2s. Justified against
 //     both numbers it has to separate: the clean 1s wait measured 1.005-1.019s at loadavg
-//     220 (REVIEW-144 §5) and 1.0008-1.0018s at loadavg 8-9 on this host, so 1.7s is ~680ms
+//     220, and 1.0008-1.0018s at loadavg 8-9 on this host, so 1.7s is ~680ms
 //     of headroom above the measurement and 300ms of clearance below the 2s constant it must
 //     exclude. It is the upper end of the only interval that does both; 4s did not, and 2s
 //     would exclude the constant by exactly zero.
@@ -527,7 +527,7 @@ func TestDrainOverrunOnSigtermExitsNonZero(t *testing.T) {
 // be decoration.
 //
 // UDP only, deliberately, and that is a budget decision rather than an oversight
-// (REVIEW-144 NIT-4 / §8.3): what this case adds over the pair above is config-vs-constant,
+// (a recorded budget trade): what this case adds over the pair above is config-vs-constant,
 // a property of supervise, which both transports share — and the 1s case already proves
 // that both transports reach the overrun exit path. A tcp subtest here would re-prove the
 // transport half while adding ~1.6s (measured: the 1s case's tcp subtest) and pushing

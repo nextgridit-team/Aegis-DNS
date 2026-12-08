@@ -43,35 +43,36 @@ GATE_IMAGE_ID="${GATE_IMAGE_ID:-unknown (not passed by make gate)}"
 
 # Build mode is derived from the tree, never from a flag a contributor can forget. It is printed
 # at the top of the header and in every step log's first line, so a green gate says which checks
-# were in scope before any result is read. The two internal sources are the drift check's inputs;
-# their presence is also what distinguishes an internal checkout from an exported one. Exactly one
-# present is a partial tree and the gate fails rather than choosing a mode.
-# Three internal sources feed the two fixtures: Appendix R and the ledger for the route table, the
-# parity audit and the ledger for the audit fixture. The rule is all-or-none: all three present means
-# an internal tree and the drift check runs; none means an exported tree and it says NOT RUN naming
-# what is unchecked; anything in between is a broken tree and the gate fails.
-drift_inputs=0
-if [ -e docs/service-interfaces.md ]; then
-	drift_inputs=$((drift_inputs + 1))
+# were in scope before any result is read.
+#
+# The question is put to the module's own generator, not to a list of paths in this file: the
+# internal contract documents are internal process documents, this script ships, and a path into the
+# internal tree written here is exactly the vocabulary the gate forbids (docs/building.md, "The
+# published vocabulary check"). contractgen knows the three documents by ROLE and resolves them by
+# file name under its -internal-docs directory; this file only consumes the verdict.
+#
+# The answer is tri-state, not "skip if missing". All three present: an internal tree, and the drift
+# check runs. None: an exported tree, and the drift step says NOT RUN in terms of what is unchecked.
+# Anything in between is a broken tree, and the gate fails here rather than choosing a mode and
+# grading a fixture against half its inputs.
+if ! tree_mode="$(go run ./cmd/contractgen -tree-mode)"; then
+	step "tree mode (which checks are in scope)"
+	printf 'FAIL: cannot decide what this tree is (the generator said why, above); the gate grades an internal tree or an exported one, not half of either.\n'
+	exit 1
 fi
-if [ -e docs/lanes/CONTRACT-VERSION.md ]; then
-	drift_inputs=$((drift_inputs + 1))
-fi
-if [ -e docs/lanes/PARITY-AUDIT.md ]; then
-	drift_inputs=$((drift_inputs + 1))
-fi
-case "$drift_inputs" in
-3)
+case "$tree_mode" in
+internal)
 	GATE_MODE=internal
 	GATE_MODE_LINE="gate tree: internal (contract sources present; drift check enabled)"
 	;;
-0)
+public)
 	GATE_MODE=public
-	GATE_MODE_LINE="gate tree: public  (docs/service-interfaces.md, docs/lanes/CONTRACT-VERSION.md and docs/lanes/PARITY-AUDIT.md absent; drift check NOT RUN)"
+	GATE_MODE_LINE="gate tree: public  (contract sources absent; drift check NOT RUN)"
 	;;
 *)
-	GATE_MODE=partial
-	GATE_MODE_LINE="gate tree: partial (${drift_inputs} of 3 contract sources present; this tree is broken and the gate will fail)"
+	step "tree mode (which checks are in scope)"
+	printf 'FAIL: contractgen answered "%s"; the gate grades an internal tree or an exported one.\n' "$tree_mode"
+	exit 1
 	;;
 esac
 
@@ -179,59 +180,45 @@ if [ -n "$unformatted" ]; then
 fi
 echo "ok: gofmt found nothing to fix in $(printf '%s\n' "$tracked_go" | wc -l) files ($scope_rule)"
 
-# The public fixture is a generated artefact, and its inputs (the contract document and the lane
-# ledger) are not shipped. So the drift guard lives here rather than in a test: the exported tree
-# has the fixture and no source to regenerate from, which is exactly why a test there could not
-# check it.
+# The public fixtures are generated artefacts, and their inputs (the contract document, the contract
+# ledger and the parity audit) are not shipped. So the drift guard lives here rather than in a test:
+# the exported tree has the fixtures and no source to regenerate from, which is exactly why a test
+# there could not check them.
 #
-# The guard is tri-state, not "skip if missing". Both inputs present: regenerate into a temp file
-# in the pinned image and fail on any difference; the diff in the step log is the evidence. Both
-# absent: the exported tree - say loudly that this check did NOT run and why, because a green gate
-# must never be read as proof of a check that was skipped. Exactly one present: FAIL. That is the
-# important branch - a tree that carries either source must carry both, so deleting the ledger
-# from an internal tree cannot silently turn the drift check off while the contract document is
-# still there. The mode was derived once above, before the header; reuse it rather than
-# recomputing, so the mode line and this step cannot disagree.
-case "$drift_inputs" in
-3)
+# The guard reuses the mode derived once above, before the header, so the mode line and this step
+# cannot disagree. Internal: regenerate into a temp directory in the pinned image and fail on any
+# difference; the diff in the step log is the evidence. Public: say loudly, and by ROLE, that this
+# check did NOT run, because a green gate must never be read as proof of a check that was skipped -
+# and because a published gate log cannot name the internal documents it is missing. Broken trees
+# never reach this step: the mode detector fails them by name.
+case "$GATE_MODE" in
+internal)
 	run "contract fixture drift" sh -c '
 set -eu
-tmp="$(mktemp)"
-auxtmp="$(mktemp)"
-go run ./cmd/contractgen -contract docs/service-interfaces.md -version-file docs/lanes/CONTRACT-VERSION.md -out "$tmp"
-go run ./cmd/contractgen -audit docs/lanes/PARITY-AUDIT.md -version-file docs/lanes/CONTRACT-VERSION.md -audit-out "$auxtmp"
+tmp="$(mktemp -d)"
+go run ./cmd/contractgen -drift-out "$tmp"
 status=0
-if ! diff -u docs/public-contract/route-table.json "$tmp"; then
+if ! diff -u docs/public-contract/route-table.json "$tmp/route-table.json"; then
 	printf "\nFAIL: docs/public-contract/route-table.json is stale; run make contract-fixture\n"
 	status=1
 fi
-if ! diff -u docs/public-contract/parity-audit.json "$auxtmp"; then
+if ! diff -u docs/public-contract/parity-audit.json "$tmp/parity-audit.json"; then
 	printf "\nFAIL: docs/public-contract/parity-audit.json is stale; run make contract-fixture\n"
 	status=1
 fi
-rm -f "$tmp" "$auxtmp"
+rm -rf "$tmp"
 if [ "$status" -ne 0 ]; then exit 1; fi
 echo "ok: both fixtures match a fresh generation (Appendix R and the parity audit)"
 '
 	;;
-0)
+public)
 	step "contract fixture drift"
-	printf 'NOT RUN: docs/service-interfaces.md, docs/lanes/CONTRACT-VERSION.md and docs/lanes/PARITY-AUDIT.md are all absent.\n'
-	printf '         This is the exported tree: it ships docs/public-contract/{route-table,parity-audit}.json\n'
-	printf '         but not their internal sources, so regeneration drift cannot be checked here. The\n'
-	printf '         route fixture is still graded against the router and docs/openapi.json by go test, and\n'
-	printf '         parity_test.go still proves the MCP/REST mapping from the shipped audit fixture; only\n'
-	printf '         "regenerate from the internal documents and diff" is unchecked.\n'
-	;;
-*)
-	step "contract fixture drift"
-	printf 'FAIL: %s of 3 drift inputs are present (docs/service-interfaces.md=%s, docs/lanes/CONTRACT-VERSION.md=%s, docs/lanes/PARITY-AUDIT.md=%s); they are all-or-none.\n' \
-		"$drift_inputs" \
-		"$([ -e docs/service-interfaces.md ] && echo present || echo absent)" \
-		"$([ -e docs/lanes/CONTRACT-VERSION.md ] && echo present || echo absent)" \
-		"$([ -e docs/lanes/PARITY-AUDIT.md ] && echo present || echo absent)"
-	printf '      A tree that carries either source must carry both; removing one does not disable this check.\n'
-	exit 1
+	printf 'NOT RUN: regenerating the two public fixtures from the internal contract documents and\n'
+	printf '         diffing the result. The inputs are the contract document, the contract ledger and the\n'
+	printf '         parity audit; this tree carries none of them, so there is nothing to regenerate from.\n'
+	printf '         The route fixture is still graded against the router and docs/openapi.json by go test,\n'
+	printf '         and parity_test.go still proves the MCP/REST mapping from the shipped audit fixture;\n'
+	printf '         only "regenerate from the internal documents and diff" is unchecked.\n'
 	;;
 esac
 
@@ -267,12 +254,16 @@ tracked_list="${GATE_TRACKED:-}"
 if [ -n "$tracked_list" ] && [ ! -s "$tracked_list" ]; then
 	tracked_list=""
 fi
+# The list is NUL-separated, exactly as `git ls-files -z` writes it, because a path may contain a
+# newline: a line count is not a path count and a line-prefix test is not a path-prefix test. Every
+# read below is NUL-aware for that reason - the count counts the separators, and the membership test
+# uses `grep -z`, whose `^` anchors at a record start rather than after a newline inside a path.
 git_dir="$(git -c safe.directory='*' rev-parse --git-dir 2>/dev/null || true)"
 if [ -n "$tracked_list" ] || [ -n "$git_dir" ]; then
 	provenance_bad=""
 	provenance_src=""
 	if [ -n "$tracked_list" ]; then
-		provenance_src="host list ($(wc -l <"$tracked_list" | tr -d ' ') tracked paths at HEAD)"
+		provenance_src="host list ($(tr -cd '\000' <"$tracked_list" | wc -c | tr -d ' ') tracked paths in the index)"
 	fi
 	for dir in $(go list -f '{{.Dir}}' ./...); do
 		rel=${dir#"$PWD"}
@@ -282,7 +273,11 @@ if [ -n "$tracked_list" ] || [ -n "$git_dir" ]; then
 			continue
 		fi
 		if [ -n "$tracked_list" ]; then
-			if ! awk -v p="$rel/" 'index($0, p) == 1 { found = 1; exit } END { exit !found }' "$tracked_list"; then
+			# `-F` is not usable here: the question is "does a RECORD begin with this directory",
+			# and grep's fixed-string mode has no anchor. Escaping the directory for the regex is
+			# exact for the characters a module path can hold.
+			escaped_rel=$(printf '%s' "$rel" | sed 's/[][\\.^$*]/\\&/g')
+			if ! grep -qz -- "^$escaped_rel/" "$tracked_list"; then
 				provenance_bad="$provenance_bad $rel"
 			fi
 		elif [ -z "$(git -c safe.directory='*' ls-files -- "$rel" | head -1)" ]; then
@@ -318,18 +313,32 @@ go vet ./...
 export DNS_TEST_TAIL_LOG="$GATE_LOG/go-test-race.log"
 run "go-test-race" go test ./... -race -count=1
 
-# The identifier ratchet (docs/lanes/LOOP.md): per-file counts of ruling references (Dnn, ADR-nnnn)
-# under the shipped paths are pinned; a count that RISES fails, a count that FALLS is allowed. It
-# runs in both tree modes, because its scope is shipped paths rather than internal documents — an
-# exported tree has the same cmd/, internal/, docs/openapi.json and docs/building.md, so the same
-# pin covers the same surface without needing a manifest. A missing fixture is a failure: a ratchet
-# that cannot find its pin has not measured anything.
+# The published vocabulary check, in two rules over one surface (docs/building.md, "The published
+# vocabulary check"). The prohibition - review identifiers, lane-log names and references into the
+# internal lane directory - is absolute and costs a text scan; a single hit fails, and every hit is
+# printed with its file and line. The ratchet is unchanged: per-file counts of ruling references
+# (Dnn, ADR-nnnn) are pinned; a count that RISES fails, a count that FALLS is allowed once the pin
+# is regenerated.
+#
+# The surface is EVERY tracked path minus an enumerated internal-only exclusion list, not a hand-
+# picked set of shipped files: a subset is what let a planted token sit in the Makefile and pass.
+# The exclusion list is internal process documents that legitimately carry the vocabulary, and the
+# check asserts at run time that scanned + excluded equals the tracked set, so a new file cannot
+# fall outside both. The tracked list is the one make gate passes in from the host, read with
+# `git ls-files`: the index, so a staged and not-yet-committed path is graded rather than the HEAD
+# tree this run may already have moved past. Bare, this step falls back to the same `git ls-files`
+# inside the container when the metadata is visible.
+#
+# Both rules run in both tree modes: an exported tree carries the same cmd/, internal/, Makefile,
+# scripts/ and docs/openapi.json, so the same pin and the same prohibition cover the same surface
+# without needing a manifest. A missing fixture is a failure: a ratchet that cannot find its pin
+# has not measured anything.
 if [ ! -e docs/public-contract/vocabulary-ratchet.json ]; then
-	step "vocabulary ratchet"
+	step "vocabulary"
 	printf 'FAIL: docs/public-contract/vocabulary-ratchet.json is missing; the ratchet has no pin. Regenerate with make contract-fixture in an internal tree.\n'
 	exit 1
 fi
-run "vocabulary ratchet" go run ./cmd/contractgen -vocab-check docs/public-contract/vocabulary-ratchet.json
+run "vocabulary" go run ./cmd/contractgen -vocab-check docs/public-contract/vocabulary-ratchet.json -tracked "$tracked_list"
 
 run "golangci-lint" golangci-lint run ./...
 

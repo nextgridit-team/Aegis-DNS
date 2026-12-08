@@ -6,7 +6,8 @@ does not decide the result.
 ## `make gate` is the only accepted evidence
 
 `make gate` runs, in one container: gofmt over the module's Go files, `go build ./...`,
-`go vet ./...`, `go test ./... -race -count=1`, and `golangci-lint run ./...`. An internal checkout
+`go vet ./...`, `go test ./... -race -count=1`, the published vocabulary check (below), and
+`golangci-lint run ./...`. An internal checkout
 also checks that the public route fixture is current; a public checkout cannot (see "Two tree
 modes" below) and says so. A host `go test` or a green CI run of a different shape is not a
 substitute. Add `-race` results only from this invocation.
@@ -17,15 +18,21 @@ The gate derives its mode from the files present and prints it at the top of the
 the environment block, so you can tell what it checked before reading any result:
 
     gate tree: internal (contract sources present; drift check enabled)
-    gate tree: public  (docs/service-interfaces.md, docs/lanes/CONTRACT-VERSION.md and docs/lanes/PARITY-AUDIT.md absent; drift check NOT RUN)
+    gate tree: public  (contract sources absent; drift check NOT RUN)
 
-An **internal** checkout carries the contract document and the engine contract ledger, so the
-fixture can be regenerated and compared. A **public** checkout does not carry them, so
-regeneration drift is not checked there - the gate says so explicitly rather than skipping
-silently. Everything else runs in both modes.
+The public line names the sources by role rather than by path on purpose: this is a published
+gate printing it, and those paths point at internal documents a public reader cannot have.
 
-A tree with exactly one of those two files is **partial**. The gate fails: a tree that carries
-either source must carry both.
+An **internal** checkout carries all three internal contract documents — the contract document, the
+engine contract ledger and the parity audit the two public fixtures are generated from — so they can
+be regenerated and compared. A **public** checkout carries none of them, so regeneration drift is
+not checked there - the gate says so explicitly rather than skipping silently. Everything else runs
+in both modes.
+
+The three are all-or-none. A tree carrying one or two of them is **partial**, and the gate fails
+before it picks a mode: a tree that carries any of the three must carry all three, because the parity
+fixture is generated from the audit, and a fixture built from two of three inputs would grade a
+document against half of itself. `contractgen -tree-mode` says which role is missing.
 
 ## The public route fixture
 
@@ -35,10 +42,67 @@ carries the contract version. `make gate` compares it with the router in both di
 `docs/openapi.json` in both directions, and requires scopes, public and destructive to agree for
 every matched route. A route that exists on only one side fails the gate.
 
-In an internal checkout, `make contract-fixture` regenerates the file from the contract sources
-and the gate fails if the committed fixture differs from a fresh generation. `make contract-fixture`
-is internal-only: the sources do not ship, so in a public checkout the target says so and exits
-non-zero.
+In an internal checkout, `make contract-fixture` regenerates both public fixtures from the contract
+sources and the gate fails if either committed fixture differs from a fresh generation. The mode is
+decided by asking the module's own generator (`go run ./cmd/contractgen -tree-mode`), not by this
+script testing for paths: the three internal documents are addressed by role, and the generator
+finds them by file name under `-internal-docs`, because a path into the internal tree written in a
+shipped file is the very vocabulary the check below forbids. `make contract-fixture` is
+internal-only: the sources do not ship, so in a public checkout the target says so and exits
+non-zero, and the gate's drift step prints what is left unchecked by role rather than by path.
+
+## The published vocabulary check
+
+A published file carries no internal process vocabulary: a public reader cannot open a review
+record, a lane log or an internal ledger, so a file that names one is citing a document they
+cannot have. The gate enforces that in two rules over **one surface**, and the surface is stated
+here because both rules must agree on what they grade.
+
+The surface is **every tracked path**, minus an internal-only list that names each excluded path:
+the internal contract documents, the ruling, acceptance and lane records, the status notes, the
+team's git hook and the scripted acceptance transcript. Every other path ships, `docs/` included —
+there is **no default exclusion**, so a new document under `docs/` is scanned the moment it exists
+and has to be either clean or named in that list by hand. A directory is named there only where the
+collection grows by round (the lane records, the acceptance records, the ADRs); a single document is
+named as a document. The set itself is the **git index**, which is what the next commit will carry,
+or under `make gate` the list the host hands the container — a linked worktree's git directory is
+outside the container's mount, so the question is asked where it can be answered. That list is
+`git ls-files -z` verbatim: one path per NUL, NUL-terminated, with no `tr` and no line splitting,
+because git allows a newline in a path and a list split on newlines would grade two paths that are
+not in the index instead of the one that is. That is the
+repository's own answer to "what is in this tree": a new file joins the surface by existing, not by
+being added to a list, and a hand-picked subset is exactly what let a planted token sit in
+`Makefile` and pass.
+
+The guard asserts that the scanned and excluded counts add up to the tracked set, prints both, and
+prints the excluded side **by name, per entry** — a count alone cannot tell a new internal document
+from a new shipped one, since both turn `203 of 203` into `203 of 204`. That partition assertion
+cannot say *where* the line falls: it holds for any exclusion rule at all, including one widened to
+`docs/`. So the second check is the pin: a path the ratchet pin records as shipped, that this tree
+tracks and the exclusion did not read, fails the gate. Widening an entry over a shipped document
+therefore fails and names the document, and widening one over a directory that carries no pinned
+reference is visible in the printed excluded list. Nothing here reads an internal document or needs
+one to exist, so the same surface is graded in both tree modes.
+
+1. **Forbidden, with no allowance.** A review identifier (the `REVIEW-` prefix followed by a
+   number), a lane-log name, or a reference into the internal lane directory fails the gate on a
+   single hit. The failure names the file, the line and the token, and one run prints every hit
+   rather than the first, because a gate that reports one violation per run costs a cycle per
+   violation. There is no path exemption: the only files a reader would want exempt are internal
+   documents, and they are not on the surface at all.
+2. **Ratcheted.** Ruling references (`Dnn`, `ADR-nnnn`) are usually a parenthesis after a sentence
+   that already states the rule, and no grep can tell that from a citation the sentence depends on.
+   So they are counted per file against `docs/public-contract/vocabulary-ratchet.json`: a count
+   that rises fails, and a count that falls also fails until the pin is regenerated in the same
+   change, so the lower number becomes the new floor.
+
+`make contract-fixture` regenerates the pin; do not edit it by hand. The pin is a count, not an
+allowance: a forbidden token is never counted, so the two rules cannot be played against each
+other. Regenerating refuses to drop a pinned file that this tree no longer carries, because
+regenerating in the same change is exactly how a shipped file's deletion would leave no record: a
+deliberate removal has to name the file, `make contract-fixture VOCAB_DROP=<path>`, so the deletion
+is in the diff a reviewer reads. A file that only lost references is a sweep, not a removal, and
+needs no flag.
 
 ## Running the stack
 

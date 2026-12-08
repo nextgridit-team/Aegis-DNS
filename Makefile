@@ -136,25 +136,32 @@ fmt: image ## check gofmt -l is empty in the container
 	$(DOCKER_RUN) $(BUILDER_TAG) sh -c 'out=$$(gofmt -l .); if [ -n "$$out" ]; then echo "unformatted:"; echo "$$out"; exit 1; fi; echo "gofmt: clean"'
 
 # Internal tree only. The exported tree ships docs/public-contract/{route-table,parity-audit}.json
-# but not the contract document, the lane ledger or the parity audit, so this target cannot run
+# but not the contract document, the contract ledger or the parity audit, so this target cannot run
 # there - which is why the drift guard is a gate step (regenerate to temp files, diff) rather than a
 # test: a test in the exported tree would have no input. Host `go` is used for convenience; the
 # gate's step is the authoritative regeneration because it runs in the pinned builder image.
 #
 # Both fixtures, one command: they are generated from documents that change together, and a
 # regeneration that refreshed one and not the other is the drift the gate step exists to catch.
+#
+# The internal documents are addressed by ROLE, never by path: contractgen finds the three of them by
+# file name under its -internal-docs directory, because a path into the internal tree is internal
+# process vocabulary and this file ships (docs/building.md, "The published vocabulary check"). The
+# generator decides the tree's mode, so the test for "is this an internal tree" is the same question
+# the gate asks instead of a path this file would have to name: all three documents present, or
+# none. A tree missing one of them fails here with the generator's own message naming the missing
+# role, rather than being regenerated from half its inputs.
 contract-fixture: ## regenerate the public fixtures (route table, parity audit, vocabulary ratchet)
-	@if [ ! -e docs/service-interfaces.md ] || [ ! -e docs/lanes/CONTRACT-VERSION.md ] || [ ! -e docs/lanes/PARITY-AUDIT.md ]; then \
-		echo "contract-fixture: regenerates from internal sources (docs/service-interfaces.md, docs/lanes/CONTRACT-VERSION.md, docs/lanes/PARITY-AUDIT.md) that do not ship; the exported tree verifies docs/public-contract/*.json through 'make gate' instead."; \
+	@mode=$$(go run ./cmd/contractgen -tree-mode) || exit 1; \
+	if [ "$$mode" != "internal" ]; then \
+		echo "contract-fixture: regenerates from the internal contract documents, which do not ship; the exported tree verifies docs/public-contract/*.json through 'make gate' instead."; \
 		exit 1; \
 	fi
-	@go run ./cmd/contractgen \
-	  -contract docs/service-interfaces.md \
-	  -version-file docs/lanes/CONTRACT-VERSION.md \
-	  -out docs/public-contract/route-table.json \
-	  -audit docs/lanes/PARITY-AUDIT.md \
-	  -audit-out docs/public-contract/parity-audit.json
-	@go run ./cmd/contractgen -vocab-out docs/public-contract/vocabulary-ratchet.json
+	@go run ./cmd/contractgen -drift-out docs/public-contract
+	@### The pin refuses to lose a pinned path it cannot see: deleting a shipped file and
+	@### regenerating in the same change is how that deletion leaves no record. A deliberate
+	@### removal names it here, so the name is in the diff: make contract-fixture VOCAB_DROP=docs/x.md
+	@go run ./cmd/contractgen -vocab-out docs/public-contract/vocabulary-ratchet.json$(if $(VOCAB_DROP), -vocab-drop "$(VOCAB_DROP)")
 
 gate: image ## THE gate: build+vet+test+lint+fmt in one container invocation
 	@echo "gate image: $(BUILDER_TAG)"
@@ -163,11 +170,17 @@ gate: image ## THE gate: build+vet+test+lint+fmt in one container invocation
 	@### The tracked-file list comes from the HOST, not from inside the container. In a linked
 	@### worktree .git is a file naming an absolute path under the parent checkout, which the
 	@### container never sees, so a git call inside /src cannot answer "is this file tracked" -
-	@### and the lanes author in worktrees. `git ls-tree` at HEAD is the same question asked
-	@### where the answer exists. If the host has no repository the file stays empty and the
-	@### gate reports an exported tree instead of pretending to have checked.
+	@### and the lanes author in worktrees. The subject is the INDEX, not the HEAD commit:
+	@### `git ls-files` is the set the next commit will carry, so a file staged and not yet
+	@### committed is graded. The HEAD tree is what the previous commit checked, and a lane that
+	@### stages then gates would get a green over a tree it had already changed.
+	@### If the host has no repository the file stays empty and the gate reports an exported tree
+	@### instead of pretending to have checked.
+	@### The list is written as `git ls-files -z` writes it: NUL-terminated, with NO `tr`. A path may
+	@### contain a newline, so `tr '\0' '\n'` split one tracked path into two and the gate graded
+	@### neither of them ("204 of 205" over a committed file carrying every forbidden token).
 	@TRACKED=$$(mktemp) && trap 'rm -f "$$TRACKED"' EXIT && \
-		git -c safe.directory='*' ls-tree -r --name-only HEAD > "$$TRACKED" 2>/dev/null || true; \
+		git -c safe.directory='*' ls-files -z 2>/dev/null > "$$TRACKED" || true; \
 		IMG_ID=$$(docker image inspect --format '{{.Id}}' $(BUILDER_TAG)) && \
 		GATE_IMAGE_ID=$$IMG_ID $(DOCKER_RUN) -v "$$TRACKED":/tmp/gate-tracked:ro \
 		-e GATE_IMAGE_ID=$$IMG_ID -e GATE_TRACKED=/tmp/gate-tracked \
