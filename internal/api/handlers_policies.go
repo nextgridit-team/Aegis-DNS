@@ -183,7 +183,7 @@ type policyRevertBody struct {
 // It is a read by declaration — it refreshes derived state and changes nothing a policy owns —
 // so it needs read scope, and the probe itself lives in the service layer.
 func (s *Server) handleTestPolicy(w http.ResponseWriter, r *http.Request) {
-	status, err := s.Services.Policies.TestPolicy(r.Context(), pathID(r))
+	status, err := s.Services.Policies.TestPolicy(r.Context(), pathID(r), r.URL.Query().Get("client_tag"))
 	if err != nil {
 		writeProblem(w, r, err)
 		return

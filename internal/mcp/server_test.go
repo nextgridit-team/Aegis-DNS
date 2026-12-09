@@ -404,7 +404,7 @@ func TestMCPCreateIsVisibleOverREST(t *testing.T) {
 
 	// The REST face over the same app.Services, which is the whole point: two transports, one
 	// service layer, so agreement is a property rather than a coincidence.
-	rest := httptest.NewServer(api.New(f.svcs, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	rest := httptest.NewServer(api.New(f.svcs, slog.New(slog.NewTextHandler(io.Discard, nil)), ToolInfos))
 	t.Cleanup(rest.Close)
 
 	mcpTS := httptest.NewServer(f.server.HTTPHandler())

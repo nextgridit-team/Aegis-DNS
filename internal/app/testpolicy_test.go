@@ -115,7 +115,7 @@ func TestTestPolicyReportsWhatTheProbeObserved(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 
-	status, err := svcs.Policies.TestPolicy(probeCtx(context.Background(), read), created.ID)
+	status, err := svcs.Policies.TestPolicy(probeCtx(context.Background(), read), created.ID, "")
 	if err != nil {
 		t.Fatalf("TestPolicy: %v", err)
 	}
@@ -158,7 +158,7 @@ func TestFailedProbeNeverClaimsABlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	status, err := svcs.Policies.TestPolicy(probeCtx(context.Background(), read), created.ID)
+	status, err := svcs.Policies.TestPolicy(probeCtx(context.Background(), read), created.ID, "")
 	if err != nil {
 		t.Fatalf("TestPolicy: %v", err)
 	}
@@ -180,7 +180,7 @@ func TestNoLiveRuleTableClaimsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	status, err := svcs.Policies.TestPolicy(probeCtx(context.Background(), read), created.ID)
+	status, err := svcs.Policies.TestPolicy(probeCtx(context.Background(), read), created.ID, "")
 	if err != nil {
 		t.Fatalf("TestPolicy: %v", err)
 	}
@@ -210,7 +210,7 @@ func TestAllowPolicyProbeNeverClaimsVerifiedBlocking(t *testing.T) {
 	}
 	before := created.Enforcement.State
 
-	status, err := svcs.Policies.TestPolicy(probeCtx(context.Background(), read), created.ID)
+	status, err := svcs.Policies.TestPolicy(probeCtx(context.Background(), read), created.ID, "")
 	if err != nil {
 		t.Fatalf("TestPolicy: %v", err)
 	}
@@ -249,7 +249,7 @@ func TestNoDataProbeClaimsVerifiedBlocking(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	status, err := svcs.Policies.TestPolicy(probeCtx(context.Background(), read), created.ID)
+	status, err := svcs.Policies.TestPolicy(probeCtx(context.Background(), read), created.ID, "")
 	if err != nil {
 		t.Fatalf("TestPolicy: %v", err)
 	}
@@ -403,7 +403,7 @@ func TestProberAloneStampsVerifiedBlocking(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	status, err := svcs.Policies.TestPolicy(probeCtx(context.Background(), read), created.ID)
+	status, err := svcs.Policies.TestPolicy(probeCtx(context.Background(), read), created.ID, "")
 	if err != nil {
 		t.Fatalf("TestPolicy: %v", err)
 	}
@@ -431,7 +431,7 @@ func TestUnreachableProberReportsFailureAndWritesNothing(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	before := created.Enforcement.State
-	status, err := svcs.Policies.TestPolicy(probeCtx(context.Background(), read), created.ID)
+	status, err := svcs.Policies.TestPolicy(probeCtx(context.Background(), read), created.ID, "")
 	if err != nil {
 		t.Fatalf("TestPolicy returned an error for a probe that could not run: %v", err)
 	}
@@ -542,7 +542,7 @@ func TestAForgedAnswerStampsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	status, err := svcs.Policies.TestPolicy(probeCtx(ctx, read), created.ID)
+	status, err := svcs.Policies.TestPolicy(probeCtx(ctx, read), created.ID, "")
 	if err != nil {
 		t.Fatalf("TestPolicy: %v", err)
 	}
@@ -587,7 +587,7 @@ func TestTheStampedGenerationIsTheOneObserved(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if _, err := svcs.Policies.TestPolicy(probeCtx(context.Background(), read), created.ID); err != nil {
+	if _, err := svcs.Policies.TestPolicy(probeCtx(context.Background(), read), created.ID, ""); err != nil {
 		t.Fatalf("first TestPolicy: %v", err)
 	}
 	first, err := svcs.Policies.GetPolicy(probeCtx(context.Background(), read), created.ID)
@@ -599,7 +599,7 @@ func TestTheStampedGenerationIsTheOneObserved(t *testing.T) {
 	}
 
 	engine.verifications[0].Generation = 12
-	status, err := svcs.Policies.TestPolicy(probeCtx(context.Background(), read), created.ID)
+	status, err := svcs.Policies.TestPolicy(probeCtx(context.Background(), read), created.ID, "")
 	if err != nil {
 		t.Fatalf("second TestPolicy: %v", err)
 	}
@@ -644,7 +644,7 @@ func TestAProbeThatSeesTwoGenerationsStampsNothing(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	before := created.Enforcement
-	status, err := svcs.Policies.TestPolicy(probeCtx(context.Background(), read), created.ID)
+	status, err := svcs.Policies.TestPolicy(probeCtx(context.Background(), read), created.ID, "")
 	if err != nil {
 		t.Fatalf("TestPolicy: %v", err)
 	}
@@ -683,7 +683,7 @@ func TestABlockAtGenerationZeroStampsNothing(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	before := created.Enforcement
-	status, err := svcs.Policies.TestPolicy(probeCtx(context.Background(), read), created.ID)
+	status, err := svcs.Policies.TestPolicy(probeCtx(context.Background(), read), created.ID, "")
 	if err != nil {
 		t.Fatalf("TestPolicy: %v", err)
 	}

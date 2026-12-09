@@ -1,5 +1,5 @@
 {
-  "contract_version": "1.0.71",
+  "contract_version": "1.0.72",
   "routes": [
     {
       "method": "GET",
@@ -175,7 +175,7 @@
         "admin"
       ],
       "public": false,
-      "destructive": true,
+      "destructive": false,
       "conflict_409": true
     },
     {
@@ -232,7 +232,7 @@
         "read"
       ],
       "public": false,
-      "destructive": true
+      "destructive": false
     },
     {
       "method": "GET",

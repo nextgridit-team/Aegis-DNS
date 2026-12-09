@@ -20,6 +20,15 @@ type ExpiredPolicy struct {
 	ID        string
 	Name      string
 	ExpiresAt time.Time
+	// Generation is the generation this policy's enforcement state was last stamped with —
+	// the rule table that was serving it when its deadline passed. policy.expired carries it
+	// so an operator can correlate the expiry with the generation that stopped carrying the
+	// rule; 0 means the policy was never observed in a landed generation.
+	Generation uint64
+	// IncidentID is the incident the temporary policy answered, empty for a policy created
+	// without one. policy.expired carries it so the end of an incident block is attributable
+	// to the incident that opened it.
+	IncidentID string
 	// Announced is true once policy.expired has been put on the bus for this row. The row is
 	// still returned while it is unpublished: the announcement must not repeat, the publication
 	// must.
@@ -36,7 +45,7 @@ func (s *Store) ExpiredPolicies(ctx context.Context, now time.Time) ([]ExpiredPo
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, expires_at, expired_announced_at FROM policies
+		SELECT id, name, expires_at, enforcement_generation, incident_id, expired_announced_at FROM policies
 		WHERE expires_at IS NOT NULL AND expires_at <= ? AND expired_notified_at IS NULL
 		ORDER BY expires_at, id`, formatTime(now))
 	if err != nil {
@@ -48,7 +57,7 @@ func (s *Store) ExpiredPolicies(ctx context.Context, now time.Time) ([]ExpiredPo
 		var p ExpiredPolicy
 		var expires string
 		var announced sql.NullString
-		if err := rows.Scan(&p.ID, &p.Name, &expires, &announced); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &expires, &p.Generation, &p.IncidentID, &announced); err != nil {
 			return nil, fmt.Errorf("storage: expired policies: %w", err)
 		}
 		if p.ExpiresAt, err = parseTime(expires); err != nil {

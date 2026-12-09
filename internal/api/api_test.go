@@ -20,6 +20,7 @@ import (
 	"github.com/nextgridit-team/aegis-dns/internal/events"
 	"github.com/nextgridit-team/aegis-dns/internal/ingest"
 	"github.com/nextgridit-team/aegis-dns/internal/intelligence"
+	"github.com/nextgridit-team/aegis-dns/internal/mcp"
 	"github.com/nextgridit-team/aegis-dns/internal/policy"
 	"github.com/nextgridit-team/aegis-dns/internal/storage"
 )
@@ -91,7 +92,7 @@ func newFixtureFull(t *testing.T, publish, seed bool, capacity int) *fixture {
 	if err != nil {
 		t.Fatalf("services: %v", err)
 	}
-	f := &fixture{server: api.New(svcs, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))),
+	f := &fixture{server: api.New(svcs, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), mcp.ToolInfos),
 		store: store, path: dbPath, app: svcs, tokens: map[string]string{}, bus: bus}
 
 	admin, err := svcs.Auth.IssueToken(ctx, app.TokenRequest{AgentID: "bootstrap", Scopes: []app.Scope{app.ScopeAdmin}})
