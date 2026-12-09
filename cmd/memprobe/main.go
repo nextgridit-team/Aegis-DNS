@@ -35,6 +35,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nextgridit-team/aegis-dns/internal/config"
 	"github.com/nextgridit-team/aegis-dns/internal/ingest"
 	"github.com/nextgridit-team/aegis-dns/internal/intelligence"
 	"github.com/nextgridit-team/aegis-dns/internal/policy"
@@ -161,7 +162,7 @@ func main() {
 	// BuildRules is the real mapping: dedupe by (pattern, match), winner by feed, content-derived
 	// ids (D64). A probe that hand-built []policy.Rule would measure the compiler on a set the
 	// product never produces.
-	rules, _, err := ingest.NewCompiler(st, *dir, "memprobe", nil, nil).BuildRules(ctx)
+	rules, _, err := ingest.NewCompiler(st, *dir, "memprobe", config.ClientIdentity{}, nil).BuildRules(ctx)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "memprobe:", err)
 		os.Exit(1)

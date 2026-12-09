@@ -14,6 +14,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"time"
 
@@ -50,7 +51,53 @@ func WithClock(now func() time.Time) Option {
 // Open opens the database at path. A path of ":memory:" gives each connection its own
 // empty database, so tests that need a shared one use a file in t.TempDir().
 func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
-	db, err := sql.Open("sqlite", "file:"+path+dsnPragmas)
+	return open(ctx, path, "file:"+path+dsnPragmas, opts...)
+}
+
+// OpenReadOnly opens an existing database for reading and nothing else. It is what `store
+// check` uses: a check must not change the file it describes, and an operator's first
+// instinct is to check a backup before trusting it, possibly on a read-only medium.
+//
+// The open states which of two shapes it took:
+//
+//   - When no non-empty `-wal` sits beside the file (a backup made by `VACUUM INTO`, or a
+//     database at rest after a checkpoint), it opens with `immutable=1`. SQLite then reads
+//     only the main file and creates neither `-shm` nor `-wal`; the file's bytes and mtime
+//     are untouched, and a read-only directory is enough.
+//   - When a non-empty `-wal` is present, the log is part of the database and has to be
+//     read, so `immutable=1` would silently ignore it. It opens with `mode=ro` instead:
+//     content is never written, but SQLite may create the `-shm` index beside a log it
+//     reads, so a live log on a read-only directory is refused rather than answered from a
+//     stale snapshot.
+func OpenReadOnly(ctx context.Context, path string) (*Store, error) {
+	dsn := "file:" + path + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)"
+	if !hasLiveLog(path) {
+		dsn += "&immutable=1"
+	}
+	return open(ctx, path, dsn)
+}
+
+// openSnapshot opens a source for the one operation that copies it: VACUUM INTO reads a
+// consistent snapshot through any pending log. It is read-only but not query_only, because
+// VACUUM INTO is refused on a query-only connection; when no log is pending the immutable
+// flag keeps the source file and its directory untouched.
+func openSnapshot(ctx context.Context, path string) (*Store, error) {
+	dsn := "file:" + path + "?mode=ro&_pragma=busy_timeout(5000)"
+	if !hasLiveLog(path) {
+		dsn += "&immutable=1"
+	}
+	return open(ctx, path, dsn)
+}
+
+// hasLiveLog reports whether a non-empty write-ahead log sits beside path. An empty `-wal`
+// holds no frames, so immutable access loses nothing by ignoring it.
+func hasLiveLog(path string) bool {
+	fi, err := os.Stat(path + "-wal")
+	return err == nil && fi.Size() > 0
+}
+
+func open(ctx context.Context, path, dsn string, opts ...Option) (*Store, error) {
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("storage: open %s: %w", path, err)
 	}

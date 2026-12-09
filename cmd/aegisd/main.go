@@ -84,6 +84,15 @@ func run() error {
 			"AF_UNIX datagram socket the resolver answers policy probes on (empty = no verification)")
 		verifyTTL = flag.Duration("verify-timeout", verify.DefaultTimeout,
 			"how long one policy probe may wait for the resolver's answer")
+
+		// The resolver's own configuration file, read here for one reason: its clients[]
+		// bindings are the only description of which client tags exist and which binding id
+		// produces each. Publishing a scoped rule needs that universe, and a second copy of
+		// it in this process's flags would drift from the file the resolver actually binds.
+		// Empty means this deployment describes no client identity, and a scoped request is
+		// then refused with this flag's name rather than accepted and dropped.
+		resolverConfig = flag.String("resolver-config", "",
+			"path to the resolver's configuration file; its clients[] bindings define the client tags a policy may be scoped to (empty = no client scope)")
 	)
 	flag.Parse()
 	if *snapDir == "" {
@@ -109,6 +118,23 @@ func run() error {
 	logger := newLogger(*logLevel)
 	slog.SetDefault(logger)
 
+	// The client vocabulary, read before anything is served and before the store is opened:
+	// a named file that cannot be read, does not parse, or declares no binding is a start-up
+	// failure naming the file, not a refusal an operator meets on every publish.
+	clients := config.ClientIdentity{}
+	if *resolverConfig != "" {
+		loaded, err := config.LoadClientIdentity(*resolverConfig)
+		if err != nil {
+			return fmt.Errorf("-resolver-config: %w", err)
+		}
+		clients = loaded
+		logger.Info("client scope", "resolver_config", *resolverConfig,
+			"tags", fmt.Sprint(clients.Tags()), "bindings", len(clients.IDs()))
+	} else {
+		logger.Info("client scope: none declared (-resolver-config is empty); a policy scoped to a client tag " +
+			"or naming client_ids will be refused")
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -122,7 +148,7 @@ func run() error {
 	}
 
 	now := func() time.Time { return time.Now().UTC() }
-	comp := ingest.NewCompiler(store, *snapDir, *compiler, nil, now)
+	comp := ingest.NewCompiler(store, *snapDir, *compiler, clients, now)
 	fetcher := ingest.NewFetcher(*compiler)
 	syncer := ingest.NewSyncer(store, fetcher, adapterFor, now)
 	manager := auth.NewManager(store, *pepper, now)
@@ -195,6 +221,7 @@ func run() error {
 		ApprovalTTL:        *approvalTTL,
 		Now:                now,
 		CompilerVersion:    *compiler,
+		Clients:            clients,
 		BootstrapLocalOnly: *localBoot,
 		QueryLogDropped:    queryLogDropped,
 		VerifyCounters:     verifyCounters,

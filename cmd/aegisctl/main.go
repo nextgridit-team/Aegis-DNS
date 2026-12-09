@@ -52,6 +52,16 @@ func run(args []string, out, errOut *os.File) int {
 		return exitUsage
 	}
 
+	// The store verbs act on the state file, not on a server. They are dispatched before a
+	// credential is looked for, because the situation they exist for is one where no
+	// credential exists and the daemon is stopped — reading a credentials file first would
+	// make the offline path depend on the online one.
+	if rest[0] == "store" {
+		storeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		return cmdStore(storeCtx, rest[1:], out, errOut)
+	}
+
 	// The credentials file is consulted only when no token was supplied, so a caller with
 	// an explicit token never depends on a file being readable.
 	if g.token == "" {
@@ -149,6 +159,10 @@ Resources:
   drill                           run the incident-response drill against a scratch instance
   status                          engine + generation in one read
   health | ready                  liveness and readiness
+  store check|backup|restore|purge-credentials
+                                  offline: integrity, one consistent copy, putting it back,
+                                  and emptying the credential table, straight against the
+                                  state file with the daemon stopped (no --token, no server)
 
 Global flags:
   --server URL         default http://127.0.0.1:8080 (env AEGIS_URL)

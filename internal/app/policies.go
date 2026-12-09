@@ -134,7 +134,11 @@ func (s *policyService) PreviewPolicy(ctx context.Context, spec policy.PolicySpe
 	if _, err := s.authorize(ctx, op{action: "policy.preview", objectType: "policy", need: ScopeRead}); err != nil {
 		return policy.ImpactPreview{}, err
 	}
-	rules, err := candidateRules(spec)
+	scope, err := s.clientScope(spec.ClientIDs)
+	if err != nil {
+		return policy.ImpactPreview{}, err
+	}
+	rules, err := candidateRules(spec, scope)
 	if err != nil {
 		return policy.ImpactPreview{}, err
 	}
@@ -143,7 +147,7 @@ func (s *policyService) PreviewPolicy(ctx context.Context, spec policy.PolicySpe
 		Compiler:   s.deps.CompilerVersion,
 		CompiledAt: s.now(),
 		Rules:      rules,
-		Tags:       s.deps.ClientTags,
+		Tags:       s.deps.Clients.Tags(),
 	})
 	if err != nil {
 		return policy.ImpactPreview{}, Invalid("rules", err.Error())
@@ -280,6 +284,13 @@ func (s *policyService) CreatePolicy(ctx context.Context, spec policy.PolicySpec
 			audit.OutcomeFailed, err.Error())
 		return policy.Policy{}, fromPolicyError(err)
 	}
+	// The scope gate runs before the write, so a client_ids list that cannot be resolved is
+	// refused instead of stored and compiled as "every client".
+	if _, err := s.clientScope(spec.ClientIDs); err != nil {
+		_ = s.auditResult(ctx, p, op{action: "policy.create", objectType: "policy", objectID: spec.Name, need: ScopeAdmin},
+			audit.OutcomeFailed, err.Error())
+		return policy.Policy{}, err
+	}
 	// The active-name rule: a name must identify at most one ACTIVE policy. An agent operating by name
 	// (which the MCP tools encourage) must never face an ambiguous name. Soft-deleted and
 	// expired policies are not active, so they do not reserve theirs.
@@ -354,6 +365,13 @@ func (s *policyService) CreateTemporary(ctx context.Context, spec policy.TempPol
 	if err := spec.Validate(); err != nil {
 		_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, err.Error())
 		return policy.Policy{}, fromPolicyError(err)
+	}
+	// Same scope gate as the permanent path: the fast path is exactly where a responder
+	// narrows a block to the client that is causing the incident, so an unresolvable
+	// client_ids here must not become a block on everyone.
+	if _, err := s.clientScope(spec.ClientIDs); err != nil {
+		_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, err.Error())
+		return policy.Policy{}, err
 	}
 	if spec.TTL <= 0 {
 		_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, "ttl must be positive")
@@ -434,6 +452,13 @@ func (s *policyService) UpdatePolicy(ctx context.Context, id string, spec policy
 	}
 	if err := spec.Validate(); err != nil {
 		return policy.Policy{}, fromPolicyError(err)
+	}
+	// An update can introduce, change or clear client_ids, so it passes the same gate a
+	// create does: a scope that names nothing must not be written over the live policy.
+	if _, err := s.clientScope(spec.ClientIDs); err != nil {
+		_ = s.auditResult(ctx, p, op{action: "policy.update", objectType: "policy", objectID: id, need: ScopeAdmin},
+			audit.OutcomeFailed, err.Error())
+		return policy.Policy{}, err
 	}
 	row, err := s.deps.Policies.GetPolicy(ctx, id)
 	if errors.Is(err, storage.ErrNoSuchPolicy) {
@@ -796,8 +821,10 @@ func (s *policyService) DeletePolicy(ctx context.Context, id string) error {
 
 // candidateRules normalises an authoring body into compiled-form rules, without IDs: the
 // compiler derives those. It is shared by preview and create so a preview evaluates exactly
-// the rule shape a create would publish.
-func candidateRules(spec policy.PolicySpec) ([]policy.Rule, error) {
+// the rule shape a create would publish. scope is the policy-level client scope already
+// resolved to tags (empty when the policy declares none); it is applied before the rule ID is
+// derived, because the ID is a digest over the rule including its client tags.
+func candidateRules(spec policy.PolicySpec, scope []string) ([]policy.Rule, error) {
 	if spec.Name == "" {
 		return nil, Invalid("name", "name is required")
 	}
@@ -816,6 +843,13 @@ func candidateRules(spec policy.PolicySpec) ([]policy.Rule, error) {
 		if r.Priority == 0 {
 			r.Priority = spec.Priority
 		}
+		if err := policy.RestrictClients(&r, scope); err != nil {
+			var ve *policy.ValueError
+			if errors.As(err, &ve) {
+				return nil, Invalid("rules["+strconv.Itoa(i)+"].clients", ve.Reason)
+			}
+			return nil, Invalid("rules["+strconv.Itoa(i)+"].clients", err.Error())
+		}
 		id, err := policy.RuleID(r)
 		if err != nil {
 			return nil, Invalid("rules["+strconv.Itoa(i)+"]", err.Error())
@@ -827,6 +861,31 @@ func candidateRules(spec policy.PolicySpec) ([]policy.Rule, error) {
 		return nil, Invalid("rules", "at least one rule is required")
 	}
 	return out, nil
+}
+
+// clientScope resolves a policy's client_ids into the tags its rules compile to. It is the
+// gate both create paths and the preview pass through, so a scope can never be accepted on
+// one face and ignored on another.
+//
+// A deployment with no client vocabulary refuses a scoped request and says which flag
+// supplies one; an id no binding declares is refused naming the id and the ids that do
+// exist. Neither is ever stored and dropped: a block whose scope was silently discarded
+// applies to every client, which is the more dangerous of the two failures.
+func (s *policyService) clientScope(ids []string) ([]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if !s.deps.Clients.Declared() {
+		return nil, Invalid("client_ids",
+			"this deployment describes no client identity, so client_ids cannot be resolved to a client tag "+
+				"and a scoped policy would apply to every client; start aegisd with -resolver-config pointing at "+
+				"the resolver's configuration file")
+	}
+	tags, err := s.deps.Clients.TagsForIDs(ids)
+	if err != nil {
+		return nil, Invalid("client_ids", err.Error())
+	}
+	return tags, nil
 }
 
 func mustRulesJSON(rules []policy.Rule) string {

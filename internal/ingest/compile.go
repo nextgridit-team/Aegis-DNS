@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/nextgridit-team/aegis-dns/internal/config"
 	"github.com/nextgridit-team/aegis-dns/internal/policy"
 	"github.com/nextgridit-team/aegis-dns/internal/storage"
 )
@@ -33,25 +35,29 @@ type SourceRef struct {
 // It lives here rather than in internal/policy because it reads storage; the boundary test
 // keeps this package out of the shipped binary, so the compiler cannot reach the answer path.
 type Compiler struct {
-	store    *storage.Store
-	dir      string
-	compiler string   // semver of this writer, equal to the envelope's and the set's
-	tags     []string // the config's client-tag universe, never a feed's vocabulary
+	store *storage.Store
+	dir   string
+	// compiler is the semver of this writer, equal to the envelope's and the set's.
+	compiler string
+	// clients is the resolver's client vocabulary, read from the resolver's own config file:
+	// the tags it answers sources with, and the binding ids a policy's client_ids resolve
+	// through. One file, so the universe a policy is compiled against is the universe the
+	// data plane actually produces.
+	clients  config.ClientIdentity
+	tags     []string // clients.Tags(), sorted
 	now      func() time.Time
 	maxBytes int64
 }
 
-// NewCompiler wires a compiler. tags is the distinct tag set the config's clients[] bindings
-// produce (D38(c)): a rule scoped to a tag outside it is a compile error, so passing an empty
-// set here refuses every scoped rule rather than building per-tag indexes nothing can resolve.
-// Feeds contribute no tags in M2 — every rule this compiler builds is unscoped.
-func NewCompiler(store *storage.Store, dir, compiler string, tags []string, now func() time.Time) *Compiler {
+// NewCompiler wires a compiler. clients is the client identity the resolver's config file
+// declares (D38(c)): a rule scoped to a tag outside it is a compile error, so passing an
+// empty identity here refuses every scoped rule rather than building per-tag indexes nothing
+// can resolve. Feeds contribute no tags in M2 — every rule a feed builds is unscoped.
+func NewCompiler(store *storage.Store, dir, compiler string, clients config.ClientIdentity, now func() time.Time) *Compiler {
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
 	}
-	sorted := append([]string(nil), tags...)
-	sort.Strings(sorted)
-	return &Compiler{store: store, dir: dir, compiler: compiler, tags: sorted, now: now, maxBytes: 256 << 20}
+	return &Compiler{store: store, dir: dir, compiler: compiler, clients: clients, tags: clients.Tags(), now: now, maxBytes: 256 << 20}
 }
 
 // CompileResult reports what a compile did.
@@ -149,6 +155,14 @@ func (c *Compiler) BuildRules(ctx context.Context) ([]policy.Rule, []SourceRef, 
 		if err := json.Unmarshal([]byte(p.RulesJSON), &authored); err != nil {
 			return nil, nil, fmt.Errorf("ingest: policy %q: decode rules: %w", p.ID, err)
 		}
+		// The policy-level scope is applied HERE, not when the policy was written: a row
+		// stored before this compiler existed, a revert that restored an old body, and an
+		// authored one all reach the data plane through this function, and a scope expanded
+		// only at authoring time would silently disappear on the other two paths.
+		scope, err := c.policyScope(p)
+		if err != nil {
+			return nil, nil, err
+		}
 		for _, r := range authored {
 			r.ID = ""
 			r.Source = policy.SourceManual
@@ -158,6 +172,9 @@ func (c *Compiler) BuildRules(ctx context.Context) ([]policy.Rule, []SourceRef, 
 			}
 			if r.Match == 0 {
 				return nil, nil, fmt.Errorf("ingest: policy %q rule %q has no match type", p.ID, r.Pattern)
+			}
+			if err := policy.RestrictClients(&r, scope); err != nil {
+				return nil, nil, fmt.Errorf("ingest: policy %q rule %q: %w", p.ID, r.Pattern, err)
 			}
 			id, err := ruleID(r)
 			if err != nil {
@@ -216,6 +233,27 @@ func (c *Compiler) BuildRules(ctx context.Context) ([]policy.Rule, []SourceRef, 
 		sources = append(sources, ref)
 	}
 	return rules, sources, nil
+}
+
+// policyScope resolves a stored policy's client_ids through the resolver's bindings into the
+// tags its rules compile to. An id no binding declares is an error naming the policy and the
+// id: the alternative — dropping the unknown part of a scope — would widen the policy to
+// every client, which is worse than refusing to publish.
+func (c *Compiler) policyScope(p storage.PolicyRow) ([]string, error) {
+	if strings.TrimSpace(p.ClientIDs) == "" {
+		return nil, nil
+	}
+	var ids []string
+	for _, id := range strings.Split(p.ClientIDs, ",") {
+		if id = strings.TrimSpace(id); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	tags, err := c.clients.TagsForIDs(ids)
+	if err != nil {
+		return nil, fmt.Errorf("ingest: policy %q: client_ids: %w", p.ID, err)
+	}
+	return tags, nil
 }
 
 // ruleID derives a rule's identifier from its own canonical encoding, using policy's encoder

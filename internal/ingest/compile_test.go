@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nextgridit-team/aegis-dns/internal/config"
 	"github.com/nextgridit-team/aegis-dns/internal/dns"
 	"github.com/nextgridit-team/aegis-dns/internal/policy"
 	"github.com/nextgridit-team/aegis-dns/internal/storage"
@@ -33,7 +34,18 @@ func newCompileHarness(t *testing.T) *compileHarness {
 }
 
 func (h *compileHarness) compiler(tags ...string) *Compiler {
-	return NewCompiler(h.store, h.dir, compilerSemver, tags, h.clock.Now)
+	return NewCompiler(h.store, h.dir, compilerSemver, identityFor(tags...), h.clock.Now)
+}
+
+// identityFor builds a client identity whose bindings are one per tag, with the id the tests
+// name it by: binding "c-<tag>" produces <tag>. Tests that need a different id/tag pairing
+// build the bindings themselves.
+func identityFor(tags ...string) config.ClientIdentity {
+	bindings := make([]config.ClientBinding, 0, len(tags))
+	for _, tag := range tags {
+		bindings = append(bindings, config.ClientBinding{ID: "c-" + tag, Tag: tag, Prefixes: []string{"10.0.0.0/8"}})
+	}
+	return config.NewClientIdentity(bindings)
 }
 
 // syncedFeed registers a feed and syncs it from a body, returning the feed.
@@ -697,7 +709,7 @@ func TestSymlinkedPathSharesTheLock(t *testing.T) {
 	if err := os.Symlink(h.dir, link); err != nil {
 		t.Fatalf("symlink: %v", err)
 	}
-	viaLink := NewCompiler(h.store, link, compilerSemver, nil, h.clock.Now)
+	viaLink := NewCompiler(h.store, link, compilerSemver, config.ClientIdentity{}, h.clock.Now)
 
 	// Hold the lock from the real path, then try the alias: it must report busy, not proceed.
 	release, err := h.compiler().lock()

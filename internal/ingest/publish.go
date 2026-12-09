@@ -145,6 +145,12 @@ func (c *Compiler) live(ctx context.Context) (*policy.CompiledSet, uint64, error
 	if err != nil {
 		return nil, 0, fmt.Errorf("ingest: open live loader: %w", err)
 	}
+	// The live set must be read under the same tag universe the engine uses. Without it the
+	// loader refuses any generation carrying a client-scoped rule, Current() falls back to the
+	// last unscoped generation, and the next compile compares the candidate against a set the
+	// engine is not serving — so an expiry that removes a scoped rule compiles to "unchanged"
+	// and the rule is never withdrawn from the data plane.
+	l.SetClientTags(c.tags)
 	l.PollOnce(ctx)
 	set := l.Current()
 	if set == nil || set.Generation == 0 {

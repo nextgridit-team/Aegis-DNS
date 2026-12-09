@@ -34,6 +34,18 @@
       "enabled": true
     }
   ],
+  "clients": [
+    {
+      "id": "example-lan",
+      "tag": "lan",
+      "prefixes": ["192.0.2.0/24"]
+    },
+    {
+      "id": "example-guest",
+      "tag": "guest",
+      "prefixes": ["198.51.100.0/24"]
+    }
+  ],
   "routes": [
     {
       "id": "default",

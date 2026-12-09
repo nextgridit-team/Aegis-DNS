@@ -2,7 +2,9 @@ package dns
 
 import (
 	"context"
+	"net"
 	"net/netip"
+
 	"strings"
 	"testing"
 	"time"
@@ -106,5 +108,72 @@ func TestQueryCarriesTheResolvedTag(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("no query event reached the sink")
+	}
+}
+
+// TestWildcardListenerResolvesMappedPeerToItsTag is the identity contract applied to the
+// address form the shipped listener actually sees.
+//
+// The deployment binds a wildcard address (":53"), so a wildcard UDP/TCP socket reports
+// an IPv4 peer as ::ffff:a.b.c.d. netip.Prefix.Contains is family-strict: a 4-in-6
+// address matches no IPv4 binding, so the tag came back empty for every IPv4 client and
+// a rule scoped to a tag could never fire on a dual-stack resolver. The flag-through
+// fixture of scope_test.go binds 127.0.0.1 explicitly and so cannot catch it.
+func TestWildcardListenerResolvesMappedPeerToItsTag(t *testing.T) {
+	const doc = `{"clients":[{"id":"a","tag":"staff","prefixes":["127.0.0.2"]}]}`
+	idx := mustIndex(t, doc)
+
+	// The unit guard: the same peer address in the form the socket hands us.
+	if got := idx.TagFor(netip.MustParseAddr("::ffff:127.0.0.2")); got != "staff" {
+		t.Errorf("TagFor(::ffff:127.0.0.2) = %q, want staff: a wildcard listener reports IPv4 peers in 4-in-6 form", got)
+	}
+	// A 4-in-6 address no binding contains is still unbound, not accidentally bound.
+	if got := idx.TagFor(netip.MustParseAddr("::ffff:127.0.0.9")); got != "" {
+		t.Errorf("TagFor(::ffff:127.0.0.9) = %q, want empty", got)
+	}
+
+	// The packet path guard: a wildcard listener, a scoped rule, and an IPv4 client the
+	// rule should hit. Both transports, because both sockets are wildcard.
+	set := compileTagged(t, 1, idx.Tags(), blockRule("block-staff", "staffonly.test", "staff"))
+	up := startStubUpstream(t, answeringStub(t))
+	srv, err := NewServer(ServerOptions{
+		Addr: ":0", UDPSize: 4096, MaxInflight: 8, ClientTag: idx.TagFor,
+	}, func() *policy.CompiledSet { return set }, &ClientExchanger{Address: up}, nil)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	addrs, err := srv.Start(context.Background())
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	})
+	for _, a := range addrs {
+		var ip net.IP
+		switch ap := a.(type) {
+		case *net.UDPAddr:
+			ip = ap.IP
+		case *net.TCPAddr:
+			ip = ap.IP
+		}
+		if !ip.IsUnspecified() {
+			t.Fatalf("bind produced a concrete address %v; the fixture did not exercise a wildcard socket", a)
+		}
+	}
+	_, port, err := net.SplitHostPort(addrs[0].String())
+	if err != nil {
+		t.Fatalf("listener address %v: %v", addrs[0], err)
+	}
+	addr := net.JoinHostPort("127.0.0.1", port)
+	for _, network := range []string{"udp", "tcp"} {
+		if resp := queryFrom(t, network, addr, "127.0.0.2", "staffonly.test."); resp.Rcode != mdns.RcodeNameError {
+			t.Errorf("%s from 127.0.0.2 for a staff-scoped name: rcode = %d, want NXDOMAIN", network, resp.Rcode)
+		}
+		if resp := queryFrom(t, network, addr, "127.0.0.9", "staffonly.test."); resp.Rcode != mdns.RcodeSuccess {
+			t.Errorf("%s from an unbound 127.0.0.9: rcode = %d, want success", network, resp.Rcode)
+		}
 	}
 }

@@ -59,10 +59,18 @@ func NewClientIndex(bindings []config.ClientBinding) *ClientIndex {
 }
 
 // TagFor returns the tag bound to addr, or "" when no prefix contains it.
+//
+// The address is unmapped first because the shipped listener binds a wildcard address,
+// and a wildcard UDP/TCP socket on Linux reports an IPv4 peer as the 4-in-6 form
+// (::ffff:a.b.c.d). netip.Prefix.Contains is family-strict, so a 4-in-6 address never
+// matches an IPv4 binding: without this the tag would be empty for every IPv4 client of
+// a dual-stack resolver, and every tag-scoped rule would be inert. Failing quiet here is
+// the one direction the identity contract says must never happen.
 func (c *ClientIndex) TagFor(addr netip.Addr) string {
 	if c == nil || !addr.IsValid() {
 		return ""
 	}
+	addr = addr.Unmap()
 	for _, e := range c.entries {
 		if e.prefix.Contains(addr) {
 			return e.tag
