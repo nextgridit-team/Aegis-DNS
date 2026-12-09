@@ -158,6 +158,82 @@ func TestApplySyncIsIdempotent(t *testing.T) {
 	}
 }
 
+// TestApplySyncAcceptsDuplicateKeysInOneDocument checks that a feed document that repeats a
+// name (a list concatenated from several sources, or the same host listed twice) syncs
+// instead of failing the transaction on the entries primary key. The stored set is the
+// deduplicated one, and the first occurrence in document order is what is kept.
+func TestApplySyncAcceptsDuplicateKeysInOneDocument(t *testing.T) {
+	entry := func(pattern, match, sink string) Entry {
+		return Entry{Pattern: pattern, Match: match, Action: "nxdomain", Sink: sink, SourceSerial: "etag-1"}
+	}
+	large := blocklist(1000)
+	largeWithDup := make([]Entry, 0, len(large)+1)
+	largeWithDup = append(largeWithDup, large[:500]...)
+	largeWithDup = append(largeWithDup, large[499]) // the same key again, mid-list
+	largeWithDup = append(largeWithDup, large[500:]...)
+
+	cases := []struct {
+		name    string
+		entries []Entry
+		want    int    // rows written by the sync
+		stored  int    // rows in entries afterwards
+		sink    string // stored sink, checked only when non-empty
+	}{
+		{
+			name:    "exact duplicate",
+			entries: []Entry{entry("dup.example.com", "exact", "0.0.0.0"), entry("dup.example.com", "exact", "0.0.0.0")},
+			want:    1,
+			stored:  1,
+		},
+		{
+			name:    "same name under two matches",
+			entries: []Entry{entry("both.example.com", "exact", "0.0.0.0"), entry("both.example.com", "subdomains", "")},
+			want:    2,
+			stored:  2,
+		},
+		{
+			name:    "duplicate in the middle of a large list",
+			entries: largeWithDup,
+			want:    1000,
+			stored:  1000,
+		},
+		{
+			name:    "first occurrence wins when the duplicate differs",
+			entries: []Entry{entry("first.example.com", "exact", "0.0.0.0"), entry("first.example.com", "exact", "127.0.0.1")},
+			want:    1,
+			stored:  1,
+			sink:    "0.0.0.0",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := testStore(t)
+			ctx := context.Background()
+			feed := mustFeed(t, s, "dup-"+strings.ReplaceAll(tc.name, " ", "-"))
+			res, err := s.ApplySync(ctx, feed.ID, SyncInput{Digest: "sha256:dup", Entries: tc.entries})
+			if err != nil {
+				t.Fatalf("ApplySync: %v", err)
+			}
+			if res.EntriesWritten != tc.want || res.EntriesDeleted != 0 {
+				t.Fatalf("result = %+v, want %d written and 0 deleted", res, tc.want)
+			}
+			if n := countRows(t, s, `SELECT COUNT(*) FROM entries WHERE feed_id = ?`, feed.ID); n != tc.stored {
+				t.Fatalf("%d entries stored, want %d", n, tc.stored)
+			}
+			if tc.sink != "" {
+				var got string
+				if err := s.DB().QueryRow(`SELECT sink FROM entries WHERE feed_id = ? AND pattern = ? AND match = ?`,
+					feed.ID, tc.entries[0].Pattern, tc.entries[0].Match).Scan(&got); err != nil {
+					t.Fatalf("read stored sink: %v", err)
+				}
+				if got != tc.sink {
+					t.Fatalf("stored sink = %q, want %q (first occurrence wins)", got, tc.sink)
+				}
+			}
+		})
+	}
+}
+
 // TestIncrementalChangesOnlyEditedEntries is proof 2: editing 3 lines of a 1,000-line list
 // changes exactly 3 entries and leaves the other 997 untouched — asserted by the write
 // count and by the untouched rows keeping their original updated_at.

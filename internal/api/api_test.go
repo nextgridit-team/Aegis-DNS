@@ -28,6 +28,7 @@ import (
 type fixture struct {
 	server *api.Server
 	store  *storage.Store
+	path   string // the state file, so a test can lock it from a second connection
 	app    *app.Services
 	tokens map[string]string // scope label -> secret
 	bus    *events.Bus
@@ -61,7 +62,8 @@ func newFixtureOpts(t *testing.T, publish, seed bool) *fixture {
 func newFixtureFull(t *testing.T, publish, seed bool, capacity int) *fixture {
 	t.Helper()
 	ctx := context.Background()
-	store, err := storage.Open(ctx, t.TempDir()+"/aegis.db")
+	dbPath := t.TempDir() + "/aegis.db"
+	store, err := storage.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -90,7 +92,7 @@ func newFixtureFull(t *testing.T, publish, seed bool, capacity int) *fixture {
 		t.Fatalf("services: %v", err)
 	}
 	f := &fixture{server: api.New(svcs, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))),
-		store: store, app: svcs, tokens: map[string]string{}, bus: bus}
+		store: store, path: dbPath, app: svcs, tokens: map[string]string{}, bus: bus}
 
 	admin, err := svcs.Auth.IssueToken(ctx, app.TokenRequest{AgentID: "bootstrap", Scopes: []app.Scope{app.ScopeAdmin}})
 	if err != nil {
@@ -278,6 +280,63 @@ func feedBody(name string) map[string]any {
 		"name": name, "url": "http://127.0.0.1:1/hosts.txt", "dialect": "hosts",
 		"category": "ads", "refresh_every": "24h", "license": "CC0",
 		"terms_url": "https://example.com/terms", "ack_by": "agent:test",
+	}
+}
+
+// TestCreateFeedDialectRegistration pins the registration contract for dialects. A caller
+// that omits the field, or sends the empty string, is stored as hosts - the shape an omitted
+// dialect means - and a spelling an earlier build could store still syncs through the alias,
+// which the adapter tests cover. A dialect this build cannot parse is refused at registration
+// instead of being stored as a feed that can never sync.
+func TestCreateFeedDialectRegistration(t *testing.T) {
+	cases := []struct {
+		name    string
+		mutate  func(map[string]any)
+		status  int
+		dialect string
+	}{
+		{"omitted", func(b map[string]any) { delete(b, "dialect") }, http.StatusCreated, "hosts"},
+		{"empty string", func(b map[string]any) { b["dialect"] = "" }, http.StatusCreated, "hosts"},
+		{"unknown", func(b map[string]any) { b["dialect"] = "csv" }, http.StatusUnprocessableEntity, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			body := feedBody("dialect-" + tc.name)
+			tc.mutate(body)
+			code, raw, _ := f.do(t, http.MethodPost, "/api/v1/feeds", f.tokens["admin"], body)
+			if code != tc.status {
+				t.Fatalf("POST /feeds = %d (%s), want %d", code, truncate(raw), tc.status)
+			}
+			var got struct {
+				ID      string `json:"id"`
+				Dialect string `json:"dialect"`
+			}
+			if tc.status == http.StatusCreated {
+				if err := json.Unmarshal(raw, &got); err != nil {
+					t.Fatalf("decode feed: %v", err)
+				}
+				if got.Dialect != tc.dialect {
+					t.Fatalf("stored dialect = %q, want %q", got.Dialect, tc.dialect)
+				}
+			}
+			feeds, err := f.store.ListFeeds(context.Background())
+			if err != nil {
+				t.Fatalf("ListFeeds: %v", err)
+			}
+			stored := false
+			for _, feed := range feeds {
+				if feed.Name == "dialect-"+tc.name {
+					stored = true
+					if tc.status != http.StatusCreated {
+						t.Fatalf("a refused dialect was still stored: %+v", feed)
+					}
+				}
+			}
+			if stored != (tc.status == http.StatusCreated) {
+				t.Fatalf("feed stored = %v, want %v", stored, tc.status == http.StatusCreated)
+			}
+		})
 	}
 }
 

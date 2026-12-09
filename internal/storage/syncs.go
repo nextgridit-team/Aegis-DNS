@@ -78,6 +78,15 @@ type SyncResult struct {
 // row — an entry whose fields are unchanged is not rewritten, so `updated_at` remains the
 // mark of the last real change. The whole sync is one transaction: a failure part-way
 // leaves the previous entries in place.
+//
+// Duplicate (pattern, match) keys inside one document are accepted, not refused:
+// real-world hosts files repeat a name (a list concatenated from several sources, or one
+// name listed once per upstream), and a sync that rejects a list because it repeats itself
+// would make the source permanently unsyncable. The first occurrence in document order is
+// kept; a later duplicate that disagrees on action/sink/source_serial is ignored, because
+// within one source the earlier statement is the one the list author made first and a
+// stable winner matters more than which copy wins. The compiler already deduplicates rules
+// by (pattern, match) with feed precedence, so this is the same key the store must accept.
 func (s *Store) ApplySync(ctx context.Context, feedID int64, in SyncInput) (SyncResult, error) {
 	if err := s.checkReady(); err != nil {
 		return SyncResult{}, err
@@ -166,10 +175,18 @@ func (s *Store) reconcileEntries(ctx context.Context, tx *sql.Tx, feedID int64, 
 	}
 	_ = rows.Close()
 
+	// Collapse duplicate keys within the document before writing. The stored set is defined
+	// by (pattern, match), so a repeated key is the same row and cannot be inserted twice;
+	// see the comment on ApplySync for why the first occurrence wins.
+	seen := make(map[key]struct{}, len(want))
 	for _, e := range want {
 		k := key{e.Pattern, e.Match}
-		old, seen := existing[k]
-		if seen {
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		old, seenExisting := existing[k]
+		if seenExisting {
 			delete(existing, k)
 			if old.Action == e.Action && old.Sink == e.Sink && old.SourceSerial == e.SourceSerial {
 				// Unchanged: not rewritten, so updated_at keeps marking the last real change.

@@ -58,6 +58,14 @@ func newHarnessWithClients(t *testing.T, bindings []config.ClientBinding) *harne
 // dependency the process under test would not have.
 func newHarnessClients(t *testing.T, clock func() time.Time, clients config.ClientIdentity, tweak func(*app.Deps)) *harness {
 	t.Helper()
+	return newHarnessDeps(t, clock, clients, tweak)
+}
+
+// newHarnessDeps is the builder behind both helpers. tweak may replace one wired seam — a syncer
+// that fails, for instance — before the services are built, which is the only way to reach a
+// condition the store cannot be made to produce from outside.
+func newHarnessDeps(t *testing.T, clock func() time.Time, clients config.ClientIdentity, tweak func(*app.Deps)) *harness {
+	t.Helper()
 	ctx := context.Background()
 	now := clock
 	if now == nil {

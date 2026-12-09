@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nextgridit-team/aegis-dns/internal/config"
 	"github.com/nextgridit-team/aegis-dns/internal/intelligence"
 	"github.com/nextgridit-team/aegis-dns/internal/storage"
 )
@@ -279,6 +281,319 @@ func TestParseFailurePreservesEntries(t *testing.T) {
 	if !strings.Contains(last.Detail, "unparsable") {
 		t.Fatalf("recorded detail = %q, want the parse error", last.Detail)
 	}
+}
+
+// TestPlainTextErrorPageIsRefusedWhole is the hole this grammar exists to close. A proxy that
+// answers a feed URL with an error status rarely answers HTML: 502, 429 and 503 pages are
+// commonly a bare line of text, and a hosts parser that scanned such a line for name-shaped
+// tokens imported "502", "bad" and "gateway" as rules. The next publish then deleted the real
+// blocks, so the fetch that failed destroyed the thing the feed was there to serve.
+//
+// Every body here is prose, not a list: three words, two words, a sentence with a colon, a JSON
+// error object. None is a hosts line, so each must refuse the document — no entries written, no
+// entries deleted, no generation published — and the refusal must say which line it could not
+// read and show what it read, because "the feed is empty" would be a lie about a body that was
+// never empty.
+func TestPlainTextErrorPageIsRefusedWhole(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"plain 502", "502 Bad Gateway\n"},
+		{"plain 429", "429 Too Many Requests\n"},
+		{"plain 503", "Service Unavailable\n"},
+		{"error sentence", "Error: upstream request timed out\n"},
+		{"json error body", `{"error":"502 Bad Gateway"}` + "\n"},
+		{"content-type style page", "Error: the upstream server did not respond in time\nContact the site owner.\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newCompileHarness(t)
+			ctx := context.Background()
+			feed := h.syncedFeed(t, "ads", "0.0.0.0 blocked.test\n0.0.0.0 tracker.test\n")
+			if n := countEntries(t, h.store, feed.ID); n != 2 {
+				t.Fatalf("%d entries after the good body, want 2", n)
+			}
+			first, err := h.compiler().Compile(ctx)
+			if err != nil {
+				t.Fatalf("first Compile: %v", err)
+			}
+			if first.Rules != 2 {
+				t.Fatalf("first compile published %d rules, want 2", first.Rules)
+			}
+
+			body := tc.body
+			srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(body))
+			})
+			feed.URL = srv.URL
+			res, err := h.syncer(srv.URL).Sync(ctx, feed)
+			if err != nil {
+				t.Fatalf("Sync: %v", err)
+			}
+			if res.Outcome != OutcomeParseFailed {
+				t.Fatalf("outcome = %s (%q), want %s: an error page is not a list",
+					res.Outcome, res.Detail, OutcomeParseFailed)
+			}
+			if res.EntriesDeleted != 0 || res.EntriesWritten != 0 {
+				t.Fatalf("entries_deleted=%d entries_written=%d, want 0 and 0: a refused body changes nothing",
+					res.EntriesDeleted, res.EntriesWritten)
+			}
+			if !strings.Contains(res.Detail, "line 1") {
+				t.Fatalf("detail = %q, want it to name the line it could not read", res.Detail)
+			}
+			if quoted := strconv.Quote(strings.SplitN(tc.body, "\n", 2)[0]); !strings.Contains(res.Detail, quoted) {
+				t.Fatalf("detail = %q, want it to quote %s", res.Detail, quoted)
+			}
+			if n := countEntries(t, h.store, feed.ID); n != 2 {
+				t.Fatalf("%d entries after an error page, want the previous 2 preserved", n)
+			}
+
+			second, err := h.compiler().Compile(ctx)
+			if err != nil {
+				t.Fatalf("Compile after the refusal: %v", err)
+			}
+			if !second.Unchanged || second.Generation != first.Generation {
+				t.Fatalf("compile after a refusal = %+v, want unchanged at generation %d: a refused body publishes nothing",
+					second, first.Generation)
+			}
+
+			// A later complete body still syncs: the refusal is a verdict about one response,
+			// not a latch on the feed.
+			body = "0.0.0.0 blocked.test\n"
+			recovered, err := h.syncer(srv.URL).Sync(ctx, feed)
+			if err != nil {
+				t.Fatalf("recovering Sync: %v", err)
+			}
+			if recovered.Outcome != OutcomeOK || recovered.EntryCount != 1 {
+				t.Fatalf("recovering sync = %+v, want ok with 1 entry", recovered)
+			}
+			if n := countEntries(t, h.store, feed.ID); n != 1 {
+				t.Fatalf("%d entries after a complete body, want 1", n)
+			}
+		})
+	}
+}
+
+// TestHTMLBodyIsARefusal is the other half of the markup refusal: a page served as a feed
+// is refused as a parse failure naming the cause, not applied as junk entries and not
+// surfaced as an internal storage error. The previous entries stay.
+func TestHTMLBodyIsARefusal(t *testing.T) {
+	h := newHarness(t)
+	requests := 0
+	srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if requests > 1 {
+			_, _ = w.Write([]byte("<!DOCTYPE html>\n<html><head><title>502 Bad Gateway</title></head>\n" +
+				"<body><h1>502 Bad Gateway</h1><p>upstream did not respond</p></body></html>\n"))
+			return
+		}
+		_, _ = w.Write([]byte(hostsBody))
+	})
+	feed := h.register(t, srv.URL, "ads", time.Hour)
+	syncer := h.syncer(srv.URL)
+	if _, err := syncer.Sync(context.Background(), feed); err != nil {
+		t.Fatalf("first Sync: %v", err)
+	}
+
+	res, err := syncer.Sync(context.Background(), feed)
+	if err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if res.Outcome != OutcomeParseFailed {
+		t.Fatalf("outcome = %s, want %s", res.Outcome, OutcomeParseFailed)
+	}
+	if !strings.Contains(res.Detail, "markup") {
+		t.Fatalf("detail = %q, want it to say the body is markup", res.Detail)
+	}
+	if n := countEntries(t, h.store, feed.ID); n != 2 {
+		t.Fatalf("%d entries after an HTML body, want the previous 2 preserved", n)
+	}
+	last, err := h.store.LastSync(context.Background(), feed.ID)
+	if err != nil {
+		t.Fatalf("LastSync: %v", err)
+	}
+	if last.Outcome != string(OutcomeParseFailed) || !strings.Contains(last.Detail, "markup") {
+		t.Fatalf("recorded sync = %+v, want parse_failed naming markup", last)
+	}
+}
+
+// TestMarkupIsRefusedByFirstToken pins the subject of the refusal to the body's first token
+// rather than a list of known openings. A comment or an element can come before the doctype
+// an allowlist would look for, and an error page need not be a complete document at all.
+// Every shape here is a document served where a feed belongs; none may replace the feed.
+func TestMarkupIsRefusedByFirstToken(t *testing.T) {
+	cases := []struct {
+		name string
+		body []byte
+	}{
+		{"comment before doctype", []byte("<!-- served by edge cache -->\n<!doctype html>\n<html><body>502</body></html>\n")},
+		{"bare element error page", []byte("<div>502 Bad Gateway</div>\n")},
+		{"leading whitespace", []byte("\n	  <body>maintenance</body>\n")},
+		{"UTF-8 BOM then element", append([]byte{0xEF, 0xBB, 0xBF}, []byte("<html><body>login</body></html>\n")...)},
+		{"no-break space then element", []byte("\u00a0<html>\n<body>502 Bad Gateway</body>\ntrap-nbsp.example\n</html>\n")},
+		{"vertical tab then element", []byte("\v<html>\n<body>502 Bad Gateway</body>\ntrap-vtab.example\n</html>\n")},
+		{"form feed then element", []byte("\f<html>\n<body>502 Bad Gateway</body>\ntrap-ff.example\n</html>\n")},
+		{"XML envelope", []byte("<?xml version=\"1.0\"?>\n<hosts><host name=\"x\"/></hosts>\n")},
+		// The three prefixes that used to be refused for the wrong reason. Each is an error page
+		// with one byte stuck in front of it; read as content, that byte made the first token
+		// corrupt, the dialect reported one unreadable line, and the operator was told the feed
+		// was empty. The verdict is markup, because the page is what is there.
+		{"zero-width space then element", []byte("\u200b<html><body>502 Bad Gateway</body></html>\n")},
+		{"NUL then element", []byte("\x00<html><body>503</body></html>\n")},
+		{"cut UTF-8 lead byte then element", []byte("\xe2\x82<html><body>504</body></html>\n")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			var body []byte
+			srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write(body)
+			})
+			feed := h.register(t, srv.URL, "ads", time.Hour)
+			syncer := h.syncer(srv.URL)
+
+			body = []byte(hostsBody)
+			if _, err := syncer.Sync(context.Background(), feed); err != nil {
+				t.Fatalf("first Sync: %v", err)
+			}
+			body = tc.body
+			res, err := syncer.Sync(context.Background(), feed)
+			if err != nil {
+				t.Fatalf("Sync: %v", err)
+			}
+			if res.Outcome != OutcomeParseFailed {
+				t.Fatalf("outcome = %s, want %s", res.Outcome, OutcomeParseFailed)
+			}
+			if !strings.Contains(res.Detail, "markup, not a feed") {
+				t.Fatalf("detail = %q, want it to say the body is markup, not a feed", res.Detail)
+			}
+			if res.EntriesDeleted != 0 {
+				t.Fatalf("entries_deleted = %d, want 0", res.EntriesDeleted)
+			}
+			if n := countEntries(t, h.store, feed.ID); n != 2 {
+				t.Fatalf("%d entries after a markup body, want the previous 2 preserved", n)
+			}
+		})
+	}
+}
+
+// TestTruncatedBodyIsRefusedAndPreservesEntries is the completeness rule. A response cut
+// short — whether its declared Content-Length is never reached or it is a chunked body that
+// ends mid-line — is recorded as truncated, deletes nothing, leaves the previous entries in
+// place, and publishes nothing new. A complete body after it still syncs.
+//
+// The first case is carried by the transport, not by this package: net/http compares the bytes
+// it received against the declared Content-Length and reports the short read as
+// io.ErrUnexpectedEOF, which fetch.go maps to ErrTruncated. That is why there is no separate
+// Content-Length comparison in fetch.go to reach; this case fails at the read, and the detail
+// names the transfer rather than a length.
+func TestTruncatedBodyIsRefusedAndPreservesEntries(t *testing.T) {
+	cases := []struct {
+		name    string
+		respond func(w http.ResponseWriter, r *http.Request, good string)
+		detail  string
+	}{
+		{
+			name: "declared length not met",
+			respond: func(w http.ResponseWriter, r *http.Request, good string) {
+				// The transport refuses to hand back a body shorter than this declaration.
+				w.Header().Set("Content-Length", strconv.Itoa(len(good)+64))
+				_, _ = w.Write([]byte(good[:32]))
+			},
+			detail: "truncated",
+		},
+		{
+			name: "chunked body ends mid-line",
+			respond: func(w http.ResponseWriter, r *http.Request, good string) {
+				// Stop inside the second name, at a byte that is not a line boundary, and
+				// flush so the response is chunked and declares no Content-Length.
+				_, _ = w.Write([]byte(good[:34]))
+				w.(http.Flusher).Flush()
+			},
+			detail: "newline",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			mode := ""
+			srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+				switch mode {
+				case "":
+					_, _ = w.Write([]byte(hostsBody))
+				case "recovered":
+					_, _ = w.Write([]byte(hostsBody + "0.0.0.0 extra.example\n"))
+				default:
+					tc.respond(w, r, hostsBody)
+				}
+			})
+			feed := h.register(t, srv.URL, "ads", time.Hour)
+			syncer := h.syncer(srv.URL)
+			ctx := context.Background()
+			if _, err := syncer.Sync(ctx, feed); err != nil {
+				t.Fatalf("first Sync: %v", err)
+			}
+			compiler := NewCompiler(h.store, t.TempDir(), "0.0.0", config.ClientIdentity{}, h.clock.Now)
+			before, err := compiler.Compile(ctx)
+			if err != nil {
+				t.Fatalf("first Compile: %v", err)
+			}
+			if before.Rules != 2 {
+				t.Fatalf("first generation has %d rules, want 2", before.Rules)
+			}
+
+			mode = tc.name
+			res, err := syncer.Sync(ctx, feed)
+			if err != nil {
+				t.Fatalf("Sync: %v", err)
+			}
+			if res.Outcome != OutcomeTruncated {
+				t.Fatalf("outcome = %s, want %s", res.Outcome, OutcomeTruncated)
+			}
+			if !strings.Contains(res.Detail, tc.detail) {
+				t.Fatalf("detail = %q, want it to mention %q", res.Detail, tc.detail)
+			}
+			if res.EntriesDeleted != 0 {
+				t.Fatalf("entries_deleted = %d, want 0: a fragment must not delete entries", res.EntriesDeleted)
+			}
+			entries, err := h.store.Entries(ctx, feed.ID)
+			if err != nil {
+				t.Fatalf("Entries: %v", err)
+			}
+			if len(entries) != 2 {
+				t.Fatalf("%d entries after a truncated body, want 2", len(entries))
+			}
+			if !hasPattern(entries, "tracker.example.net") {
+				t.Fatalf("the previous entries no longer block tracker.example.net: %+v", entries)
+			}
+			after, err := compiler.Compile(ctx)
+			if err != nil {
+				t.Fatalf("second Compile: %v", err)
+			}
+			if !after.Unchanged || after.Generation != before.Generation {
+				t.Fatalf("generation moved from %d to %d after a truncated body", before.Generation, after.Generation)
+			}
+
+			mode = "recovered"
+			res, err = syncer.Sync(ctx, feed)
+			if err != nil {
+				t.Fatalf("Sync after recovery: %v", err)
+			}
+			if res.Outcome != OutcomeOK || res.EntryCount != 3 {
+				t.Fatalf("a complete body after a truncation = %+v, want ok with 3 entries", res)
+			}
+		})
+	}
+}
+
+func hasPattern(entries []storage.Entry, pattern string) bool {
+	for _, e := range entries {
+		if e.Pattern == pattern {
+			return true
+		}
+	}
+	return false
 }
 
 // TestSizeCapIsEnforcedWhileReading checks the cap is a STREAM limit: the server streams

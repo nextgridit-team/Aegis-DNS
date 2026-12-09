@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 	"time"
 
 	"github.com/nextgridit-team/aegis-dns/internal/app"
+	"github.com/nextgridit-team/aegis-dns/internal/ingest"
+	"github.com/nextgridit-team/aegis-dns/internal/intelligence"
 	"github.com/nextgridit-team/aegis-dns/internal/policy"
 )
 
@@ -359,7 +362,38 @@ func TestOpenAPIStatusesAreReal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reachable feed: %v", err)
 	}
+	// The documented 500 is a sync that could not form a verdict. Produce it the way an operator
+	// meets it: hold the state file's write lock from a second connection past busy_timeout, so
+	// the entry insert fails inside the syncer and the handler has no report to return.
+	locker, err := sql.Open("sqlite", f.path)
+	if err != nil {
+		t.Fatalf("open second connection: %v", err)
+	}
+	lockConn, err := locker.Conn(context.Background())
+	if err != nil {
+		t.Fatalf("locker connection: %v", err)
+	}
+	if _, err := lockConn.ExecContext(context.Background(), "BEGIN EXCLUSIVE"); err != nil {
+		t.Fatalf("take the write lock: %v", err)
+	}
 	code, body, _ := f.do(t, "POST", "/api/v1/feeds/"+good.ID+"/sync", f.tokens["admin"], nil)
+	note("POST", "/api/v1/feeds/{id}/sync", code)
+	if code != http.StatusInternalServerError {
+		t.Fatalf("sync against a locked store = %d (%s), want 500", code, truncate(body))
+	}
+	var problem struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(body, &problem); err != nil || problem.Code != "internal" {
+		t.Fatalf("500 body = %s, want code internal", truncate(body))
+	}
+	if _, err := lockConn.ExecContext(context.Background(), "ROLLBACK"); err != nil {
+		t.Fatalf("release the write lock: %v", err)
+	}
+	_ = lockConn.Close()
+	_ = locker.Close()
+
+	code, body, _ = f.do(t, "POST", "/api/v1/feeds/"+good.ID+"/sync", f.tokens["admin"], nil)
 	note("POST", "/api/v1/feeds/{id}/sync", code)
 	if code != http.StatusOK {
 		t.Fatalf("sync reachable feed = %d (%s)", code, truncate(body))
@@ -428,6 +462,109 @@ func hasRequestBody(doc openAPIDoc, path, method string) bool {
 	}
 	op, ok := generic.Paths[path][strings.ToLower(method)]
 	return ok && op.RequestBody != nil
+}
+
+// TestOpenAPIOutcomeVocabulary proves the published enum and the emitted set are the same list.
+// The outcome is how an operator learns whether a sync wrote, kept or refused; a value the code
+// emits but the schema omits is one a generated client will treat as invalid, and a value the
+// schema lists but nothing emits sends the reader looking for a verdict that never arrives.
+//
+// Order is not part of the contract: a JSON Schema enum is a set, and the published list is
+// already not the order ingest.Outcomes() reads in (the schema leads with `truncated` where the
+// code leaves it until after `refused_empty`). This comparison is therefore a set comparison on
+// purpose — reordering either side is a documentation edit, not a contract break. What is
+// pinned is membership in both directions.
+func TestOpenAPIOutcomeVocabulary(t *testing.T) {
+	doc := loadOpenAPI(t)
+	raw, ok := doc.Components.Schemas["SyncReport"]
+	if !ok {
+		t.Fatal("docs/openapi.json has no SyncReport schema")
+	}
+	var schema struct {
+		Properties map[string]struct {
+			Enum []string `json:"enum"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatalf("SyncReport is not an object schema: %v", err)
+	}
+	outcome, ok := schema.Properties["outcome"]
+	if !ok {
+		t.Fatal("SyncReport has no outcome property")
+	}
+	if len(outcome.Enum) == 0 {
+		t.Fatal("SyncReport.outcome names no values, so a client cannot tell one verdict from another")
+	}
+
+	published := map[string]bool{}
+	for _, v := range outcome.Enum {
+		published[v] = true
+	}
+	emitted := map[string]bool{}
+	for _, v := range ingest.Outcomes() {
+		emitted[v] = true
+		if !published[v] {
+			t.Errorf("the code emits outcome %q but SyncReport.outcome does not list it", v)
+		}
+	}
+	for _, v := range outcome.Enum {
+		if !emitted[v] {
+			t.Errorf("SyncReport.outcome lists %q but the code has no verdict by that name", v)
+		}
+	}
+}
+
+// TestOpenAPIDialectVocabulary ties the published FeedSpec.dialect enum to the formats this
+// build can actually sync. Without it the two lists drift silently: a dialect the code accepts
+// disappears from the document and a generated client stops offering it, or the document offers
+// a name with no adapter behind it, which registers a feed that refuses every sync. The list is
+// read from intelligence.Dialects, the same list the registration rule answers from, so there is
+// one source of truth rather than a retyped copy.
+func TestOpenAPIDialectVocabulary(t *testing.T) {
+	doc := loadOpenAPI(t)
+	raw, ok := doc.Components.Schemas["FeedSpec"]
+	if !ok {
+		t.Fatal("docs/openapi.json has no FeedSpec schema")
+	}
+	var schema struct {
+		Properties map[string]struct {
+			Enum []string `json:"enum"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatalf("FeedSpec is not an object schema: %v", err)
+	}
+	dialect, ok := schema.Properties["dialect"]
+	if !ok {
+		t.Fatal("FeedSpec has no dialect property")
+	}
+	if len(dialect.Enum) == 0 {
+		t.Fatal("FeedSpec.dialect names no values, so a client cannot know which dialects exist")
+	}
+
+	published := map[string]bool{}
+	for _, v := range dialect.Enum {
+		published[v] = true
+	}
+	supported := map[string]bool{}
+	for _, f := range intelligence.Dialects {
+		supported[f] = true
+		if !published[f] {
+			t.Errorf("this build syncs dialect %q but FeedSpec.dialect does not list it", f)
+		}
+	}
+	for _, v := range dialect.Enum {
+		if !supported[v] {
+			t.Errorf("FeedSpec.dialect lists %q but this build has no format by that name", v)
+		}
+	}
+	// The enum must not admit a value the registration rule rejects: a published name that fails
+	// it is a promise the API keeps refusing.
+	for _, v := range dialect.Enum {
+		if !intelligence.Parseable(v) {
+			t.Errorf("FeedSpec.dialect lists %q, but storage.Format(%q).Supported() is false, so a client following the document is refused at registration", v, v)
+		}
+	}
 }
 
 // TestUndeclaredRouteIsProblemJSON is the other half of a closed surface: anything not in

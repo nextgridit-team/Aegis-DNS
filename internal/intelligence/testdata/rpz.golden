@@ -1,3 +1,4 @@
 example.com	exact	nxdomain	-	etag-77	5
 example.org	subdomains	nxdomain	-	etag-77	6
 walled.example.com	exact	nxdomain	walled.example.net	etag-77	7
+local.example.com	exact	nxdomain	10.0.0.9	etag-77	9

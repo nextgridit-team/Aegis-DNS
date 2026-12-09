@@ -4,7 +4,7 @@
     "minus the internal-only paths enumerated in cmd/contractgen/vocab.go",
     "no default exclusion: a path is internal-only only by being named there"
   ],
-  "total": 355,
+  "total": 354,
   "files": {
     ".golangci.yml": {
       "d": 0,
@@ -259,7 +259,7 @@
       "adr": 0
     },
     "internal/ingest/sync.go": {
-      "d": 3,
+      "d": 2,
       "adr": 0
     },
     "internal/ingest/sync_test.go": {
