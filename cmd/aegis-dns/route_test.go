@@ -1,8 +1,7 @@
 package main
 
-// Route selection by client tag (M1.5 criterion 3, D38(b) and D24(c)). These test the
-// selection itself; the binary proof in the coder log shows the same thing on the wire
-// with two upstreams.
+// Route selection by client tag (D38(b) and D24(c)). These test the selection itself; a
+// drill run of the built binary shows the same thing on the wire with two upstreams.
 
 import (
 	"testing"

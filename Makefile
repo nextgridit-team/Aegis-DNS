@@ -1,8 +1,8 @@
 # Aegis DNS — container-first build, test, lint and bench.
 #
 # The gate is what the CONTAINER says, not what the host says. Host `go` and host
-# `golangci-lint` may be newer, older or absent; a host run is not evidence and is
-# not accepted by the review lane. Every target below runs `docker run --rm`
+# `golangci-lint` may be newer, older or absent; a host run is not evidence of what
+# the product does. Every target below runs `docker run --rm`
 # against the pinned builder image with the repo bind-mounted at /src.
 #
 #   make gate     # gofmt + build + vet + test -race + golangci-lint, one container

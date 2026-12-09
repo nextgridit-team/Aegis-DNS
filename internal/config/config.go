@@ -1,7 +1,7 @@
 // Package config holds the two local files the data plane reads. It is a leaf:
 // standard library only. dns imports config, so importing policy, dns, routing,
 // clients or events would close a cycle inside the data plane's own dependency set
-// (service-interfaces.md, "package config").
+// (the contract document, "package config").
 package config
 
 import (
