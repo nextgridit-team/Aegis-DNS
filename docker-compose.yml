@@ -100,6 +100,13 @@ services:
       # Pass-through only: unset in the caller's environment means unset in the container.
       # aegisd reads AEGIS_TOKEN_PEPPER itself (cmd/aegisd -token-pepper default).
       - AEGIS_TOKEN_PEPPER
+      # Retention. Unset means the process defaults: recorded queries are kept for 30 days and
+      # the audit log is never pruned. Setting AEGIS_RETENTION_AUDIT_WINDOW is the only way this
+      # deployment removes audit entries, and the window is validated at start-up.
+      - AEGIS_RETENTION_QUERY_WINDOW
+      - AEGIS_RETENTION_AUDIT_WINDOW
+      - AEGIS_RETENTION_INTERVAL
+      - AEGIS_RETENTION_BATCH
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true

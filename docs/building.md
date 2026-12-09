@@ -176,6 +176,10 @@ surface that says this deployment cannot answer yet, so it stays.
 is the resolver config the image ships and its default upstream is `1.1.1.1:53`; change it before
 you point a network at this deployment if that is not where you want your queries to go.
 
+Retention is a `aegisd` setting, not a resolver one, and the shipped default keeps recorded
+queries for 30 days and the audit log for ever. `docs/runbooks/retention.md` covers the windows,
+what an unset audit window means, and why a pruned audit chain still verifies.
+
 `make compose-smoke` runs the scripted acceptance transcript when that script is present in the
 tree you have. In a public checkout it is not, so the target prints the manual path and exits
 non-zero (2) rather than reporting success for work it did not do: bring up the stack with the
