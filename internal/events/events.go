@@ -43,6 +43,21 @@ const (
 	// The row it describes still reads `active`: expiry is a read filter, not a lifecycle
 	// transition, and `state` has exactly one writer (SetPolicyState).
 	TypePolicyExpired = "policy.expired"
+
+	// TypeRetentionPruned is emitted once per pass that removed rows, per table. The payload
+	// is internal/retention's Payload: the table, the cutoff applied, what it removed, the
+	// oldest row that survived and whether more of the table is due. A pass that found
+	// nothing due emits nothing, so this event means the log moved.
+	TypeRetentionPruned = "retention.pruned"
+
+	// TypeRetentionPruneFailed is emitted when one table's pass refused or failed, with the
+	// target and the reason. The same failure is recorded durably, so a subscriber that
+	// misses the event still finds it in the retention state.
+	TypeRetentionPruneFailed = "retention.prune_failed"
+
+	// TypeRetentionDisabled is emitted once at start-up for a table no window applies to -
+	// in practice the audit log, which is retained unless an operator sets a window for it.
+	TypeRetentionDisabled = "retention.disabled"
 )
 
 // Event is one published fact.

@@ -34,7 +34,15 @@ func newHarness(t *testing.T) *harness {
 // newHarnessAt is newHarness with an injected clock, for expiry and generation-time tests.
 func newHarnessAt(t *testing.T, clock func() time.Time) *harness {
 	t.Helper()
-	return newHarnessClients(t, clock, config.ClientIdentity{})
+	return newHarnessWith(t, clock, nil)
+}
+
+// newHarnessWith is newHarnessAt with a hook for the tests that need one dependency removed - a
+// resolver process holds no retention store, and the status read has to say that rather than
+// answer an empty one.
+func newHarnessWith(t *testing.T, clock func() time.Time, tweak func(*app.Deps)) *harness {
+	t.Helper()
+	return newHarnessClients(t, clock, config.ClientIdentity{}, tweak)
 }
 
 // newHarnessWithClients is newHarness over a deployment that declares client bindings: one
@@ -42,10 +50,13 @@ func newHarnessAt(t *testing.T, clock func() time.Time) *harness {
 // resolver's configuration file.
 func newHarnessWithClients(t *testing.T, bindings []config.ClientBinding) *harness {
 	t.Helper()
-	return newHarnessClients(t, nil, config.NewClientIdentity(bindings))
+	return newHarnessClients(t, nil, config.NewClientIdentity(bindings), nil)
 }
 
-func newHarnessClients(t *testing.T, clock func() time.Time, clients config.ClientIdentity) *harness {
+// newHarnessClients is the one wiring: the injected clock, the client identity both the
+// compiler and the services see, and the optional tweak the retention tests use to remove a
+// dependency the process under test would not have.
+func newHarnessClients(t *testing.T, clock func() time.Time, clients config.ClientIdentity, tweak func(*app.Deps)) *harness {
 	t.Helper()
 	ctx := context.Background()
 	now := clock
@@ -63,16 +74,27 @@ func newHarnessClients(t *testing.T, clock func() time.Time, clients config.Clie
 	dir := t.TempDir()
 	comp := ingest.NewCompiler(store, dir, "0.1.0", clients, now)
 	manager := auth.NewManager(store, "", now)
-	svcs, err := app.New(app.Deps{
+	deps := app.Deps{
 		Feeds: store, Policies: store, Audit: store, Queries: store,
 		Tokens: store, System: store, Publisher: comp, Auth: manager,
 		Syncer:      ingest.NewSyncer(store, ingest.NewFetcher("test"), ingest.NewHostsAdapter, now),
 		Idempotency: store,
 		Approvals:   store,
+		Retention:   store,
+		RetentionPolicy: app.RetentionPolicy{
+			QueryWindow:   24 * time.Hour,
+			AuditWindow:   0,
+			SweepInterval: time.Minute,
+			BatchSize:     100,
+		},
 		ApprovalTTL: time.Hour,
+		Clients:     clients,
 		Now:         now, CompilerVersion: "0.1.0", MaxTempTTL: time.Hour,
-		Clients: clients,
-	})
+	}
+	if tweak != nil {
+		tweak(&deps)
+	}
+	svcs, err := app.New(deps)
 	if err != nil {
 		t.Fatalf("new services: %v", err)
 	}

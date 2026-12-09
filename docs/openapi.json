@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Aegis DNS management API",
-    "version": "1.0.68",
+    "version": "1.0.69",
     "description": "The REST face of the single app.Services layer (ADR-0003, D68(a)). Every route here has exactly one service method behind it, and MCP exposes the same methods."
   },
   "servers": [
@@ -939,6 +939,9 @@
             "additionalProperties": {
               "type": "integer"
             }
+          },
+          "retention": {
+            "$ref": "#/components/schemas/RetentionStatus"
           }
         }
       },
@@ -1152,6 +1155,9 @@
           },
           "checked_at": {
             "type": "string"
+          },
+          "start": {
+            "$ref": "#/components/schemas/ChainStart"
           }
         }
       },
@@ -1433,6 +1439,136 @@
               "null"
             ],
             "format": "date-time"
+          }
+        }
+      },
+      "ChainStart": {
+        "type": "object",
+        "description": "Where the verified chain began. 'genesis' means the check read the chain from its first row; 'anchor' means a prune removed the head and the check verified the surviving rows against the newest prune anchor; 'range' means a bounded check that makes no claim about the chain's head.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "genesis",
+              "anchor",
+              "range"
+            ]
+          },
+          "seq": {
+            "type": "integer",
+            "description": "the newest anchor's seq, for an anchor start"
+          },
+          "hash": {
+            "type": "string",
+            "description": "that anchor's entry hash: the predecessor the first retained row must name"
+          },
+          "pruned_at": {
+            "type": "string"
+          },
+          "rows": {
+            "type": "integer",
+            "description": "how many entries the newest anchor's pass removed"
+          },
+          "anchors": {
+            "type": "integer",
+            "description": "how many anchor links verified"
+          }
+        }
+      },
+      "RetentionStatus": {
+        "type": "object",
+        "description": "The retention policy in effect and what pruning has done to the tables it covers. Absent when the process does not read the retention tables.",
+        "properties": {
+          "policy": {
+            "$ref": "#/components/schemas/RetentionPolicy"
+          },
+          "query_oldest_at": {
+            "type": "string",
+            "description": "the oldest recorded query the table still holds"
+          },
+          "audit_oldest_at": {
+            "type": "string",
+            "description": "the oldest audit entry the chain still holds"
+          },
+          "audit_anchors": {
+            "type": "integer",
+            "description": "how many prune anchors the audit chain carries"
+          },
+          "last_prune": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RetentionPrune"
+            }
+          }
+        }
+      },
+      "RetentionPolicy": {
+        "type": "object",
+        "description": "How long each table is kept. A zero audit_window means the audit log is never pruned; audit_pruned says which of the two a reader is looking at.",
+        "properties": {
+          "query_window": {
+            "type": "integer",
+            "description": "nanoseconds; recorded queries older than this are removed"
+          },
+          "audit_window": {
+            "type": "integer",
+            "description": "nanoseconds; zero means never prune"
+          },
+          "sweep_interval": {
+            "type": "integer",
+            "description": "nanoseconds between prune passes"
+          },
+          "batch_size": {
+            "type": "integer",
+            "description": "most rows one pass removes from one table"
+          },
+          "audit_pruned": {
+            "type": "boolean"
+          }
+        }
+      },
+      "RetentionPrune": {
+        "type": "object",
+        "description": "One recorded prune pass. Rows removed and the oldest row retained are the pass's own report, so a reader can see the boundary that was applied rather than infer it.",
+        "properties": {
+          "target": {
+            "type": "string",
+            "enum": [
+              "query_log",
+              "audit_log"
+            ]
+          },
+          "cutoff": {
+            "type": "string"
+          },
+          "pruned_at": {
+            "type": "string"
+          },
+          "rows_deleted": {
+            "type": "integer"
+          },
+          "oldest_retained_at": {
+            "type": "string"
+          },
+          "more": {
+            "type": "boolean",
+            "description": "true when another pass could remove rows now — the pass hit its batch limit. It is not \"rows exist past the cutoff\": an audit entry behind a retained one is due but blocked by the chain's prefix rule, and is reported as false until the retained entry ages out. Acting on true is safe and acting on false is safe: an extra pass over a table with nothing to remove deletes nothing and records nothing"
+          },
+          "duration_ms": {
+            "type": "integer"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "pruned",
+              "failed"
+            ]
+          },
+          "detail": {
+            "type": "string"
           }
         }
       }

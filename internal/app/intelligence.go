@@ -136,6 +136,9 @@ type PublishStatus struct {
 	// this to tell "stored" from "the engine has it" without guessing.
 	Enforcement       []PolicyEnforcement `json:"enforcement"`
 	EnforcementStates map[string]int      `json:"enforcement_states"`
+	// Retention is the prune policy in effect and what the last pass did. Absent when this
+	// process does not read the retention tables.
+	Retention *RetentionStatus `json:"retention,omitempty"`
 }
 
 // PolicyEnforcement is one policy's derived enforcement state.
@@ -431,6 +434,7 @@ func (s *intelligenceService) PublishStatus(ctx context.Context) (PublishStatus,
 		}
 	}
 	out.Enforcement, out.EnforcementStates = s.enforcementView(ctx)
+	out.Retention = s.retentionStatus(ctx)
 	return out, nil
 }
 

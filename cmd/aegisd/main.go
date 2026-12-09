@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -27,6 +29,7 @@ import (
 	"github.com/nextgridit-team/aegis-dns/internal/mcp"
 	"github.com/nextgridit-team/aegis-dns/internal/querylog"
 	"github.com/nextgridit-team/aegis-dns/internal/querylog/drain"
+	"github.com/nextgridit-team/aegis-dns/internal/retention"
 	"github.com/nextgridit-team/aegis-dns/internal/storage"
 	"github.com/nextgridit-team/aegis-dns/internal/unixgram"
 	"github.com/nextgridit-team/aegis-dns/internal/verify"
@@ -45,6 +48,7 @@ func main() {
 }
 
 func run() error {
+	env := &envReader{}
 	var (
 		addr        = flag.String("addr", "127.0.0.1:8080", "listen address")
 		dbPath      = flag.String("db", "aegis.db", "SQLite database path")
@@ -85,6 +89,25 @@ func run() error {
 		verifyTTL = flag.Duration("verify-timeout", verify.DefaultTimeout,
 			"how long one policy probe may wait for the resolver's answer")
 
+		// Retention. The windows are how long recorded queries and audit entries are kept; an
+		// audit window of zero keeps audit entries for ever, which is the default because
+		// pruning the record of who changed what is an operator's decision. Each flag has an
+		// environment form because the shipped deployment configures the process through the
+		// compose environment, and a flag spelled out in a compose file is a setting an
+		// operator cannot change without editing the file.
+		retentionQueries = flag.Duration("retention-query-window",
+			env.duration("AEGIS_RETENTION_QUERY_WINDOW", retention.DefaultPolicy().QueryWindow),
+			"how long a recorded query is kept (env AEGIS_RETENTION_QUERY_WINDOW)")
+		retentionAudit = flag.Duration("retention-audit-window",
+			env.duration("AEGIS_RETENTION_AUDIT_WINDOW", retention.DefaultPolicy().AuditWindow),
+			"how long an audit entry is kept; 0 never prunes (env AEGIS_RETENTION_AUDIT_WINDOW)")
+		retentionEvery = flag.Duration("retention-interval",
+			env.duration("AEGIS_RETENTION_INTERVAL", retention.DefaultPolicy().SweepInterval),
+			"how often a retention pass runs (env AEGIS_RETENTION_INTERVAL)")
+		retentionBatch = flag.Int("retention-batch",
+			env.integer("AEGIS_RETENTION_BATCH", retention.DefaultPolicy().BatchSize),
+			"most rows one retention pass removes from one table (env AEGIS_RETENTION_BATCH)")
+
 		// The resolver's own configuration file, read here for one reason: its clients[]
 		// bindings are the only description of which client tags exist and which binding id
 		// produces each. Publishing a scoped rule needs that universe, and a second copy of
@@ -94,6 +117,10 @@ func run() error {
 		resolverConfig = flag.String("resolver-config", "",
 			"path to the resolver's configuration file; its clients[] bindings define the client tags a policy may be scoped to (empty = no client scope)")
 	)
+	// A malformed environment value is refused here, before anything is opened or pruned.
+	if err := env.err(); err != nil {
+		return err
+	}
 	flag.Parse()
 	if *snapDir == "" {
 		return fmt.Errorf("-snapshot-dir is required")
@@ -113,6 +140,19 @@ func run() error {
 	}
 	if *verifyTTL <= 0 {
 		return fmt.Errorf("-verify-timeout must be positive, got %s", *verifyTTL)
+	}
+
+	// The retention policy, validated once at start-up. It is refused here rather than on the
+	// first tick: a window that does not apply leaves a table growing, and one applied by
+	// mistake deletes rows nobody agreed to lose.
+	policy := retention.Policy{
+		QueryWindow:   *retentionQueries,
+		AuditWindow:   *retentionAudit,
+		SweepInterval: *retentionEvery,
+		BatchSize:     *retentionBatch,
+	}
+	if err := policy.Validate(); err != nil {
+		return err
 	}
 
 	logger := newLogger(*logLevel)
@@ -204,18 +244,25 @@ func run() error {
 	}
 
 	deps := app.Deps{
-		Feeds:              store,
-		Policies:           store,
-		Audit:              store,
-		Queries:            store,
-		Tokens:             store,
-		System:             store,
-		Publisher:          comp,
-		Syncer:             syncer,
-		Auth:               manager,
-		Bus:                bus,
-		Idempotency:        store,
-		Approvals:          store,
+		Feeds:       store,
+		Policies:    store,
+		Audit:       store,
+		Queries:     store,
+		Tokens:      store,
+		System:      store,
+		Publisher:   comp,
+		Syncer:      syncer,
+		Auth:        manager,
+		Bus:         bus,
+		Idempotency: store,
+		Approvals:   store,
+		Retention:   store,
+		RetentionPolicy: app.RetentionPolicy{
+			QueryWindow:   policy.QueryWindow,
+			AuditWindow:   policy.AuditWindow,
+			SweepInterval: policy.SweepInterval,
+			BatchSize:     policy.BatchSize,
+		},
 		MaxPageSize:        *maxPage,
 		MaxTempTTL:         *maxTemp,
 		ApprovalTTL:        *approvalTTL,
@@ -262,6 +309,15 @@ func run() error {
 		Log:         logger,
 	}
 	go sweeper.Run(ctx)
+
+	// Retention. The policy is validated before the first pass, not on it: a window that would
+	// prune the audit log before the queries it records, or a window of zero on the query log,
+	// is a start-up error naming the setting rather than a prune nobody agreed to.
+	pruner := &retention.Sweeper{Store: store, Bus: bus, Policy: policy, Now: now, Log: logger}
+	if err := pruner.Policy.Validate(); err != nil {
+		return err
+	}
+	go pruner.Run(ctx)
 
 	handler := api.New(services, logger)
 	srv := &http.Server{
@@ -406,3 +462,38 @@ func newLogger(level string) *slog.Logger {
 	}
 	return slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: l}))
 }
+
+// envReader reads settings out of the environment for flag defaults. Flag defaults are
+// evaluated before the arguments are parsed, so a malformed value cannot be returned from where
+// it is read; the reader collects them and run refuses the first one before the store is opened,
+// naming the variable. That ordering matters: a deployment whose audit window failed to parse
+// must not start on the default and prune what the operator meant to keep.
+type envReader struct{ errs []error }
+
+func (e *envReader) duration(name string, def time.Duration) time.Duration {
+	raw := os.Getenv(name)
+	if raw == "" {
+		return def
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		e.errs = append(e.errs, fmt.Errorf("%s %q: %w", name, raw, err))
+		return def
+	}
+	return d
+}
+
+func (e *envReader) integer(name string, def int) int {
+	raw := os.Getenv(name)
+	if raw == "" {
+		return def
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		e.errs = append(e.errs, fmt.Errorf("%s %q: %w", name, raw, err))
+		return def
+	}
+	return n
+}
+
+func (e *envReader) err() error { return errors.Join(e.errs...) }

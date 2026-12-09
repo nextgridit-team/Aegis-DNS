@@ -120,7 +120,13 @@ func ComputeHash(prev Hash, e Entry) Hash {
 // does not match the recomputation, or whose PrevHash does not equal its predecessor's
 // hash; both are a broken chain at the same offset.
 func VerifyChain(entries []Entry) (broken string, intact bool) {
-	var prev Hash
+	return verifyChain("", entries)
+}
+
+// verifyChain is VerifyChain from an arbitrary predecessor: the empty hash for a chain that
+// begins at genesis, an anchor's hash for one that begins after a prune.
+func verifyChain(start Hash, entries []Entry) (broken string, intact bool) {
+	prev := start
 	for _, e := range entries {
 		var wantPrev Hash
 		if e.PrevHash != nil {
@@ -157,13 +163,19 @@ type Page struct {
 }
 
 // ChainCheck is the result of verifying hash continuity over a range.
+//
+// Start names where the verified chain begins, which is the difference between "the log as it
+// stands is intact" and "these rows agree with each other": a chain that begins at a prune
+// says nothing about the entries the prune removed, and a reader that cannot see which one it
+// got cannot tell a whole-chain check from a partial one.
 type ChainCheck struct {
-	From      string `json:"from"`
-	To        string `json:"to"`
-	Entries   int    `json:"entries"`
-	Intact    bool   `json:"intact"`
-	BrokenAt  string `json:"broken_at,omitempty"`
-	CheckedAt string `json:"checked_at"`
+	From      string      `json:"from"`
+	To        string      `json:"to"`
+	Entries   int         `json:"entries"`
+	Intact    bool        `json:"intact"`
+	BrokenAt  string      `json:"broken_at,omitempty"`
+	CheckedAt string      `json:"checked_at"`
+	Start     *ChainStart `json:"start,omitempty"`
 }
 
 // FormatHash renders a hash for an error message.

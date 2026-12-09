@@ -573,6 +573,23 @@ func (s *Store) AppendAudit(ctx context.Context, e audit.Entry) (audit.Entry, er
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return audit.Entry{}, fmt.Errorf("storage: read audit head: %w", err)
 	}
+	if !havePrev {
+		// The table can be empty because a prune removed every row. The chain does not start
+		// over at seq 1 with no predecessor in that case: it continues from the anchor the
+		// prune wrote, which is the row that used to be here. Without this an append after a
+		// full prune would begin a chain the anchor does not describe.
+		var anchorHash string
+		var anchorSeq int64
+		err := tx.QueryRowContext(ctx, `SELECT seq, audit_hash FROM audit_anchors ORDER BY seq DESC LIMIT 1`).
+			Scan(&anchorSeq, &anchorHash)
+		switch {
+		case err == nil:
+			lastSeq, prev, havePrev = anchorSeq, audit.Hash(anchorHash), true
+		case errors.Is(err, sql.ErrNoRows):
+		default:
+			return audit.Entry{}, fmt.Errorf("storage: read audit anchor: %w", err)
+		}
+	}
 	e.Seq = lastSeq + 1
 	if !havePrev {
 		e.PrevHash = nil

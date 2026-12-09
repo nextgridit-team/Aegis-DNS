@@ -138,7 +138,16 @@ func (s *auditService) GetAudit(ctx context.Context, id string) (audit.Entry, er
 	return e, nil
 }
 
-// VerifyChain walks the chain and reports the first broken link.
+// VerifyChain walks the chain and reports the first broken link, and which chain start it
+// verified from.
+//
+// A chain that was pruned begins at an anchor rather than at genesis. Checking it against the
+// empty hash would report every pruned log as broken; taking the first retained row's own
+// prev_hash as the start would report every pruned log as intact, including one whose rows
+// were deleted with no anchor at all. So the check reads the anchors and requires the first
+// retained entry to name the newest anchor's hash, after verifying the anchor chain itself.
+// The answer carries the start it used, because "intact from genesis" and "intact from a
+// prune" are different claims.
 func (s *auditService) VerifyChain(ctx context.Context, from, to string) (audit.ChainCheck, error) {
 	if _, err := s.authorize(ctx, op{action: "audit.verify", objectType: "audit", need: ScopeRead}); err != nil {
 		return audit.ChainCheck{}, err
@@ -147,15 +156,14 @@ func (s *auditService) VerifyChain(ctx context.Context, from, to string) (audit.
 	if err != nil {
 		return audit.ChainCheck{}, Internal(err.Error())
 	}
-	broken, intact := audit.VerifyChain(entries)
 	check := audit.ChainCheck{
 		From:      from,
 		To:        to,
 		Entries:   len(entries),
-		Intact:    intact,
-		BrokenAt:  broken,
 		CheckedAt: s.now().Format(time.RFC3339),
 	}
+	start, broken, intact := s.verifyChainFrom(ctx, entries, from)
+	check.Start, check.BrokenAt, check.Intact = &start, broken, intact
 	if from == "" && len(entries) > 0 {
 		check.From = entries[0].ID
 	}
@@ -163,4 +171,37 @@ func (s *auditService) VerifyChain(ctx context.Context, from, to string) (audit.
 		check.To = entries[len(entries)-1].ID
 	}
 	return check, nil
+}
+
+// verifyChainFrom chooses the claim the check can honestly make. A whole-chain check reads the
+// anchors and verifies from the newest one; a bounded range can only say its rows agree with
+// each other, because the rows before it were not read.
+func (s *auditService) verifyChainFrom(ctx context.Context, entries []audit.Entry, from string) (audit.ChainStart, string, bool) {
+	if from != "" {
+		// The range's first row names a predecessor that is outside the range. Continuity
+		// inside the range is checkable; the link into what came before is not, unless the
+		// predecessor happens to be the pruned prefix's last row.
+		anchors, err := s.deps.Audit.AuditAnchors(ctx)
+		if err != nil {
+			return audit.ChainStart{Kind: "range"}, "", false
+		}
+		if len(entries) == 0 {
+			return audit.ChainStart{Kind: "range"}, "", true
+		}
+		if len(anchors) > 0 && entries[0].PrevHash != nil && *entries[0].PrevHash == anchors[len(anchors)-1].Hash {
+			_, broken, intact := audit.VerifyChainFrom(entries, anchors)
+			return audit.ChainStart{Kind: "range"}, broken, intact
+		}
+		var start audit.Hash
+		if entries[0].PrevHash != nil {
+			start = *entries[0].PrevHash
+		}
+		broken, intact := audit.VerifyChainFromEntries(start, entries)
+		return audit.ChainStart{Kind: "range"}, broken, intact
+	}
+	anchors, err := s.deps.Audit.AuditAnchors(ctx)
+	if err != nil {
+		return audit.ChainStart{Kind: "genesis"}, "", false
+	}
+	return audit.VerifyChainFrom(entries, anchors)
 }
