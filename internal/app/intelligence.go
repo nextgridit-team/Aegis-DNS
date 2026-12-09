@@ -12,6 +12,7 @@ import (
 	"github.com/nextgridit-team/aegis-dns/internal/audit"
 	"github.com/nextgridit-team/aegis-dns/internal/dns"
 	"github.com/nextgridit-team/aegis-dns/internal/ingest"
+	"github.com/nextgridit-team/aegis-dns/internal/intelligence"
 	"github.com/nextgridit-team/aegis-dns/internal/policy"
 	"github.com/nextgridit-team/aegis-dns/internal/storage"
 )
@@ -60,6 +61,10 @@ type Feed struct {
 
 // FeedSpec is the authoring body for a feed. The licence fields are mandatory for any
 // remote URL: a feed that cannot name its terms and an acknowledger is refused.
+//
+// Enabled is accepted so a caller can say "yes, sync it", which is what registration always
+// does. This build cannot pause a feed - there is no route that would resume one - so a spec
+// asking for a paused feed is refused rather than stored as an enabled one.
 type FeedSpec struct {
 	Name         string        `json:"name"`
 	URL          string        `json:"url"`
@@ -202,12 +207,25 @@ func (s *intelligenceService) CreateFeed(ctx context.Context, spec FeedSpec) (Fe
 	if spec.RefreshEvery <= 0 {
 		return Feed{}, Invalid("refresh_every", "must be positive")
 	}
-	if spec.Dialect == "" {
-		spec.Dialect = "auto"
+	// A feed cannot be paused in this build, so a spec asking for one is refused rather than
+	// registered as enabled: a caller (or an agent) that asked for a paused feed and received
+	// a syncing one holds a belief the product does not honour.
+	if spec.Enabled != nil && !*spec.Enabled {
+		return Feed{}, Invalid("enabled",
+			"this build cannot pause a feed: a registered feed always syncs on its refresh interval. "+
+				"Delete the feed to stop it syncing.")
 	}
-	enabled := true
-	if spec.Enabled != nil {
-		enabled = *spec.Enabled
+	// The dialect names the parser the fetched bytes are read with. A value no parser accepts
+	// would be stored and then fail on the first sync, after the caller could have fixed it, so
+	// it is refused here with the field and the shapes this build parses. An omitted dialect is
+	// hosts, the shape a source starts as.
+	if spec.Dialect == "" {
+		spec.Dialect = intelligence.DialectHosts
+	} else if !intelligence.Parseable(spec.Dialect) {
+		return Feed{}, Invalid("dialect", fmt.Sprintf(
+			"dialect %q is not one this build parses; accepted values: %s. "+
+				"Omit the field to use %s.",
+			spec.Dialect, strings.Join(intelligence.Dialects, ", "), intelligence.DialectHosts))
 	}
 	sf, err := s.deps.Feeds.CreateFeed(ctx, storage.NewFeed{
 		Name:         spec.Name,
@@ -224,7 +242,6 @@ func (s *intelligenceService) CreateFeed(ctx context.Context, spec FeedSpec) (Fe
 			audit.OutcomeFailed, err.Error())
 		return Feed{}, fromStoreError(err, "feed", spec.Name)
 	}
-	_ = enabled
 	if err := s.auditResult(ctx, p, op{action: "feed.create", objectType: "feed", objectID: strconv.FormatInt(sf.ID, 10), need: ScopeAdmin},
 		audit.OutcomeAllowed, ""); err != nil {
 		return Feed{}, err
@@ -526,10 +543,24 @@ func (s *intelligenceService) findFeed(ctx context.Context, id string) (storage.
 func fromStoreError(err error, what, id string) error {
 	var lic *storage.LicenseError
 	if errors.As(err, &lic) {
-		return Invalid(lic.Missing(), lic.Error())
+		// The gate's own text names the internal rule that implements it; the caller needs the
+		// field, the source and what the rule is, not the name of the document.
+		return Invalid(lic.Missing(), fmt.Sprintf("feed %q from %s: %s is required before any bytes "+
+			"are fetched; a third-party feed may not be imported without a recorded licence, terms "+
+			"URL and acknowledging operator", lic.FeedName, lic.URL, lic.Missing()))
 	}
 	if errors.Is(err, storage.ErrNoFeed) {
 		return NotFound(what, id)
+	}
+	// A name already in use is the caller's mistake, and the collision is known exactly: say
+	// which name, and what would make the call succeed, instead of repeating the storage
+	// engine's constraint text.
+	if errors.Is(err, storage.ErrFeedNameTaken) {
+		return &Error{
+			Code:   CodeConflict,
+			Detail: "a feed named " + strconv.Quote(id) + " is already registered",
+			Hint:   "delete the feed with that name, or create this one under a different name",
+		}
 	}
 	msg := err.Error()
 	if strings.HasPrefix(msg, "storage: ") && (strings.Contains(msg, "is required") ||

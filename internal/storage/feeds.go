@@ -67,7 +67,7 @@ type LicenseError struct {
 func (e *LicenseError) Error() string {
 	return fmt.Sprintf("storage: feed %q from %s: %s is required before any bytes are fetched; "+
 		"a third-party feed may not be imported without a recorded licence, terms URL and "+
-		"acknowledging operator (ADR-0005 §7)", e.FeedName, e.URL, e.Field)
+		"acknowledging operator", e.FeedName, e.URL, e.Field)
 }
 
 // Field names the missing licence field, for a caller that renders its own message.
@@ -167,6 +167,12 @@ func (s *Store) RegisterFeed(ctx context.Context, n NewFeed, f Fetcher) (Feed, [
 	return feed, body, nil
 }
 
+// ErrFeedNameTaken is returned by CreateFeed when a feed already carries that name. The name
+// is a natural key, so a second feed under it is a collision the caller made: storage names
+// the collision itself instead of handing back the engine's constraint text, which is a fact
+// about this schema rather than about the request.
+var ErrFeedNameTaken = errors.New("storage: feed name already registered")
+
 // CreateFeed validates and stores a feed. Validation is the first statement: a refused feed
 // costs no transaction, no row and no fetch.
 func (s *Store) CreateFeed(ctx context.Context, n NewFeed) (Feed, error) {
@@ -181,14 +187,23 @@ func (s *Store) CreateFeed(ctx context.Context, n NewFeed) (Feed, error) {
 	if strings.TrimSpace(n.AckBy) != "" {
 		ackAt = formatTime(now)
 	}
+	// The INSERT names the one conflict it absorbs - a second feed under the same name - so a
+	// CHECK refusal on the licence columns still surfaces as its own error, and a name
+	// collision is reported by name instead of as a unique-constraint failure.
 	res, err := s.db.ExecContext(ctx, `
 		INSERT INTO feeds (name, format, source_url, license, terms_url, ack_by, ack_at,
 		                   class, enabled, refresh_every, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+		ON CONFLICT(name) DO NOTHING`,
 		n.Name, string(n.Format), n.URL, n.License, n.TermsURL, n.AckBy, ackAt,
 		n.Class, int64(n.RefreshEvery/time.Second), formatTime(now), formatTime(now))
 	if err != nil {
 		return Feed{}, fmt.Errorf("storage: create feed %q: %w", n.Name, err)
+	}
+	if inserted, err := res.RowsAffected(); err != nil {
+		return Feed{}, fmt.Errorf("storage: create feed %q: %w", n.Name, err)
+	} else if inserted == 0 {
+		return Feed{}, fmt.Errorf("storage: create feed %q: %w", n.Name, ErrFeedNameTaken)
 	}
 	id, err := res.LastInsertId()
 	if err != nil {

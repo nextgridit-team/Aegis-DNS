@@ -28,6 +28,7 @@ import (
 
 	"github.com/nextgridit-team/aegis-dns/internal/app"
 	"github.com/nextgridit-team/aegis-dns/internal/audit"
+	"github.com/nextgridit-team/aegis-dns/internal/intelligence"
 	"github.com/nextgridit-team/aegis-dns/internal/policy"
 )
 
@@ -209,9 +210,9 @@ func Catalog() []*tool {
 			Schema: object(map[string]any{
 				"name":          str("Stable feed name, used as provenance in every compiled rule."),
 				"url":           str("Source URL Aegis fetches."),
-				"dialect":       enumOf("Source format.", "hosts", "domains"),
+				"dialect":       enumOf("Source format: the parser the fetched bytes are read with. Omit to use hosts.", intelligence.Dialects...),
 				"category":      str("Category recorded with the feed's rules."),
-				"enabled":       boolProp("Whether the feed is synced by feeds.sync_all. Defaults to true."),
+				"enabled":       boolProp("A registered feed always syncs on its refresh interval; a feed cannot be paused. Omit this or send true. Sending false is refused with 422 - delete the feed to stop it syncing."),
 				"refresh_every": dur("How often the feed should refresh; twice this is the stale threshold."),
 				"license":       str("License the source is distributed under."),
 				"terms_url":     str("Where the source's terms are published."),
