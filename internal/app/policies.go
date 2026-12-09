@@ -252,6 +252,21 @@ func (s *policyService) rulesOf(row storage.PolicyRow) ([]policy.Rule, error) {
 	return rules, err
 }
 
+// toPolicyBlockers lifts the compiler's refusal detail into the transport-neutral shape the
+// service error carries.
+func toPolicyBlockers(blocks []ingest.PolicyBlock) []PolicyBlocker {
+	out := make([]PolicyBlocker, 0, len(blocks))
+	for _, b := range blocks {
+		out = append(out, PolicyBlocker{
+			Kind:  string(b.Kind),
+			ID:    b.ID,
+			Name:  b.Name,
+			Rules: b.Rules,
+		})
+	}
+	return out
+}
+
 // activePolicyNamed returns the active policy carrying name, ignoring excludeID. It reads
 // ActivePolicies - the same set the compiler publishes - so a soft-deleted or expired policy
 // does not reserve its name, and a policy never conflicts with itself.
@@ -596,12 +611,30 @@ func (s *policyService) RevertRuleset(ctx context.Context, generation uint64) (R
 	current, _ := s.deps.Publisher.LatestGeneration(ctx)
 	res, err := s.deps.Publisher.RevertRuleset(ctx, generation)
 	if err != nil {
+		var blocked *ingest.RevertBlockedError
+		if errors.As(err, &blocked) {
+			// A refused rollback is a denial, recorded with the same actor and object as any
+			// other generation.revert outcome so an operator can trace who tried what. The object
+			// is the generation the operator asked for, on both the denial and the success.
+			blockers := toPolicyBlockers(blocked.Sources)
+			if aerr := s.auditResult(ctx, p, op{action: "generation.revert", objectType: "generation", objectID: strconv.FormatUint(generation, 10), need: ScopeAdmin},
+				audit.OutcomeDenied, "refused: "+blockerSummary(blockers)+" would re-apply the removed rules"); aerr != nil {
+				return RevertReport{}, aerr
+			}
+			return RevertReport{}, RevertBlocked(generation, blockers)
+		}
 		if errors.Is(err, ingest.ErrPublishBusy) {
 			return RevertReport{}, Busy("another publication is in progress; retry shortly")
 		}
 		_ = s.auditResult(ctx, p, op{action: "generation.revert", objectType: "generation", objectID: strconv.FormatUint(generation, 10), need: ScopeAdmin},
 			audit.OutcomeFailed, err.Error())
-		return RevertReport{}, NotFound("generation", strconv.FormatUint(generation, 10))
+		if errors.Is(err, ingest.ErrNoGeneration) {
+			return RevertReport{}, NotFound("generation", strconv.FormatUint(generation, 10))
+		}
+		// A store, snapshot-decode or compile failure names something real but unreadable: telling
+		// the caller the generation is absent would be false, so the cause is reported as an
+		// internal failure instead.
+		return RevertReport{}, Internal(err.Error())
 	}
 	report := RevertReport{
 		FromGeneration: current.Generation,
@@ -611,11 +644,23 @@ func (s *policyService) RevertRuleset(ctx context.Context, generation uint64) (R
 	if res.Rules < current.Rules {
 		report.RulesRemoved = current.Rules - res.Rules
 	}
-	if err := s.auditResult(ctx, p, op{action: "generation.revert", objectType: "generation", objectID: strconv.FormatUint(res.Generation, 10), need: ScopeAdmin},
-		audit.OutcomeAllowed, "content from generation "+strconv.FormatUint(generation, 10)); err != nil {
+	// The object names the generation the operator asserted; the reason names the generation
+	// that was actually published, so the two fields carry different facts and neither is
+	// silently the other.
+	if err := s.auditResult(ctx, p, op{action: "generation.revert", objectType: "generation", objectID: strconv.FormatUint(generation, 10), need: ScopeAdmin},
+		audit.OutcomeAllowed, "published generation "+strconv.FormatUint(res.Generation, 10)+" with content from generation "+strconv.FormatUint(generation, 10)); err != nil {
 		return report, err
 	}
 	return report, nil
+}
+
+// blockerSummary names the sources a refusal blames, by kind, for the audit reason.
+func blockerSummary(blockers []PolicyBlocker) string {
+	parts := make([]string, 0, len(blockers))
+	for _, b := range blockers {
+		parts = append(parts, b.Kind+" "+b.ID)
+	}
+	return strings.Join(parts, ", ")
 }
 
 // prober is the live rule table this process can ask. A single-process arrangement sets Engine and

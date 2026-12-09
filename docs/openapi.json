@@ -73,6 +73,40 @@
             "type": "string",
             "description": "What would make the call succeed (M3.5 criterion 4)"
           },
+          "blocked_by": {
+            "type": "array",
+            "description": "Sources a refusal names, with the rules each would restore; present on revert_blocked_by_policy. A source is a policy or a feed.",
+            "items": {
+              "type": "object",
+              "required": [
+                "kind",
+                "id",
+                "name",
+                "rules"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "policy",
+                    "feed"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "rules": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BlockedRule"
+                  }
+                }
+              }
+            }
+          },
           "request_id": {
             "type": "string"
           }
@@ -1347,6 +1381,47 @@
             "description": "Addresses the probe observed. Absent for a policy probe: a probe never contacts an upstream."
           }
         }
+      },
+      "BlockedRule": {
+        "type": "object",
+        "description": "One rule a blocking source would restore, with every field that changes its behaviour. A field that makes the rule differ from the target generation's rule is always present here, so the refusal shows why it was refused.",
+        "required": [
+          "pattern",
+          "match",
+          "action"
+        ],
+        "properties": {
+          "pattern": {
+            "type": "string"
+          },
+          "match": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string",
+            "description": "Classification recorded with the rule. Part of the rule's canonical encoding, so a rule that differs only here is a different rule."
+          },
+          "clients": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "priority": {
+            "type": "integer"
+          },
+          "not_before": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "not_after": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
       }
     }
   },
@@ -1780,6 +1855,7 @@
           },
           "409": {
             "description": "A feed with that name is already registered, or an Idempotency-Key was reused with a different request body, or the previous attempt's outcome is unknown; nothing was re-applied",
+
             "content": {
               "application/json": {
                 "schema": {
@@ -2231,7 +2307,7 @@
             }
           },
           "409": {
-            "description": "Idempotency-Key reused with a different request body, or the previous attempt's outcome is unknown; nothing was re-applied",
+            "description": "Idempotency-Key reused with a different request body, or the previous attempt's outcome is unknown; nothing was re-applied. Also returned with code revert_blocked_by_policy when an active source (a policy or a feed) would compile back rules the target generation lacks: the body's blocked_by names each source, its kind and every rule it would restore, and the revert publishes nothing",
             "content": {
               "application/json": {
                 "schema": {
@@ -2412,7 +2488,7 @@
             "bearerAuth": []
           }
         ],
-        "description": "Create a policy. A body with a ttl and incident_id creates a temporary policy, which is active on creation in any mode — the respond fast path includes enforce, so a responder can block immediately for the TTL (clamped by policy.max_temp_ttl). Without a ttl the policy is permanent; an enforce permanent policy is stored pending_approval until a second admin approves it."
+        "description": "Create a policy. A body with a ttl and incident_id creates a temporary policy, which is active on creation in any mode \u2014 the respond fast path includes enforce, so a responder can block immediately for the TTL (clamped by policy.max_temp_ttl). Without a ttl the policy is permanent; an enforce permanent policy is stored pending_approval until a second admin approves it."
       }
     },
     "/api/v1/policies/preview": {

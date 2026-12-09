@@ -7,9 +7,56 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/nextgridit-team/aegis-dns/internal/policy"
 )
+
+// ErrNoGeneration reports that a revert named a generation the snapshot directory does not
+// hold. It is separate from every other revert failure so a caller can answer "that history
+// does not exist" instead of turning a store or decode failure into a missing generation.
+var ErrNoGeneration = errors.New("ingest: no such generation")
+
+// RevertBlockedError reports a revert the compiler refused because active stored sources still
+// compile rules the target generation does not carry. A policy is one such source; a feed's
+// stored entries are another, and an uncorrected feed re-asserts them on its own schedule. The
+// next ordinary publish would build exactly those rules, so accepting the revert would let that
+// publish silently undo it. It names every blocking source and the rules it would restore.
+type RevertBlockedError struct {
+	Generation uint64
+	Sources    []PolicyBlock
+}
+
+// BlockerKind separates the two things that can hold a rule: a policy an operator authored, or
+// a feed's stored entries.
+type BlockerKind string
+
+const (
+	BlockerPolicy BlockerKind = "policy"
+	BlockerFeed   BlockerKind = "feed"
+)
+
+// PolicyBlock names one blocking source whose rules the target generation lacks. Kind says
+// which remedy applies; ID is the policy id or the feed id as text.
+type PolicyBlock struct {
+	Kind  BlockerKind          `json:"kind"`
+	ID    string               `json:"id"`
+	Name  string               `json:"name"`
+	Rules []policy.BlockedRule `json:"rules"`
+}
+
+// Error names the blocking sources by kind and id, which are the stable handles a caller acts on.
+func (e *RevertBlockedError) Error() string {
+	refs := make([]string, 0, len(e.Sources))
+	for _, b := range e.Sources {
+		refs = append(refs, string(b.Kind)+" "+b.ID)
+	}
+	return fmt.Sprintf("ingest: revert to generation %d refused: %d active %s would re-apply rules "+
+		"the generation does not carry: %s", e.Generation, len(e.Sources),
+		plural(len(e.Sources), "source"), strings.Join(refs, ", "))
+}
 
 // RevertRuleset restores a whole compiled rule set to a prior generation.
 //
@@ -32,7 +79,7 @@ func (c *Compiler) RevertRuleset(ctx context.Context, generation uint64) (Compil
 	body, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return CompileResult{}, fmt.Errorf("ingest: revert to generation %d: no such generation", generation)
+			return CompileResult{}, fmt.Errorf("ingest: revert to generation %d: %w", generation, ErrNoGeneration)
 		}
 		return CompileResult{}, fmt.Errorf("ingest: read generation %d: %w", generation, err)
 	}
@@ -48,6 +95,19 @@ func (c *Compiler) RevertRuleset(ctx context.Context, generation uint64) (Compil
 	if liveGen == 0 {
 		liveGen = generation
 	}
+
+	// A revert rewinds the data plane, not the policy store. Before publishing, ask what the
+	// next ordinary publish would compile from the policies that are active now and refuse if
+	// it would carry a rule this generation does not: that publish would re-apply exactly the
+	// rules the rollback removes, so the revert would last only until somebody published.
+	blocking, err := c.contradictingSources(ctx, file.Set.Rules)
+	if err != nil {
+		return CompileResult{}, err
+	}
+	if len(blocking) > 0 {
+		return CompileResult{}, &RevertBlockedError{Generation: generation, Sources: blocking}
+	}
+
 	next := liveGen + 1
 	set, err := policy.Compile(policy.CompileSpec{
 		Generation: next,
@@ -134,3 +194,129 @@ func (c *Compiler) LatestGeneration(ctx context.Context) (GenerationInfo, error)
 // SnapshotDir reports the directory this compiler publishes into, so the API can render it
 // without a second configuration path.
 func (c *Compiler) SnapshotDir() string { return c.dir }
+
+// contradictingSources returns the active stored sources whose rules the target generation
+// does not carry. A source is a policy or a feed, because a feed's stored entries are what the
+// next publish compiles just as much as a policy's rules are.
+//
+// Attribution is per source, not against the compiled candidate set: two policies that both
+// contribute the same (pattern, match) collapse to one compiled rule, yet revoking only that
+// winner would leave the other to re-apply the rule on the retry. Every source whose own rules
+// are absent from the target is therefore named in one refusal. Two rules are the same rule
+// only when every field that changes its behaviour agrees — scope, priority and time window
+// included — because a publish that applies the same pattern with a different scope is a
+// different rule and would undo the revert too.
+func (c *Compiler) contradictingSources(ctx context.Context, target []policy.Rule) ([]PolicyBlock, error) {
+	groups, err := c.ruleGroups(ctx)
+	if err != nil {
+		return nil, err
+	}
+	carried := make(map[string]struct{}, len(target))
+	for _, r := range target {
+		carried[ruleContentKey(r)] = struct{}{}
+	}
+
+	var blocks []PolicyBlock
+	for i := range groups {
+		g := &groups[i]
+		// A source that carries the same (pattern, match) twice in its own document still
+		// restores one compiled rule for that pair.
+		seen := make(map[string]bool, len(g.rules))
+		var rules []policy.BlockedRule
+		for _, r := range g.rules {
+			dedupe := ruleDedupeKey(r)
+			if seen[dedupe] {
+				continue
+			}
+			seen[dedupe] = true
+			if _, ok := carried[ruleContentKey(r)]; ok {
+				continue
+			}
+			rules = append(rules, blockedRule(r))
+		}
+		if len(rules) == 0 {
+			continue
+		}
+		blocks = append(blocks, PolicyBlock{
+			Kind: blockKind(g), ID: blockID(g), Name: blockName(g),
+			Rules: sortedBlockedRules(rules),
+		})
+	}
+	sort.Slice(blocks, func(i, j int) bool {
+		if blocks[i].Kind != blocks[j].Kind {
+			return blocks[i].Kind < blocks[j].Kind
+		}
+		return blocks[i].ID < blocks[j].ID
+	})
+	return blocks, nil
+}
+
+func blockKind(g *ruleGroup) BlockerKind {
+	if g.feed != nil {
+		return BlockerFeed
+	}
+	return BlockerPolicy
+}
+
+func blockID(g *ruleGroup) string {
+	if g.feed != nil {
+		return strconv.FormatInt(g.feed.ID, 10)
+	}
+	return g.policyID
+}
+
+func blockName(g *ruleGroup) string {
+	if g.feed != nil {
+		return g.feed.Name
+	}
+	return g.policyName
+}
+
+// blockedRule exposes the fields that made the rule a blocker, not only its content tuple. It is
+// policy.BlockedRuleOf so the projection lives with the type it fills.
+func blockedRule(r policy.Rule) policy.BlockedRule { return policy.BlockedRuleOf(r) }
+
+// sortedBlockedRules orders a source's restored rules and removes exact duplicates, so a refusal
+// body does not depend on document order.
+func sortedBlockedRules(rules []policy.BlockedRule) []policy.BlockedRule {
+	out := append([]policy.BlockedRule(nil), rules...)
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.Pattern != b.Pattern {
+			return a.Pattern < b.Pattern
+		}
+		if a.Match != b.Match {
+			return a.Match < b.Match
+		}
+		if a.Action != b.Action {
+			return a.Action < b.Action
+		}
+		if a.Category != b.Category {
+			return a.Category < b.Category
+		}
+		if ca, cb := strings.Join(a.Clients, ","), strings.Join(b.Clients, ","); ca != cb {
+			return ca < cb
+		}
+		return a.Priority < b.Priority
+	})
+	deduped := out[:0]
+	for i, r := range out {
+		if i > 0 && sameBlockedRule(r, out[i-1]) {
+			continue
+		}
+		deduped = append(deduped, r)
+	}
+	return deduped
+}
+
+// sameBlockedRule reports whether two reported rules are the same rule. It compares the same
+// encoding the refusal compared the stored rules by, so a field that made a rule a blocker is
+// also a field that keeps two printed rules apart.
+func sameBlockedRule(a, b policy.BlockedRule) bool {
+	return a.BehaviourKey() == b.BehaviourKey()
+}
+
+// ruleContentKey is the identity a revert compares a rule by. It is policy.RuleBehaviourKey,
+// and a refusal prints the fields that key is built from: the comparison and the report are one
+// list, so a field cannot decide a refusal and then be missing from the rule it prints.
+func ruleContentKey(r policy.Rule) string { return policy.RuleBehaviourKey(r) }

@@ -115,45 +115,30 @@ func (c *Compiler) CompileAndReport(ctx context.Context) error {
 	return res.Refusal()
 }
 
-// BuildRules turns every feed's stored entries into rules.
-//
-// Determinism is the property: rules come out in a stable order derived from their content,
-// never from map iteration, and a rule's ID is a digest of its own canonical encoding rather
-// than a counter or a random value. Two feeds publishing the same (pattern, match) produce ONE
-// rule — never two, never a rejected generation — and Rule.FeedID names the winning feed, the
-// smallest id by lexical order. The losing feed's collapse is counted in its SourceRef.Deduped,
-// so overlap between feeds stays visible.
-func (c *Compiler) BuildRules(ctx context.Context) ([]policy.Rule, []SourceRef, error) {
-	feeds, err := c.store.ListFeeds(context.Background())
-	if err != nil {
-		return nil, nil, err
-	}
-	// Order by feed id as text before anything else, so the first writer of a (pattern, match)
-	// pair is decided by identity and not by query order.
-	sort.Slice(feeds, func(i, j int) bool {
-		return strconv.FormatInt(feeds[i].ID, 10) < strconv.FormatInt(feeds[j].ID, 10)
-	})
-	// The winner rule (D65): the smallest feed id wins a contested (pattern, match), and feed
-	// ids follow REGISTRATION order, not sync order. Because the feeds are already sorted by id,
-	// the first feed to publish a pair is the smallest one, so dedupe is a skip rather than a
-	// replacement and never depends on which feed synced first. Determinism is therefore a
-	// guarantee for one installation with one feed list in any SYNC order; registering the same
-	// feeds in a different order changes their ids and so changes the published hash, by design.
-	seen := make(map[string]struct{})
-	rules := make([]policy.Rule, 0, 1024)
-	var sources []SourceRef
+// ruleGroup is one authoring source's full contribution, in the order the publisher applies
+// it: policies first (an explicit rule wins a contested (pattern, match) over a feed), then
+// feeds by id. It keeps a source's own rules together so a refusal can name every source that
+// would re-apply a rule, including one the current compile happens to shadow.
+type ruleGroup struct {
+	policyID   string
+	policyName string
+	feed       *storage.Feed
+	rules      []policy.Rule
+}
 
-	// Manual policies are compiled first so an operator's explicit rule wins a contested
-	// (pattern, match) over a feed-derived one. A policy row is storage's primitive form;
-	// the rule body is the same canonical policy.Rule the author authored.
+// ruleGroups reads every active policy and every feed's stored entries into one ordered list
+// of sources. BuildRules and the revert guard both read this list, so the rules a publish
+// would write and the rules a refusal says it would write cannot drift apart.
+func (c *Compiler) ruleGroups(ctx context.Context) ([]ruleGroup, error) {
 	policies, err := c.store.ActivePolicies(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
+	groups := make([]ruleGroup, 0, len(policies))
 	for _, p := range policies {
 		var authored []policy.Rule
 		if err := json.Unmarshal([]byte(p.RulesJSON), &authored); err != nil {
-			return nil, nil, fmt.Errorf("ingest: policy %q: decode rules: %w", p.ID, err)
+			return nil, fmt.Errorf("ingest: policy %q: decode rules: %w", p.ID, err)
 		}
 		// The policy-level scope is applied HERE, not when the policy was written: a row
 		// stored before this compiler existed, a revert that restored an old body, and an
@@ -161,8 +146,9 @@ func (c *Compiler) BuildRules(ctx context.Context) ([]policy.Rule, []SourceRef, 
 		// only at authoring time would silently disappear on the other two paths.
 		scope, err := c.policyScope(p)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
+		rules := make([]policy.Rule, 0, len(authored))
 		for _, r := range authored {
 			r.ID = ""
 			r.Source = policy.SourceManual
@@ -171,48 +157,41 @@ func (c *Compiler) BuildRules(ctx context.Context) ([]policy.Rule, []SourceRef, 
 				r.Priority = p.Priority
 			}
 			if r.Match == 0 {
-				return nil, nil, fmt.Errorf("ingest: policy %q rule %q has no match type", p.ID, r.Pattern)
+				return nil, fmt.Errorf("ingest: policy %q rule %q has no match type", p.ID, r.Pattern)
 			}
 			if err := policy.RestrictClients(&r, scope); err != nil {
-				return nil, nil, fmt.Errorf("ingest: policy %q rule %q: %w", p.ID, r.Pattern, err)
+				return nil, fmt.Errorf("ingest: policy %q rule %q: %w", p.ID, r.Pattern, err)
 			}
 			id, err := ruleID(r)
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			r.ID = id
-			key := r.Pattern + "\x00" + r.Match.String()
-			if _, dup := seen[key]; dup {
-				continue
-			}
-			seen[key] = struct{}{}
 			rules = append(rules, r)
 		}
+		groups = append(groups, ruleGroup{policyID: p.ID, policyName: p.Name, rules: rules})
 	}
 
-	for _, feed := range feeds {
+	feeds, err := c.store.ListFeeds(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Order by feed id as text before anything else, so the first writer of a (pattern, match)
+	// pair is decided by identity and not by query order.
+	sort.Slice(feeds, func(i, j int) bool {
+		return strconv.FormatInt(feeds[i].ID, 10) < strconv.FormatInt(feeds[j].ID, 10)
+	})
+	for i := range feeds {
+		feed := &feeds[i]
 		entries, err := c.store.Entries(ctx, feed.ID)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		// A feed that never synced contributes nothing and is not an error (D57).
-		sync, serr := c.store.LastSuccessfulSync(ctx, feed.ID)
-		if serr != nil {
-			sync = storage.SyncRecord{}
-		}
-		ref := SourceRef{FeedID: feed.ID, FeedName: feed.Name, SyncID: sync.ID, Digest: sync.Digest, Entries: len(entries)}
-
+		rules := make([]policy.Rule, 0, len(entries))
 		for _, e := range entries {
 			match, ok := matchType(e.Match)
 			if !ok {
-				return nil, nil, fmt.Errorf("ingest: feed %q entry %q has unknown match %q", feed.Name, e.Pattern, e.Match)
-			}
-			key := e.Pattern + "\x00" + e.Match
-			if _, dup := seen[key]; dup {
-				// Collapsed into the winning feed's rule: counted here so the overlap is visible
-				// in the generation's provenance rather than only in a rule count that looks low.
-				ref.Deduped++
-				continue
+				return nil, fmt.Errorf("ingest: feed %q entry %q has unknown match %q", feed.Name, e.Pattern, e.Match)
 			}
 			rule := policy.Rule{
 				Pattern:  e.Pattern,
@@ -224,11 +203,63 @@ func (c *Compiler) BuildRules(ctx context.Context) ([]policy.Rule, []SourceRef, 
 			}
 			id, err := ruleID(rule)
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			rule.ID = id
-			seen[key] = struct{}{}
 			rules = append(rules, rule)
+		}
+		groups = append(groups, ruleGroup{feed: feed, rules: rules})
+	}
+	return groups, nil
+}
+
+// ruleDedupeKey is the publisher's contest key: one rule per (pattern, match), and the first
+// source in ruleGroups order wins.
+func ruleDedupeKey(r policy.Rule) string { return r.Pattern + "\x00" + r.Match.String() }
+
+// BuildRules turns every feed's stored entries into rules.
+//
+// Determinism is the property: rules come out in a stable order derived from their content,
+// never from map iteration, and a rule's ID is a digest of its own canonical encoding rather
+// than a counter or a random value. Two feeds publishing the same (pattern, match) produce ONE
+// rule — never two, never a rejected generation — and Rule.FeedID names the winning feed, the
+// smallest id by lexical order. The losing feed's collapse is counted in its SourceRef.Deduped,
+// so overlap between feeds stays visible.
+func (c *Compiler) BuildRules(ctx context.Context) ([]policy.Rule, []SourceRef, error) {
+	groups, err := c.ruleGroups(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	seen := make(map[string]struct{})
+	rules := make([]policy.Rule, 0, 1024)
+	var sources []SourceRef
+	for _, g := range groups {
+		if g.feed == nil {
+			for _, r := range g.rules {
+				if _, dup := seen[ruleDedupeKey(r)]; dup {
+					continue
+				}
+				seen[ruleDedupeKey(r)] = struct{}{}
+				rules = append(rules, r)
+			}
+			continue
+		}
+		// A feed that never synced contributes nothing and is not an error (D57).
+		sync, serr := c.store.LastSuccessfulSync(ctx, g.feed.ID)
+		if serr != nil {
+			sync = storage.SyncRecord{}
+		}
+		ref := SourceRef{FeedID: g.feed.ID, FeedName: g.feed.Name, SyncID: sync.ID, Digest: sync.Digest, Entries: len(g.rules)}
+		for _, r := range g.rules {
+			if _, dup := seen[ruleDedupeKey(r)]; dup {
+				// Collapsed into the winning source's rule: counted here so the overlap is
+				// visible in the generation's provenance rather than only in a rule count
+				// that looks low.
+				ref.Deduped++
+				continue
+			}
+			seen[ruleDedupeKey(r)] = struct{}{}
+			rules = append(rules, r)
 		}
 		sources = append(sources, ref)
 	}

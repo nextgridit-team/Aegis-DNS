@@ -15,6 +15,7 @@ const (
 	dirScopeMismatch  = "scope-mismatch"
 	dirPublicMismatch = "public-mismatch"
 	dirDestructive    = "destructive-mismatch"
+	dirConflictStatus = "conflict-status-mismatch"
 )
 
 // routeSpec is the served side of the comparison: what the router declares. Scope and Public
@@ -144,6 +145,36 @@ func compareOpenAPIRouteSets(served []routeSpec, declared []openAPIRoute, exempt
 	return out
 }
 
+// compareConflictStatuses checks the one direction the route table's EXTRA STATUS column can
+// support: every route the fixture marks conflict_409 must declare 409 in docs/openapi.json.
+// The column means the name is already held, so a mark the published schema does not declare
+// refuses a name to a reader of the schema who never sees the table.
+//
+// The reverse direction is deliberately absent. Not every declared 409 is a name conflict: a
+// reused Idempotency-Key with a different body is a 409 the contract declares in
+// docs/openapi.json and deliberately leaves blank in the route table, because the operator's
+// remedy is a new key, not another name. Requiring a mark for every declared 409 would force
+// that cause into a column that does not mean it, so this check does not run backwards.
+// TestConflictMarksRefuseDuplicateNames covers what the reverse direction was reaching for: a
+// mark must be backed by a refusal an operator can reproduce, not merely by a schema entry.
+func compareConflictStatuses(fixture []publicRoute, spec map[string]bool) []mismatch {
+	var out []mismatch
+	for _, r := range fixture {
+		if !r.Conflict409 {
+			continue
+		}
+		has, ok := spec[r.Method+" "+r.Path]
+		if !ok {
+			continue // route parity is reported by compareOpenAPIRouteSets
+		}
+		if !has {
+			out = append(out, mismatch{Direction: dirConflictStatus, Method: r.Method, Path: r.Path,
+				Reason: "the route table marks the name-conflict 409 but docs/openapi.json does not declare 409"})
+		}
+	}
+	return out
+}
+
 func canonicalScopes(scopes []string) string {
 	cp := append([]string(nil), scopes...)
 	sort.Strings(cp)
@@ -236,6 +267,42 @@ func TestCompareRouteSets(t *testing.T) {
 			got := formatMismatches(compareRouteSets(c.served, c.listed, c.exemptions))
 			if got != c.want {
 				t.Fatalf("compareRouteSets(%s)\n got: %s\nwant: %s", c.name, got, c.want)
+			}
+		})
+	}
+}
+
+// TestCompareConflictStatuses pins the mark-to-schema direction and pins the ABSENCE of the
+// reverse one: a declared 409 the table leaves blank is not a difference, because the column
+// carries name conflicts and an idempotency conflict is deliberately left blank.
+func TestCompareConflictStatuses(t *testing.T) {
+	yes := publicRoute{Method: "POST", Path: "/api/v1/x", Conflict409: true}
+	no := publicRoute{Method: "POST", Path: "/api/v1/x"}
+	cases := []struct {
+		name    string
+		fixture []publicRoute
+		spec    map[string]bool
+		want    string
+	}{
+		{name: "both declare", fixture: []publicRoute{yes}, spec: map[string]bool{"POST /api/v1/x": true}, want: "[]"},
+		{name: "neither declares", fixture: []publicRoute{no}, spec: map[string]bool{"POST /api/v1/x": false}, want: "[]"},
+		{
+			name:    "spec declares a 409 the table leaves blank (an idempotency conflict)",
+			fixture: []publicRoute{no},
+			spec:    map[string]bool{"POST /api/v1/x": true},
+			want:    "[]",
+		},
+		{
+			name: "fixture marks a name conflict the spec does not declare", fixture: []publicRoute{yes},
+			spec: map[string]bool{"POST /api/v1/x": false},
+			want: "[conflict-status-mismatch POST /api/v1/x: the route table marks the name-conflict 409 but docs/openapi.json does not declare 409]",
+		},
+		{name: "a route only the fixture names is not a status difference", fixture: []publicRoute{yes}, spec: map[string]bool{}, want: "[]"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := formatMismatches(compareConflictStatuses(c.fixture, c.spec)); got != c.want {
+				t.Fatalf("compareConflictStatuses(%s)\n got: %s\nwant: %s", c.name, got, c.want)
 			}
 		})
 	}

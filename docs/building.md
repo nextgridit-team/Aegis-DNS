@@ -38,9 +38,14 @@ document against half of itself. `contractgen -tree-mode` says which role is mis
 
 `docs/public-contract/route-table.json` is generated and normative. Each entry names a method,
 path, minimum scopes, whether the route is public, and whether it is destructive; the file also
-carries the contract version. `make gate` compares it with the router in both directions and with
-`docs/openapi.json` in both directions, and requires scopes, public and destructive to agree for
-every matched route. A route that exists on only one side fails the gate.
+carries the contract version. `make gate` compares it with the router in both directions, and
+compares its route set with `docs/openapi.json` in both directions, requiring scopes, public and
+destructive to agree for every matched route. A route that exists on only one side fails the gate.
+The conflict status the table records is compared one way, because the column means the name is
+already held: a route the table marks must declare 409 in `docs/openapi.json`, while a 409 with
+another cause — a reused idempotency key — is declared in the schema and deliberately left blank
+in the table. A marked route is also driven over the live surface, so the mark is backed by a
+refusal an operator can reproduce.
 
 In an internal checkout, `make contract-fixture` regenerates both public fixtures from the contract
 sources and the gate fails if either committed fixture differs from a fresh generation. The mode is

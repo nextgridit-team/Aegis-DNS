@@ -356,7 +356,13 @@ func (f *fixture) fixtureFor(t *testing.T, pattern, method string) routeFixture 
 	case "/api/v1/policies/preview":
 		return routeFixture{path: pattern, body: policyBody("preview"), status: 200}
 	case "/api/v1/publish/revert":
-		return routeFixture{path: pattern, body: map[string]any{"generation": 1, "confirm": true}, status: 200}
+		// Revert to the generation the policy store currently agrees with: with active policies
+		// that would compile back anything the target lacks, this route refuses on purpose.
+		status, err := f.app.Intelligence.PublishStatus(f.adminCtx())
+		if err != nil {
+			t.Fatalf("publish status: %v", err)
+		}
+		return routeFixture{path: pattern, body: map[string]any{"generation": status.Generation, "confirm": true}, status: 200}
 	case "/api/v1/queries/{id}":
 		return routeFixture{path: fmt.Sprintf("/api/v1/queries/%d", f.query), status: 200}
 	case "/api/v1/events":

@@ -388,6 +388,100 @@ expiry the probe observes the resolver allowing the name, which the report print
 `enforcement=failed` with the engine's own detail — and `policy.expired` appears **exactly once**
 in the bounded backlog (`?follow=0`). **Reversal:** this phase *is* the reversal.
 
+### c4 — a revert rolls back the data plane, and it can refuse
+
+The drill does not run this phase, because revert is admin-only and the drill stays inside the
+responder's authority. A ruleset revert republishes the compiled set of an earlier generation as
+a new generation. It
+does not touch the policy objects: a policy you created before the rollback is still there,
+still active, and still compiled by the next ordinary publish. Feed entries behave the same way:
+a feed's stored rules are compiled by the next publish whether or not you authored them. That is
+the limit worth knowing before you reach for `--revert`: if an active policy **or feed** would
+compile back a rule the target generation does not carry, the rollback would last only until the
+next publish, so the product refuses it instead of letting you believe otherwise.
+
+The refusal is a client error you can act on. It is HTTP **409** with `code:
+"revert_blocked_by_policy"`; `blocked_by` names each blocking source by `kind` (`policy` or
+`feed`), `id` and `name`, and lists every rule it would restore with the fields that make the
+rule — pattern, match, action, category, client scope, priority and time window. The field that
+made a rule differ from the target generation's rule is always among them, so a refusal never
+prints a rule that reads the same as the one you already hold. `detail` says so in one
+sentence. Nothing is published and the generation does not move. A refused rollback is also a
+denied `generation.revert` entry in the audit chain, with the same actor and object as a
+successful one: the object is the generation you asked for. A successful entry's `reason` names
+both generations — `published generation 5 with content from generation 4` — so the entry records
+what you asked for (the object) and what was applied (the reason), and a revert whose content
+came from an older generation is visible in the chain as exactly that.
+
+Against the shipped compose stack:
+
+```
+docker compose up -d
+export AEGIS_URL=http://127.0.0.1:8080
+: "${AEGIS_TOKEN:?export AEGIS_TOKEN to an admin-scope token first}"
+curl -sS -X POST "$AEGIS_URL/api/v1/publish/revert" \
+  -H "Authorization: Bearer $AEGIS_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"generation":7,"confirm":true}'
+```
+
+`AEGIS_TOKEN` is the admin-scope token `deploy/bootstrap.sh --token-file <path>` writes (mode
+0600); export it into the shell you paste this into, and every command below reads it from there.
+Nothing in this runbook prints or stores a token. The third line is a guard, not decoration: it
+stops the block while the credential is unset instead of sending an empty one and letting the 401
+read as a refusal.
+
+```
+{"type":"about:blank","title":"conflict","status":409,
+ "detail":"revert to generation 7 refused: policy block-bad-actor (pol_…) would re-apply rules the generation does not carry, so the next publish would undo the rollback",
+ "instance":"/api/v1/publish/revert","code":"revert_blocked_by_policy",
+ "hint":"revoke each named policy with DELETE /api/v1/policies/{id}, then retry the revert; the next publish then cannot restore the removed rules",
+ "blocked_by":[{"kind":"policy","id":"pol_…","name":"block-bad-actor",
+   "rules":[{"pattern":"bad.example.com","match":"subdomains","action":"nxdomain"}]}],
+ "request_id":"req_…"}
+```
+
+A feed-held blocker looks the same except for `kind`, `id` (the feed id) and the remedy:
+
+```
+ "detail":"revert to generation 7 refused: feed block-bad-actor (3) would re-apply rules the generation does not carry, so the next publish would undo the rollback",
+ "hint":"correct each named feed's source document and sync it again with POST /api/v1/feeds/{id}/sync, or unregister the feed with DELETE /api/v1/feeds/{id}; then retry the revert. An uncorrected feed re-asserts its rules when it next syncs.",
+ "blocked_by":[{"kind":"feed","id":"3","name":"block-bad-actor",
+   "rules":[{"pattern":"bad.example.com","match":"subdomains","action":"nxdomain"}]}],
+ "request_id":"req_…"}
+```
+
+The remedy differs by kind:
+
+- **Policy** — revoke every policy the refusal named with `DELETE /api/v1/policies/{id}`, then
+  retry the revert. A revoked policy is not compiled by the next publish, so the removed rule
+  cannot return.
+- **Feed** — remove the pattern from the feed's source document and sync it again with
+  `POST /api/v1/feeds/{id}/sync`, or unregister the feed with `DELETE /api/v1/feeds/{id}`, then
+  retry the revert. A feed keeps re-asserting its stored entries on its own schedule until its
+  source is corrected or the feed is removed.
+
+```
+curl -sS -X DELETE "$AEGIS_URL/api/v1/policies/pol_…" \
+  -H "Authorization: Bearer $AEGIS_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"confirm":true}'
+curl -sS -X POST "$AEGIS_URL/api/v1/publish/revert" \
+  -H "Authorization: Bearer $AEGIS_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"generation":7,"confirm":true}'
+```
+
+Only after the named sources are gone or corrected is an ordinary publish safe: it compiles the
+remaining stored policies and feeds, which no longer contain the removed rules, so it cannot put
+them back. If you revert first and correct later, the revert is still refused — the stored state
+and the target must agree at the moment you ask for the rollback.
+
+The check is point-in-time under the publish lock. A policy committed after that compile is not
+silently applied by the revert; it simply means a later operator publish re-applies that policy.
+
+Retrying the same revert after the sources are fixed succeeds with the same body a revert always
+returns (`from_generation`, `to_generation`, `rules_removed`, `rules_restored`). On the MCP
+face the tool is `rules.revert` and a refusal arrives as a tool error with the same `code` and
+`blocked_by` fields, not as prose.
+
 ### c5 / c2 — the approval gate
 
 ```

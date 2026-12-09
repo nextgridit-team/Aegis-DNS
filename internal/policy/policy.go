@@ -3,6 +3,7 @@ package policy
 import (
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -318,6 +319,90 @@ type RuleRef struct {
 	Pattern string    `json:"pattern"`
 	Match   MatchType `json:"match"`
 	Action  Action    `json:"action"`
+}
+
+// BlockedRule is a rule a refused revert would let a later publish apply, with every field
+// that makes it behave differently from the target generation's rule for the same name.
+// Pattern, match and action alone are not enough: a rule scoped to one client set, given a
+// different priority or category, or carrying a time window is a different rule even when
+// those three fields agree, and a revert that ignores the difference is accepted and then
+// quietly undone. Category counts because it is part of the rule's canonical encoding and so of
+// its content hash: a refusal whose printed rule omitted it would name no difference at all when
+// category is the only thing that differs.
+type BlockedRule struct {
+	Pattern   string     `json:"pattern"`
+	Match     MatchType  `json:"match"`
+	Action    Action     `json:"action"`
+	Category  string     `json:"category,omitempty"`
+	Clients   []string   `json:"clients,omitempty"`
+	Priority  int32      `json:"priority,omitempty"`
+	NotBefore *time.Time `json:"not_before,omitempty"`
+	NotAfter  *time.Time `json:"not_after,omitempty"`
+}
+
+// BlockedRuleOf projects a compiled rule onto the fields a refusal reports. It sits beside the
+// type so a field cannot be added to one and forgotten in the other, and BehaviourKey reads the
+// same projection, so what a refusal compares a rule by and what it prints about it are one
+// list: a field that decides the refusal is a field the operator can see.
+func BlockedRuleOf(r Rule) BlockedRule {
+	out := BlockedRule{
+		Pattern:  r.Pattern,
+		Match:    r.Match,
+		Action:   r.Action,
+		Category: r.Category,
+		Priority: r.Priority,
+		Clients:  append([]string(nil), r.Clients...),
+	}
+	sort.Strings(out.Clients)
+	if !r.NotBefore.IsZero() {
+		t := r.NotBefore.UTC()
+		out.NotBefore = &t
+	}
+	if !r.NotAfter.IsZero() {
+		t := r.NotAfter.UTC()
+		out.NotAfter = &t
+	}
+	return out
+}
+
+// BehaviourKey is the identity of the reported rule: every reported field, in a canonical
+// encoding. Two blocked rules are the same rule only when this is equal.
+func (b BlockedRule) BehaviourKey() string {
+	var notBefore, notAfter time.Time
+	if b.NotBefore != nil {
+		notBefore = *b.NotBefore
+	}
+	if b.NotAfter != nil {
+		notAfter = *b.NotAfter
+	}
+	return behaviourKey(b.Pattern, b.Match, b.Action, b.Category, b.Priority, b.Clients, notBefore, notAfter)
+}
+
+// RuleBehaviourKey is the identity a revert compares a stored rule by, encoded by the same
+// function BehaviourKey uses. Provenance (ID, Source, FeedID, PolicyID) is excluded: it names
+// where a rule came from, not what it does, so a rule that moves between sources without
+// changing behaviour is the same rule.
+func RuleBehaviourKey(r Rule) string {
+	return behaviourKey(r.Pattern, r.Match, r.Action, r.Category, r.Priority, r.Clients, r.NotBefore, r.NotAfter)
+}
+
+// behaviourKey is the one encoding of a rule's behaviour. Both RuleBehaviourKey and
+// BehaviourKey call it, so the comparison and the report cannot disagree about which fields
+// make a rule: adding a field here adds it to both.
+func behaviourKey(pattern string, match MatchType, action Action, category string, priority int32,
+	clients []string, notBefore, notAfter time.Time) string {
+	sorted := append([]string(nil), clients...)
+	sort.Strings(sorted)
+	return strings.Join([]string{
+		pattern,
+		match.String(),
+		action.String(),
+		category,
+		strconv.FormatInt(int64(priority), 10),
+		strings.Join(sorted, ","),
+		notBefore.UTC().Format(time.RFC3339Nano),
+		notAfter.UTC().Format(time.RFC3339Nano),
+	}, "\x00")
 }
 
 // RuleChange is one rule whose content changed while its pattern stayed the same.

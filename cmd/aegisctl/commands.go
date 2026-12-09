@@ -254,7 +254,7 @@ func cmdPublish(ctx context.Context, c *client, args []string, g *globals) int {
 	}
 	if *revert > 0 {
 		c.progress("reverting ruleset to generation %d", *revert)
-		status, raw, err := c.do(ctx, "POST", "/api/v1/publish/revert", map[string]any{"generation": *revert})
+		status, raw, err := c.do(ctx, "POST", "/api/v1/publish/revert", map[string]any{"generation": *revert, "confirm": true})
 		if err != nil {
 			return c.fail(err)
 		}

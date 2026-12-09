@@ -323,7 +323,7 @@ func Catalog() []*tool {
 		},
 		{
 			Name: "rules.revert", Title: "Revert the ruleset",
-			Description: "Restore the compiled set to a prior generation. It reports which rules were removed and restored; the policy objects themselves are untouched.",
+			Description: "Restore the compiled set to a prior generation. It reports which rules were removed and restored; the policy objects themselves are untouched. A revert is a data-plane rollback only: if an active source (a policy, or a feed's stored entries) would compile back a rule the target generation lacks, the next publish would undo the rollback, so the tool refuses with code revert_blocked_by_policy and names each blocking source by kind, id and name, with every rule it would restore. Fix the named sources — revoke the policies (DELETE /api/v1/policies/{id}), or correct the feeds' documents and sync them (POST /api/v1/feeds/{id}/sync) or unregister the feeds — then call rules.revert again.",
 			Scope:       app.ScopeAdmin, Mutating: true,
 			Service: "Policies.RevertRuleset",
 			Schema: object(map[string]any{
