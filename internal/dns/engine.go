@@ -387,7 +387,17 @@ func (e *Engine) Reload(ctx context.Context) (uint64, error) {
 // It lives on the loader because the loader is the seam the management plane holds
 // (app.EngineView): a process that can only poll and read the current set can still probe,
 // and a probe that needed the whole engine would be unreachable from aegisd.
+// Verify is an exact-name probe with no client scope: it answers for a source that matched no
+// clients[] binding. A policy scoped to a tag must be probed through VerifyFor with that tag,
+// or the evaluator would answer the unscoped question and report the scoped rule as absent.
 func (l *Loader) Verify(ctx context.Context, patterns []string, expected policy.Action) ([]Verification, error) {
+	return l.VerifyFor(ctx, patterns, expected, "")
+}
+
+// VerifyFor is Verify with the client tag the data plane resolves from the source address. It
+// is the same evaluator the listener calls, with the same MatchInput, so a probe and a query
+// for the same name and tag cannot disagree.
+func (l *Loader) VerifyFor(ctx context.Context, patterns []string, expected policy.Action, clientTag string) ([]Verification, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -411,7 +421,7 @@ func (l *Loader) Verify(ctx context.Context, patterns []string, expected policy.
 		}
 		// An exact-name probe: the pattern is looked up as the question, so a rule
 		// that blocks it is observed through the evaluator, not by scanning rules.
-		dec := policy.Evaluate(set, policy.MatchInput{QName: normaliseName(pattern), QType: 1, QClass: 1, Now: now})
+		dec := policy.Evaluate(set, policy.MatchInput{QName: normaliseName(pattern), QType: 1, QClass: 1, Now: now, ClientTag: clientTag})
 		v.Observed = dec.Action
 		v.Rcode = rcodeFor(dec.Action)
 		v.OK = dec.Action == expected
@@ -426,6 +436,11 @@ func (l *Loader) Verify(ctx context.Context, patterns []string, expected policy.
 // Verify is the engine's face of Loader.Verify, kept so existing callers do not change.
 func (e *Engine) Verify(ctx context.Context, patterns []string, expected policy.Action) ([]Verification, error) {
 	return e.loader.Verify(ctx, patterns, expected)
+}
+
+// VerifyFor is the engine's face of Loader.VerifyFor.
+func (e *Engine) VerifyFor(ctx context.Context, patterns []string, expected policy.Action, clientTag string) ([]Verification, error) {
+	return e.loader.VerifyFor(ctx, patterns, expected, clientTag)
 }
 
 // normaliseName lowercases a name and drops the trailing dot, which is the form

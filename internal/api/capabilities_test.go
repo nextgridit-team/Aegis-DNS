@@ -9,6 +9,7 @@ import (
 	"github.com/nextgridit-team/aegis-dns/internal/api"
 	"github.com/nextgridit-team/aegis-dns/internal/app"
 	"github.com/nextgridit-team/aegis-dns/internal/audit"
+	"github.com/nextgridit-team/aegis-dns/internal/mcp"
 )
 
 // manifest is the decoded capability payload.
@@ -131,23 +132,54 @@ func TestCapabilitiesManifestMatchesRouter(t *testing.T) {
 		}
 	}
 
-	// Present and empty, not absent: M4 fills this, and "no tools yet" must be
-	// distinguishable from "this server does not describe its tools".
+	// The manifest names the MCP tools the server actually registers. An empty list while a
+	// real client's tools/list returns tools is the defect this check exists to prevent.
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(body, &raw); err != nil {
 		t.Fatalf("decode raw manifest: %v", err)
 	}
-	if got := string(raw["mcp_tools"]); got != "[]" {
-		t.Errorf("mcp_tools = %s, want an empty array", got)
+	if got := string(raw["mcp_tools"]); got == "[]" || got == "" {
+		t.Fatalf("mcp_tools = %s, want the tools the MCP catalogue registers", got)
+	}
+	var tools []struct {
+		Name        string `json:"name"`
+		Scope       string `json:"scope"`
+		Destructive bool   `json:"destructive"`
+		Description string `json:"description"`
+	}
+	if err := json.Unmarshal(raw["mcp_tools"], &tools); err != nil {
+		t.Fatalf("decode mcp_tools: %v", err)
+	}
+	if len(tools) != len(mcp.Catalog()) {
+		t.Errorf("mcp_tools has %d entries; the MCP catalogue has %d", len(tools), len(mcp.Catalog()))
+	}
+	byName := map[string]bool{}
+	for _, tool := range tools {
+		if tool.Name == "" || tool.Description == "" {
+			t.Errorf("incomplete mcp_tool entry: %+v", tool)
+		}
+		byName[tool.Name] = tool.Destructive
+	}
+	for _, want := range []string{"policies.create", "policies.test", "policies.delete"} {
+		if _, ok := byName[want]; !ok {
+			t.Errorf("mcp_tools omits %q, which the MCP catalogue registers", want)
+		}
+	}
+	if byName["policies.create"] {
+		t.Error("policies.create is marked destructive; creating a policy is not destructive")
 	}
 
-	// Destructive is a per-route fact, not a method guess: preview is a read.
+	// Destructive is a per-route fact, not a method guess: preview, policy create and the
+	// policy probe are reads/creates that leave an existing policy in place.
 	for _, r := range m.Routes {
 		if r.Method == "POST" && r.Path == "/api/v1/policies/preview" && r.Destructive {
 			t.Error("preview is declared destructive; it is an inert read")
 		}
-		if r.Method == "POST" && r.Path == "/api/v1/policies" && !r.Destructive {
-			t.Error("policy create is not declared destructive")
+		if r.Method == "POST" && r.Path == "/api/v1/policies" && r.Destructive {
+			t.Error("policy create is declared destructive; creating a policy is not destructive")
+		}
+		if r.Method == "POST" && r.Path == "/api/v1/policies/{id}/test" && r.Destructive {
+			t.Error("policy test is declared destructive; a probe observes and writes no policy content")
 		}
 	}
 }

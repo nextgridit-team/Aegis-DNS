@@ -11,6 +11,7 @@ import (
 
 	"github.com/nextgridit-team/aegis-dns/internal/audit"
 	"github.com/nextgridit-team/aegis-dns/internal/dns"
+	"github.com/nextgridit-team/aegis-dns/internal/events"
 	"github.com/nextgridit-team/aegis-dns/internal/ingest"
 	"github.com/nextgridit-team/aegis-dns/internal/intelligence"
 	"github.com/nextgridit-team/aegis-dns/internal/policy"
@@ -406,6 +407,13 @@ func (s *intelligenceService) Publish(ctx context.Context) (PublishResult, error
 	if err := s.auditResult(ctx, p, op{action: "generation.publish", objectType: "generation", objectID: strconv.FormatUint(res.Generation, 10), need: ScopeAdmin},
 		outcome, res.Refused); err != nil {
 		return out, err
+	}
+	// One event per generation that landed, not per policy: the generation is the unit an
+	// enforcement change moves in, and a refused or unchanged compile moved nothing.
+	if res.Refused == "" && !res.Unchanged {
+		_ = s.publishEvent(events.TypePolicyPublished, PolicyPublishedEvent{
+			Generation: res.Generation, Rules: res.Rules, ContentHash: string(res.ContentHash), Cause: "publish",
+		})
 	}
 	return out, nil
 }

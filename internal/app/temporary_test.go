@@ -2,10 +2,12 @@ package app_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/nextgridit-team/aegis-dns/internal/app"
+	"github.com/nextgridit-team/aegis-dns/internal/events"
 	"github.com/nextgridit-team/aegis-dns/internal/policy"
 )
 
@@ -20,6 +22,7 @@ func respondCtx(t *testing.T, h *harness) context.Context {
 func TestRespondCreatesActiveEnforceTemporary(t *testing.T) {
 	h := newHarness(t)
 	genBefore, _ := h.compiler.LatestGeneration(context.Background())
+	eventBefore := h.bus.Latest()
 
 	created, err := h.services.Policies.CreateTemporary(respondCtx(t, h), policy.TempPolicySpec{
 		PolicySpec: specFor("fast-enforce", "fast.example.com"),
@@ -29,6 +32,24 @@ func TestRespondCreatesActiveEnforceTemporary(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("respond temporary create: %v", err)
+	}
+	// The incident is the responder's provenance and must be readable back, not accepted and
+	// dropped: an agent that cannot find the policy it created for an incident is not
+	// operating.
+	if created.IncidentID != "INC-1" || created.Reason != "stop the spike now" {
+		t.Fatalf("created provenance = incident %q reason %q, want INC-1 / stop the spike now",
+			created.IncidentID, created.Reason)
+	}
+	reread, err := h.services.Policies.GetPolicy(h.ctx(h.admin, "GET /api/v1/policies/"+created.ID), created.ID)
+	if err != nil {
+		t.Fatalf("read back temporary: %v", err)
+	}
+	if reread.IncidentID != "INC-1" || reread.Reason != "stop the spike now" {
+		t.Fatalf("stored provenance = incident %q reason %q, want INC-1 / stop the spike now",
+			reread.IncidentID, reread.Reason)
+	}
+	if !hasAudit(t, h, "policy.create_temporary", "fast-enforce", "allowed", "INC-1") {
+		t.Fatal("the temporary create audit entry does not name the incident")
 	}
 	if created.State != policy.PolicyActive {
 		t.Fatalf("temporary state = %s, want active", created.State)
@@ -51,6 +72,28 @@ func TestRespondCreatesActiveEnforceTemporary(t *testing.T) {
 	}
 	if genAfter.Rules != 1 {
 		t.Fatalf("compiled rules = %d, want 1", genAfter.Rules)
+	}
+	var announced bool
+	for _, ev := range since(t, h, eventBefore) {
+		if ev.Type != events.TypePolicyPublished {
+			continue
+		}
+		var p struct {
+			Generation uint64 `json:"generation"`
+			Cause      string `json:"cause"`
+			IncidentID string `json:"incident_id"`
+		}
+		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+			t.Fatalf("decode published payload: %v", err)
+		}
+		if p.Cause != "apply" || p.IncidentID != "INC-1" {
+			t.Fatalf("policy.published provenance = cause %q incident %q, want apply / INC-1",
+				p.Cause, p.IncidentID)
+		}
+		announced = true
+	}
+	if !announced {
+		t.Fatal("the temporary create did not announce policy.published")
 	}
 }
 
@@ -103,8 +146,10 @@ func TestTemporaryExpiryDropsRules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	if got.State != policy.PolicyActive {
-		t.Fatalf("stored state after expiry = %s, want active (no sweep rewrites it)", got.State)
+	// The row is not rewritten by a sweep, but the state an operator reads is derived from the
+	// same deadline the resolver filters on, so it reports what enforcement does.
+	if got.State != policy.PolicyExpired {
+		t.Fatalf("reported state after expiry = %s, want expired", got.State)
 	}
 }
 

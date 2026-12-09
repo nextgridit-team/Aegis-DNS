@@ -98,3 +98,8 @@ func remoteIPOrZero(ctx context.Context) netip.Addr {
 	ip, _ := remoteIP(ctx)
 	return ip
 }
+
+// RemoteIPFrom reports the peer address the transport observed for this call, and whether one
+// was observed at all. A transport that has no peer (stdio) and one whose listener could not be
+// parsed both report false: absence is an answer, not an address.
+func RemoteIPFrom(ctx context.Context) (netip.Addr, bool) { return remoteIP(ctx) }

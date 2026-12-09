@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -102,6 +103,11 @@ func TestEventStreamDeliversLiveEvents(t *testing.T) {
 		t.Fatalf("publish: %v", err)
 	}
 	got := readFrames(t, sc, 1, 3*time.Second)
+	for len(got) == 1 && got[0].Event != events.TypeFeedStale {
+		// A publication made while the fixture was being built is also on this stream;
+		// the frame this test asserts on is the feed.stale it just published.
+		got = readFrames(t, sc, 1, 3*time.Second)
+	}
 	if len(got) != 1 {
 		t.Fatalf("frames = %+v, want one event after the stream frame", got)
 	}
@@ -109,8 +115,12 @@ func TestEventStreamDeliversLiveEvents(t *testing.T) {
 	if ev.Event != events.TypeFeedStale {
 		t.Fatalf("event = %q, want feed.stale", ev.Event)
 	}
-	if ev.ID != "1" {
-		t.Fatalf("id = %q, want the sequence as the SSE id", ev.ID)
+	seq, ok := ev.Data["sequence"].(float64)
+	if !ok {
+		t.Fatalf("data has no sequence: %v", ev.Data)
+	}
+	if ev.ID != strconv.FormatUint(uint64(seq), 10) {
+		t.Fatalf("id = %q, want the event's sequence as the SSE id", ev.ID)
 	}
 	payload, ok := ev.Data["payload"].(map[string]any)
 	if !ok {
@@ -145,32 +155,35 @@ func TestEventStreamReportsTruncation(t *testing.T) {
 	ts := httptest.NewServer(f.server.Handler())
 	defer ts.Close()
 
+	// The fixture's own publication is already on the bus; count from the head rather
+	// than assuming the stream starts at sequence 1.
+	base := f.bus.Latest()
 	for i := 0; i < 5; i++ {
 		if _, err := f.bus.Publish(events.TypeFeedStale, map[string]any{"i": i}); err != nil {
 			t.Fatalf("publish: %v", err)
 		}
 	}
+	last := base + 5
 
-	// Resume from 4: only sequence 5 comes back, and it is not truncated.
-	frames := getFrames(t, ts.URL+"/api/v1/events?follow=0", f.tokens["read"], "4", 3*time.Second)
+	// Resume from the fourth of the five: only the last comes back, not truncated.
+	frames := getFrames(t, ts.URL+"/api/v1/events?follow=0", f.tokens["read"], strconv.FormatUint(last-1, 10), 3*time.Second)
 	if len(frames) != 2 {
 		t.Fatalf("frames = %+v, want stream frame + one event", frames)
 	}
 	if frames[0].Data["truncated"] != false {
 		t.Fatalf("truncated = %v, want false", frames[0].Data["truncated"])
 	}
-	if frames[1].ID != "5" {
-		t.Fatalf("replayed id = %q, want 5", frames[1].ID)
+	if frames[1].ID != strconv.FormatUint(last, 10) {
+		t.Fatalf("replayed id = %q, want %d", frames[1].ID, last)
 	}
 
-	// An evicted cursor (the fixture bus holds 128, so force a small one by asking for a
-	// sequence that never existed) is not truncated; a cursor beyond the head is empty.
+	// A cursor beyond the head is empty and reports the real head.
 	frames = getFrames(t, ts.URL+"/api/v1/events?follow=0", f.tokens["read"], "99", 3*time.Second)
 	if len(frames) != 1 {
 		t.Fatalf("frames = %+v, want only the stream frame", frames)
 	}
-	if frames[0].Data["latest"] != float64(5) {
-		t.Fatalf("latest = %v, want 5", frames[0].Data["latest"])
+	if frames[0].Data["latest"] != float64(last) {
+		t.Fatalf("latest = %v, want %d", frames[0].Data["latest"], last)
 	}
 }
 
@@ -178,25 +191,27 @@ func TestEventStreamReportsTruncation(t *testing.T) {
 // using a bus small enough that the cursor provably falls out of the window.
 func TestEventStreamTruncatedFlag(t *testing.T) {
 	f := newFixtureBus(t, 2)
+	base := f.bus.Latest()
 	for i := 0; i < 4; i++ {
 		if _, err := f.bus.Publish(events.TypeFeedStale, map[string]any{"i": i}); err != nil {
 			t.Fatalf("publish: %v", err)
 		}
 	}
+	last := base + 4
 	ts := httptest.NewServer(f.server.Handler())
 	defer ts.Close()
-	frames := getFrames(t, ts.URL+"/api/v1/events?follow=0", f.tokens["read"], "1", 3*time.Second)
+	frames := getFrames(t, ts.URL+"/api/v1/events?follow=0", f.tokens["read"], strconv.FormatUint(last-3, 10), 3*time.Second)
 	if len(frames) == 0 {
 		t.Fatal("no frames")
 	}
 	if frames[0].Data["truncated"] != true {
-		t.Fatalf("truncated = %v, want true after cursor 1 was evicted", frames[0].Data["truncated"])
+		t.Fatalf("truncated = %v, want true after the cursor was evicted", frames[0].Data["truncated"])
 	}
-	if frames[0].Data["latest"] != float64(4) {
-		t.Fatalf("latest = %v, want 4", frames[0].Data["latest"])
+	if frames[0].Data["latest"] != float64(last) {
+		t.Fatalf("latest = %v, want %d", frames[0].Data["latest"], last)
 	}
-	if len(frames) != 3 || frames[1].ID != "3" || frames[2].ID != "4" {
-		t.Fatalf("frames = %+v, want ids 3 and 4", frames)
+	if len(frames) != 3 || frames[1].ID != strconv.FormatUint(last-1, 10) || frames[2].ID != strconv.FormatUint(last, 10) {
+		t.Fatalf("frames = %+v, want the two newest ids", frames)
 	}
 }
 
