@@ -109,6 +109,14 @@ COPY --from=build --chown=${RUNTIME_UID}:${RUNTIME_GID} /out/state/ /var/lib/aeg
 # shared uid already allows.
 COPY --chown=${RUNTIME_UID}:${RUNTIME_GID} deploy/emptydir/ /run/aegis/
 
+# The resolver's own configuration, under the same path the resolver image uses. A policy may be
+# scoped to a client tag, and a tag means nothing unless both processes agree on which tags exist
+# and which client addresses carry them; taking that from one file rather than two keeps them
+# agreeing by construction. Read-only, and worked out afresh by each process at start-up - this is
+# an input, not state. Resolution does not depend on it: a resolver keeps answering from the last
+# generation it published whether or not this image is running.
+COPY deploy/config/resolver.json /etc/aegis/resolver.json
+
 USER ${RUNTIME_UID}:${RUNTIME_GID}
 
 ENTRYPOINT ["/usr/local/bin/aegisd"]
@@ -141,11 +149,7 @@ COPY --chown=${RUNTIME_UID}:${RUNTIME_GID} deploy/emptydir/ /run/aegis/
 
 USER ${RUNTIME_UID}:${RUNTIME_GID}
 
-# :53 as a non-root user needs no capability under bridge networking: Docker lowers
-# net.ipv4.ip_unprivileged_port_start inside the container's network namespace, so uid 65532
-# binds it with everything dropped. NET_BIND_SERVICE matters only where that sysctl is not
-# lowered — host networking, or a runtime that does not set it — and then only if the
-# capability reaches the process's effective set, which --cap-add alone does not do for a
-# non-root user.
+# :53 as a non-root user needs NET_BIND_SERVICE; docker-compose.yml grants exactly that
+# one capability and drops the rest.
 ENTRYPOINT ["/usr/local/bin/aegis-dns"]
 CMD ["-config", "/etc/aegis/resolver.json"]

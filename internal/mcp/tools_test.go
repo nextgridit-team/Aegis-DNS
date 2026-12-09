@@ -17,6 +17,7 @@ import (
 	"github.com/nextgridit-team/aegis-dns/internal/app"
 	"github.com/nextgridit-team/aegis-dns/internal/audit"
 	"github.com/nextgridit-team/aegis-dns/internal/auth"
+	"github.com/nextgridit-team/aegis-dns/internal/config"
 	"github.com/nextgridit-team/aegis-dns/internal/events"
 	"github.com/nextgridit-team/aegis-dns/internal/ingest"
 	"github.com/nextgridit-team/aegis-dns/internal/intelligence"
@@ -45,7 +46,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatalf("migrate: %v", err)
 	}
 	now := func() time.Time { return time.Now().UTC() }
-	comp := ingest.NewCompiler(store, t.TempDir(), "0.1.0", nil, now)
+	comp := ingest.NewCompiler(store, t.TempDir(), "0.1.0", config.ClientIdentity{}, now)
 	manager := auth.NewManager(store, "", now)
 	adapters := func(feed storage.Feed, body io.Reader) (intelligence.Adapter, error) {
 		return intelligence.NewHosts(body, intelligence.Source{ID: feed.Name}), nil

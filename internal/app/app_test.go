@@ -10,6 +10,7 @@ import (
 	"github.com/nextgridit-team/aegis-dns/internal/app"
 	"github.com/nextgridit-team/aegis-dns/internal/audit"
 	"github.com/nextgridit-team/aegis-dns/internal/auth"
+	"github.com/nextgridit-team/aegis-dns/internal/config"
 	"github.com/nextgridit-team/aegis-dns/internal/ingest"
 	"github.com/nextgridit-team/aegis-dns/internal/policy"
 	"github.com/nextgridit-team/aegis-dns/internal/storage"
@@ -33,6 +34,19 @@ func newHarness(t *testing.T) *harness {
 // newHarnessAt is newHarness with an injected clock, for expiry and generation-time tests.
 func newHarnessAt(t *testing.T, clock func() time.Time) *harness {
 	t.Helper()
+	return newHarnessClients(t, clock, config.ClientIdentity{})
+}
+
+// newHarnessWithClients is newHarness over a deployment that declares client bindings: one
+// identity handed to both the compiler and the services, exactly as aegisd wires them from the
+// resolver's configuration file.
+func newHarnessWithClients(t *testing.T, bindings []config.ClientBinding) *harness {
+	t.Helper()
+	return newHarnessClients(t, nil, config.NewClientIdentity(bindings))
+}
+
+func newHarnessClients(t *testing.T, clock func() time.Time, clients config.ClientIdentity) *harness {
+	t.Helper()
 	ctx := context.Background()
 	now := clock
 	if now == nil {
@@ -47,7 +61,7 @@ func newHarnessAt(t *testing.T, clock func() time.Time) *harness {
 		t.Fatalf("migrate: %v", err)
 	}
 	dir := t.TempDir()
-	comp := ingest.NewCompiler(store, dir, "0.1.0", nil, now)
+	comp := ingest.NewCompiler(store, dir, "0.1.0", clients, now)
 	manager := auth.NewManager(store, "", now)
 	svcs, err := app.New(app.Deps{
 		Feeds: store, Policies: store, Audit: store, Queries: store,
@@ -56,6 +70,7 @@ func newHarnessAt(t *testing.T, clock func() time.Time) *harness {
 		Approvals:   store,
 		ApprovalTTL: time.Hour,
 		Now:         now, CompilerVersion: "0.1.0", MaxTempTTL: time.Hour,
+		Clients: clients,
 	})
 	if err != nil {
 		t.Fatalf("new services: %v", err)

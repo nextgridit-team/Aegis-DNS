@@ -423,6 +423,13 @@ func (c *Config) validateClients() error {
 			return newErr(field+".id", strconv.Quote(b.ID), "duplicate client id")
 		}
 		ids[b.ID] = true
+		// A policy's client_ids are stored as one comma-joined string, so a comma inside an
+		// id could never be read back: it would split into two ids and refuse a legitimate
+		// binding. Restricting the id here makes that unrepresentable at the source instead
+		// of a refusal an operator meets when a policy names the id.
+		if err := validClientID(b.ID); err != nil {
+			return newErr(field+".id", strconv.Quote(b.ID), err.Error())
+		}
 		if b.Tag == "" {
 			return newErr(field+".tag", `""`, "required")
 		}
@@ -464,6 +471,22 @@ func (c *Config) validateClients() error {
 				// the comparison happened to use.
 				return newErr(prefixes[j].base+".prefixes", strconv.Quote(prefixes[j].raw), "is bound to both "+prefixes[i].id+" and "+prefixes[j].id+"; an identical prefix cannot resolve to two tags")
 			}
+		}
+	}
+	return nil
+}
+
+// validClientID keeps a binding id to characters a comma-joined policy field can carry back.
+// The set is deliberately plain: an id is matched against what an operator typed, not parsed
+// as an address or a pattern.
+func validClientID(id string) error {
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '-', r == '_', r == '.', r == ':':
+		default:
+			return fmt.Errorf("must consist of letters, digits, '-', '_', '.', or ':'; " +
+				"a comma cannot appear because a policy's client_ids are stored comma-joined")
 		}
 	}
 	return nil
@@ -573,6 +596,29 @@ func parsePrefix(s string) (netip.Prefix, error) {
 
 // Decode is Load over an io.Reader, for tests and for the management plane.
 func Decode(r io.Reader) (Config, error) {
+	cfg, err := decodeFile(r)
+	if err != nil {
+		return Config{}, err
+	}
+	// Documented order: defaults -> file -> env overrides -> Validate. An override
+	// that breaks a rule is rejected by Validate, never clamped or dropped.
+	if err := applyEnvOverrides(&cfg); err != nil {
+		return Config{}, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+// decodeFile is the file half of Decode: defaults, the schema walk and the typed decode, with
+// no environment consulted and no validation yet — the caller owns the documented order, and
+// Validate must run after the overrides it is meant to see. It exists for the process that must derive an
+// answer from THIS FILE rather than from this process's overrides — aegisd reads the
+// resolver's configuration for its clients[] bindings, and those bindings have no
+// SECTION_FIELD environment address at all (env.go), so applying overrides could only fail on
+// an unrelated variable that happens to be set here and not there.
+func decodeFile(r io.Reader) (Config, error) {
 	raw, err := io.ReadAll(r)
 	if err != nil {
 		return Config{}, newErr("file", `""`, "cannot be read")
@@ -601,13 +647,5 @@ func Decode(r io.Reader) (Config, error) {
 		return Config{}, newErr("document", `""`, "cannot be decoded")
 	}
 	applyZeroDefaults(&cfg)
-	// Documented order: defaults -> file -> env overrides -> Validate. An override
-	// that breaks a rule is rejected by Validate, never clamped or dropped.
-	if err := applyEnvOverrides(&cfg); err != nil {
-		return Config{}, err
-	}
-	if err := cfg.Validate(); err != nil {
-		return Config{}, err
-	}
 	return cfg, nil
 }

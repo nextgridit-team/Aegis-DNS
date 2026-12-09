@@ -9,6 +9,7 @@ import (
 
 	"github.com/nextgridit-team/aegis-dns/internal/audit"
 	"github.com/nextgridit-team/aegis-dns/internal/auth"
+	"github.com/nextgridit-team/aegis-dns/internal/config"
 	"github.com/nextgridit-team/aegis-dns/internal/dns"
 	"github.com/nextgridit-team/aegis-dns/internal/events"
 	"github.com/nextgridit-team/aegis-dns/internal/ingest"
@@ -179,8 +180,14 @@ type Deps struct {
 	NewID func() string
 	// CompilerVersion is provenance stamped into preview compiles.
 	CompilerVersion string
-	// ClientTags is the tag universe a preview compiles against.
-	ClientTags []string
+	// Clients is the resolver's client vocabulary: the tags a preview compiles against and
+	// the bindings a policy's client_ids resolve through. It is the identity the resolver's
+	// own config file declares, not a second list maintained here, so a tag the data plane
+	// answers with is exactly a tag a policy may name.
+	//
+	// The zero value declares nothing. Scoped requests are then refused with the flag that
+	// supplies it rather than accepted and stored with no effect.
+	Clients config.ClientIdentity
 	// BootstrapLocalOnly refuses an unauthenticated bootstrap call whose remote address is
 	// not loopback. It defaults to true.
 	BootstrapLocalOnly bool

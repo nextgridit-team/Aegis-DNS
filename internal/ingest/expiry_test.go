@@ -172,3 +172,90 @@ func TestFailedRepublishKeepsThePolicyEnforced(t *testing.T) {
 		t.Fatalf("after the successful retry the answer is %s, want allow", d.Action)
 	}
 }
+
+// TestScopedRuleLeavesTheLiveSetWhenItExpires is the defect the MCP release proof found. A
+// generation that carries a client-scoped rule can only be validated by a reader holding the tag
+// universe, and the compiler's own live-reader held none: it rejected the generation it had just
+// published, Current() fell back to the last unscoped one, and every later compile compared the
+// candidate against a set the engine was not serving. The expiry was announced, the republish ran,
+// and Compile returned Unchanged — the resolver blocked the name forever with the policy expired.
+//
+// The assertion is the same one the sweep test makes (the ANSWER), plus the generation count: a
+// removal that changes the rule set must move the generation, or "the generation moved" stops being
+// evidence that anything reached the engine.
+func TestScopedRuleLeavesTheLiveSetWhenItExpires(t *testing.T) {
+	h := newCompileHarness(t)
+	ctx := context.Background()
+	const tag = "group-a"
+	expires := h.clock.Now().Add(10 * time.Minute)
+
+	now := h.clock.Now()
+	row := storage.PolicyRow{
+		ID: "pol-scoped", Name: "scoped incident block", Mode: "enforce", Priority: 100,
+		State: "active", Version: 1,
+		RulesJSON: `[{"pattern":"scopedexp.example.com","match":"exact","action":"nxdomain","clients":["` + tag + `"]}]`,
+		CreatedAt: now, UpdatedAt: now, ExpiresAt: &expires,
+		IncidentID: "inc-scoped", Enforcement: "accepted", CreatedBy: "agent-1",
+	}
+	if _, err := h.store.CreatePolicy(ctx, row); err != nil {
+		t.Fatalf("create scoped temporary policy: %v", err)
+	}
+
+	c := h.compiler(tag)
+	applied, err := c.Compile(ctx)
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	if applied.Rules != 1 {
+		t.Fatalf("published %d rules, want the scoped rule", applied.Rules)
+	}
+	if d := askTagged(t, h.dir, []string{tag}, "scopedexp.example.com"); d.Action != policy.ActionNXDomain {
+		t.Fatalf("before expiry a client holding %q gets %s, want nxdomain", tag, d.Action)
+	}
+
+	h.clock.Advance(11 * time.Minute)
+	sw := &expirysweep.Sweeper{
+		Store:       h.store,
+		Republisher: &compileRepublisher{c: c},
+		Now:         h.clock.Now,
+	}
+	if _, err := sw.Tick(ctx); err != nil {
+		t.Fatalf("sweep tick: %v", err)
+	}
+
+	if d := askTagged(t, h.dir, []string{tag}, "scopedexp.example.com"); d.Action == policy.ActionNXDomain {
+		raw, _ := c.Compile(ctx)
+		t.Fatalf("past expires_at the tagged client is still served nxdomain, and the republish "+
+			"reports generation %d unchanged=%v: the compiler is reading a live set that is not "+
+			"the one the engine serves", raw.Generation, raw.Unchanged)
+	} else if d.Action != policy.ActionAllow {
+		t.Fatalf("past expires_at the answer is %s, want allow", d.Action)
+	}
+
+	after, err := c.Compile(ctx)
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	if after.Rules != 0 {
+		t.Fatalf("the recompiled set still holds %d rules", after.Rules)
+	}
+}
+
+// askTagged answers one question as a client holding the first of the given tags: a scoped rule is
+// indexed per tag, so the client's tag is what decides whether the rule is even consulted.
+func askTagged(t *testing.T, dir string, tags []string, qname string) policy.Evaluation {
+	t.Helper()
+	loader, err := dns.NewLoader(dir, 8, 256<<20, compilerSemver)
+	if err != nil {
+		t.Fatalf("NewLoader: %v", err)
+	}
+	loader.SetClientTags(tags)
+	loader.PollOnce(context.Background())
+	set := loader.Current()
+	if set == nil {
+		t.Fatal("no snapshot loaded")
+	}
+	return policy.Evaluate(set, policy.MatchInput{
+		QName: qname, QType: 1, QClass: 1, Now: time.Now(), ClientTag: tags[0],
+	})
+}
