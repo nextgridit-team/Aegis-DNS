@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -133,4 +134,96 @@ func promptText(t *testing.T, res *sdk.GetPromptResult) string {
 		b.WriteString(tc.Text)
 	}
 	return b.String()
+}
+
+// TestIncidentPromptsMatchWhatTheRoutesReturn pins the sentences the prompts use to tell an agent
+// what to expect against what the routes return. An expired temporary policy reads "expired" — the
+// derivation is applied when the policy is served, not when it is written — and policies.test
+// reports its verdict in its own "state" field, not in an "enforcement" object. A temporary policy
+// without an incident id is refused, so the argument that carries it cannot promise a default.
+// A prompt that names a field nobody returns, or a state the read never produces, sends an agent
+// looking for evidence that is not there.
+func TestIncidentPromptsMatchWhatTheRoutesReturn(t *testing.T) {
+	open, err := renderIncidentOpen(nil)
+	if err != nil {
+		t.Fatalf("render open: %v", err)
+	}
+	close_, err := renderIncidentClose(map[string]string{"policy_id": "pol_test"})
+	if err != nil {
+		t.Fatalf("render close: %v", err)
+	}
+	if strings.Contains(close_, "reading active") {
+		t.Fatalf("close prompt tells the agent an expired policy reads active:\n%s", close_)
+	}
+	if !strings.Contains(close_, "state reading expired") {
+		t.Fatalf("close prompt does not state the state an expired policy reads:\n%s", close_)
+	}
+	if strings.Contains(close_, "enforcement.state no longer") {
+		t.Fatalf("close prompt names a field policies.test does not return:\n%s", close_)
+	}
+	if !strings.Contains(close_, "the test's own state") {
+		t.Fatalf("close prompt does not name the field policies.test answers in:\n%s", close_)
+	}
+	var incidentArg string
+	for _, p := range PromptCatalog() {
+		if p.Name != PromptIncidentOpen {
+			continue
+		}
+		for _, a := range p.Arguments {
+			if a.Name == "incident_id" {
+				incidentArg = a.Description
+			}
+		}
+	}
+	if !strings.Contains(incidentArg, "Required") {
+		t.Fatalf("incident_id argument does not say it is required for a ttl: %q (open prompt:\n%s)", incidentArg, open)
+	}
+
+	// Both bodies are the guidance an agent follows while the incident is open, so they are
+	// checked the same way: no field the test route does not answer, and no call the server
+	// does not offer. A prompt that names either sends the agent somewhere with nothing behind
+	// it, and the agent reads the empty result as an answer.
+	known := make(map[string]bool, len(Catalog()))
+	for _, tl := range Catalog() {
+		known[tl.Name] = true
+	}
+	// Dotted names that are not tools, and why each one is legitimate in a prompt body: a result
+	// field the agent reads, an event kind it waits for, and the prompt it is told to call next.
+	// Anything else in this shape has to be a tool, so a new citation forces this decision.
+	notTools := map[string]string{
+		"observed.rcode": "a field of the probe's result",
+		"policy.expired": "an event kind",
+		"incident.open":  "a prompt name",
+		"incident.close": "a prompt name",
+	}
+	// The scan looks at the bodies as written, not only at backticked spans: the incident prompts
+	// cite tools in running prose, so a guard that only reads backticks can never fire on them.
+	token := regexp.MustCompile(`[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*`)
+	citedTools := 0
+	for name, body := range map[string]string{"open": open, "close": close_} {
+		if strings.Contains(body, "enforcement.") {
+			t.Fatalf("%s prompt names enforcement.*, but the test route answers a top-level state:\n%s", name, body)
+		}
+		for _, tok := range token.FindAllString(body, -1) {
+			if known[tok] {
+				citedTools++
+				continue
+			}
+			if _, ok := notTools[tok]; ok {
+				continue
+			}
+			t.Fatalf("%s prompt names %q, which is neither a tool the server offers nor a known result field, event kind or prompt name:\n%s", name, tok, body)
+		}
+	}
+	if citedTools < 6 {
+		t.Fatalf("the scan found only %d tool citations across both bodies, so it is not reading them", citedTools)
+	}
+	for _, want := range []string{"observed.rcode", "verified_blocking"} {
+		if !strings.Contains(open, want) {
+			t.Fatalf("open prompt does not name %q as the verification's result:\n%s", want, open)
+		}
+	}
+	if !regexp.MustCompile(`(?i)repeat`).MatchString(open) {
+		t.Fatalf("open prompt does not tell the agent to repeat a probe taken before the block reached the engine:\n%s", open)
+	}
 }

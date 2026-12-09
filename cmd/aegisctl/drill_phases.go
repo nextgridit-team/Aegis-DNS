@@ -766,8 +766,12 @@ func (d *drill) phaseHostileOutput(ctx context.Context) error {
 	if got.Spec.Description != hostile {
 		return fmt.Errorf("criterion 6: description round trip differs:\n got %q\nwant %q", got.Spec.Description, hostile)
 	}
-	if readReason != hostile {
-		return fmt.Errorf("criterion 6: reason round trip differs:\n got %q\nwant %q", readReason, hostile)
+	// The reason a temporary policy stores is composed, not echoed: CreateTemporary prefixes the
+	// incident id, so the hostile text is carried verbatim after "incident <id>; ". Comparing
+	// against the raw input would call a deliberate prefix a corruption.
+	wantReason := "incident " + drillIncidentID + "; " + hostile
+	if readReason != wantReason {
+		return fmt.Errorf("criterion 6: reason round trip differs:\n got %q\nwant %q", readReason, wantReason)
 	}
 
 	// What a client sees on the wire: the payload is one line, with the newline and the

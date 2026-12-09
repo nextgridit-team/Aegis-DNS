@@ -57,7 +57,7 @@ func PromptCatalog() []*Prompt {
 				{Name: "threshold", Title: "Query threshold", Description: "How many queries for one name make it a spike. Default 100."},
 				{Name: "target", Title: "Name to block", Description: "Optional. Omit to take the busiest name from the stats answer."},
 				{Name: "ttl", Title: "Block lifetime", Description: "Temporary block lifetime. Default " + ResponseTTLDefault.String() + "."},
-				{Name: "incident_id", Title: "Incident id", Description: "Identifier the audit entries and the policy carry. Generated if omitted."},
+				{Name: "incident_id", Title: "Incident id", Description: "Identifier the audit entries and the policy carry. Required when the policy has a ttl: a temporary policy must name the incident it responds to."},
 			},
 			Render: renderIncidentOpen,
 		},
@@ -157,8 +157,10 @@ func renderIncidentOpen(args map[string]string) (string, error) {
 	b.WriteString("Expected: a policy whose expires_at is now plus the ttl. The service compiles and publishes it; ")
 	b.WriteString("there is no separate publish call in this flow, and there is no permanent policy in it.\n\n")
 
-	b.WriteString("4. Verify. Call policies.test with the policy id, and repeat after a few seconds if state is still accepted. ")
-	b.WriteString("Expected: enforcement.state becomes verified_blocking with observed.rcode 3 (NXDOMAIN). ")
+	b.WriteString("4. Verify. Call policies.test with the policy id. ")
+	b.WriteString("Expected: the probe's own state becomes verified_blocking with observed.rcode 3 (NXDOMAIN). ")
+	b.WriteString("A probe that lands before the new rules reach the engine observes the old allow and leaves the stored ")
+	b.WriteString("state alone, so repeat it after a second or two rather than reading that observation as a failed block. ")
 	b.WriteString("verified_blocking is written by this probe and nothing else, so a block you did not probe is not verified.\n\n")
 
 	b.WriteString("5. Record. Call events.list (bounded backlog) and audit.list filtered to your actor, and ")
@@ -193,11 +195,12 @@ func renderIncidentClose(args map[string]string) (string, error) {
 	b.WriteString("either the policy's own expiry or an admin action, never a respond one.\n\n")
 
 	b.WriteString("1. Read the policy. Call policies.get with id=\"" + policyID + "\". ")
-	b.WriteString("Expected: the row, with expires_at naming when the block ended and state still reading active — ")
-	b.WriteString("expiry is a read filter, and the row is not rewritten when it lapses.\n\n")
+	b.WriteString("Expected: the row, with expires_at naming when the block ended and state reading expired — ")
+	b.WriteString("expiry is applied when the policy is read, and the stored row is not rewritten when it lapses.\n\n")
 
 	b.WriteString("2. Confirm it stopped being served. Call policies.test with the same id. ")
-	b.WriteString("Expected: enforcement.state no longer verified_blocking for an expired policy, and observed.rcode ")
+	b.WriteString("Expected: the test's own state is no longer verified_blocking — an expired policy reports state ")
+	b.WriteString("failed with the engine's detail — and observed.rcode ")
 	b.WriteString("no longer 3. A probe that still observes NXDOMAIN means the expiry has not reached the data plane: ")
 	b.WriteString("report that as an open incident, do not close it.\n\n")
 

@@ -139,7 +139,7 @@ func (s *policyService) PreviewPolicy(ctx context.Context, spec policy.PolicySpe
 	if err != nil {
 		return policy.ImpactPreview{}, err
 	}
-	rules, err := candidateRules(spec, scope)
+	rules, err := candidateRules(spec, scope, s.deps.Clients.Tags())
 	if err != nil {
 		return policy.ImpactPreview{}, err
 	}
@@ -302,7 +302,17 @@ func (s *policyService) CreatePolicy(ctx context.Context, spec policy.PolicySpec
 	}
 	// The scope gate runs before the write, so a client_ids list that cannot be resolved is
 	// refused instead of stored and compiled as "every client".
-	if _, err := s.clientScope(spec.ClientIDs); err != nil {
+	scope, err := s.clientScope(spec.ClientIDs)
+	if err != nil {
+		_ = s.auditResult(ctx, p, op{action: "policy.create", objectType: "policy", objectID: spec.Name, need: ScopeAdmin},
+			audit.OutcomeFailed, err.Error())
+		return policy.Policy{}, err
+	}
+	// A rule scoped to a tag the policy's own scope cannot carry could never fire. The compiler
+	// refuses it, and a stored row the compiler refuses wedges every later publish for the whole
+	// installation, so the refusal belongs here: before the write, with nothing stored. Preview
+	// already runs this, which is what makes the two agree.
+	if _, err := candidateRules(spec, scope, s.deps.Clients.Tags()); err != nil {
 		_ = s.auditResult(ctx, p, op{action: "policy.create", objectType: "policy", objectID: spec.Name, need: ScopeAdmin},
 			audit.OutcomeFailed, err.Error())
 		return policy.Policy{}, err
@@ -387,7 +397,14 @@ func (s *policyService) CreateTemporary(ctx context.Context, spec policy.TempPol
 	// Same scope gate as the permanent path: the fast path is exactly where a responder
 	// narrows a block to the client that is causing the incident, so an unresolvable
 	// client_ids here must not become a block on everyone.
-	if _, err := s.clientScope(spec.ClientIDs); err != nil {
+	scope, err := s.clientScope(spec.ClientIDs)
+	if err != nil {
+		_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, err.Error())
+		return policy.Policy{}, err
+	}
+	// As on the permanent path: a rule the policy's scope cannot carry is refused before the
+	// write, because a stored row the compiler refuses stops every publish.
+	if _, err := candidateRules(spec.PolicySpec, scope, s.deps.Clients.Tags()); err != nil {
 		_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, err.Error())
 		return policy.Policy{}, err
 	}
@@ -477,7 +494,15 @@ func (s *policyService) UpdatePolicy(ctx context.Context, id string, spec policy
 	}
 	// An update can introduce, change or clear client_ids, so it passes the same gate a
 	// create does: a scope that names nothing must not be written over the live policy.
-	if _, err := s.clientScope(spec.ClientIDs); err != nil {
+	scope, err := s.clientScope(spec.ClientIDs)
+	if err != nil {
+		_ = s.auditResult(ctx, p, op{action: "policy.update", objectType: "policy", objectID: id, need: ScopeAdmin},
+			audit.OutcomeFailed, err.Error())
+		return policy.Policy{}, err
+	}
+	// An update can bring a rule the new scope cannot carry; refuse it before the write for the
+	// same reason a create does, and name the rule rather than the policy.
+	if _, err := candidateRules(spec, scope, s.deps.Clients.Tags()); err != nil {
 		_ = s.auditResult(ctx, p, op{action: "policy.update", objectType: "policy", objectID: id, need: ScopeAdmin},
 			audit.OutcomeFailed, err.Error())
 		return policy.Policy{}, err
@@ -757,22 +782,46 @@ func (s *policyService) TestPolicy(ctx context.Context, id, clientTag string) (p
 	if len(rules) == 0 {
 		return policy.EnforcementStatus{}, Internal("policy " + id + " carries no rules to probe")
 	}
-	// A scoped policy is enforced only for the tags its client_ids resolve to. Probing it with
+	// A scoped policy is enforced only for the tags its clients resolve to. Probing it with
 	// no identity asks the question an unbound source asks, and an unbound source is exactly
 	// who the rule does not cover — so the probe would report allow for a policy that blocks
-	// its intended clients. Probe each tag the policy is scoped to, or the one the caller
-	// named, and keep the unscoped question only for an unscoped policy.
-	tags := []string{clientTag}
-	if clientTag == "" {
-		tags = nil
-		if row.ClientIDs != "" {
-			tags, err = s.deps.Clients.TagsForIDs(strings.Split(row.ClientIDs, ","))
-			if err != nil {
-				return policy.EnforcementStatus{}, Internal(err.Error())
-			}
+	// its intended clients. The tags come from the policy's client_ids when it carries them,
+	// and from each rule's own clients otherwise: a temporary block scoped on the rule, which
+	// is the shape policies.create accepts, keeps its tags there and not on the policy row.
+	// Probe each tag a rule is scoped to, or the one the caller named, and keep the unscoped
+	// question only for a rule that covers every client.
+	type probeCase struct {
+		rule policy.Rule
+		tag  string
+	}
+	var cases []probeCase
+	switch {
+	case clientTag != "":
+		for _, r := range rules {
+			cases = append(cases, probeCase{r, clientTag})
+		}
+	case row.ClientIDs != "":
+		tags, err := s.deps.Clients.TagsForIDs(strings.Split(row.ClientIDs, ","))
+		if err != nil {
+			return policy.EnforcementStatus{}, Internal(err.Error())
 		}
 		if len(tags) == 0 {
 			tags = []string{""}
+		}
+		for _, tag := range tags {
+			for _, r := range rules {
+				cases = append(cases, probeCase{r, tag})
+			}
+		}
+	default:
+		for _, r := range rules {
+			if len(r.Clients) == 0 {
+				cases = append(cases, probeCase{r, ""})
+				continue
+			}
+			for _, tag := range r.Clients {
+				cases = append(cases, probeCase{r, tag})
+			}
 		}
 	}
 	next := policy.EnforcementLoadedByEngine
@@ -786,40 +835,38 @@ func (s *policyService) TestPolicy(ctx context.Context, id, clientTag string) (p
 	detail := ""
 	blocked := false
 	var observed *policy.ObservedAnswer
-	for _, tag := range tags {
-		for _, r := range rules {
-			probes, err := probeWithTag(prober, ctx, r.Pattern, r.Action, tag)
-			if err != nil {
-				_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, "probe failed: "+err.Error())
+	for _, c := range cases {
+		probes, err := probeWithTag(prober, ctx, c.rule.Pattern, c.rule.Action, c.tag)
+		if err != nil {
+			_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, "probe failed: "+err.Error())
+			status.State = policy.EnforcementFailed
+			status.Detail = "verification could not observe the live rule table: " + err.Error()
+			return status, nil
+		}
+		for _, v := range probes {
+			if !generationKnown {
+				generation, generationKnown = v.Generation, true
+			} else if v.Generation != generation {
+				_ = s.auditResult(ctx, p, o, audit.OutcomeFailed,
+					fmt.Sprintf("probe observed generations %d and %d in one policy", generation, v.Generation))
 				status.State = policy.EnforcementFailed
-				status.Detail = "verification could not observe the live rule table: " + err.Error()
+				status.Detail = fmt.Sprintf("verification observed two generations in one probe (%d, then %d): "+
+					"the rule table moved while the policy was being probed, so nothing was stamped", generation, v.Generation)
 				return status, nil
 			}
-			for _, v := range probes {
-				if !generationKnown {
-					generation, generationKnown = v.Generation, true
-				} else if v.Generation != generation {
-					_ = s.auditResult(ctx, p, o, audit.OutcomeFailed,
-						fmt.Sprintf("probe observed generations %d and %d in one policy", generation, v.Generation))
-					status.State = policy.EnforcementFailed
-					status.Detail = fmt.Sprintf("verification observed two generations in one probe (%d, then %d): "+
-						"the rule table moved while the policy was being probed, so nothing was stamped", generation, v.Generation)
-					return status, nil
+			if observed == nil {
+				observed = &policy.ObservedAnswer{Rcode: v.Rcode}
+			}
+			if !v.OK {
+				next = policy.EnforcementFailed
+				detail = v.Pattern + ": " + v.Detail
+				if c.tag != "" {
+					detail = "client tag " + c.tag + ": " + detail
 				}
-				if observed == nil {
-					observed = &policy.ObservedAnswer{Rcode: v.Rcode}
-				}
-				if !v.OK {
-					next = policy.EnforcementFailed
-					detail = v.Pattern + ": " + v.Detail
-					if tag != "" {
-						detail = "client tag " + tag + ": " + detail
-					}
-					continue
-				}
-				if observedBlocks(v) {
-					blocked = true
-				}
+				continue
+			}
+			if observedBlocks(v) {
+				blocked = true
 			}
 		}
 	}
@@ -851,9 +898,11 @@ func (s *policyService) TestPolicy(ctx context.Context, id, clientTag string) (p
 		// of the question.
 		if detail == "" {
 			var named []string
-			for _, tag := range tags {
-				if tag != "" {
-					named = append(named, tag)
+			seen := map[string]bool{}
+			for _, c := range cases {
+				if c.tag != "" && !seen[c.tag] {
+					seen[c.tag] = true
+					named = append(named, c.tag)
 				}
 			}
 			if len(named) > 0 {
@@ -950,12 +999,28 @@ func (s *policyService) DeletePolicy(ctx context.Context, id string) error {
 	return nil
 }
 
+// quoteTags renders a tag universe for an error message, sorted and quoted, so an operator sees
+// exactly the tags a rule may name.
+func quoteTags(tags []string) string {
+	if len(tags) == 0 {
+		return "no tags (no clients[] binding declares one)"
+	}
+	parts := make([]string, 0, len(tags))
+	for _, t := range tags {
+		parts = append(parts, strconv.Quote(t))
+	}
+	return strings.Join(parts, ", ")
+}
+
 // candidateRules normalises an authoring body into compiled-form rules, without IDs: the
 // compiler derives those. It is shared by preview and create so a preview evaluates exactly
-// the rule shape a create would publish. scope is the policy-level client scope already
-// resolved to tags (empty when the policy declares none); it is applied before the rule ID is
-// derived, because the ID is a digest over the rule including its client tags.
-func candidateRules(spec policy.PolicySpec, scope []string) ([]policy.Rule, error) {
+// the rule shape a create would publish, and so both refuse exactly what the compiler refuses
+// — a stored row the compiler refuses stops every later publish, not just its own. scope is
+// the policy-level client scope already resolved to tags (empty when the policy declares
+// none); tags is the deployment's whole tag universe, the set a rule may name. Both are
+// applied before the rule ID is derived, because the ID is a digest over the rule including
+// its client tags.
+func candidateRules(spec policy.PolicySpec, scope, tags []string) ([]policy.Rule, error) {
 	if spec.Name == "" {
 		return nil, Invalid("name", "name is required")
 	}
@@ -980,6 +1045,21 @@ func candidateRules(spec policy.PolicySpec, scope []string) ([]policy.Rule, erro
 				return nil, Invalid("rules["+strconv.Itoa(i)+"].clients", ve.Reason)
 			}
 			return nil, Invalid("rules["+strconv.Itoa(i)+"].clients", err.Error())
+		}
+		// The compiler resolves a rule's tags against the same universe and refuses one no
+		// binding produces; refusing it here keeps the write and the publish in agreement.
+		known := make(map[string]bool, len(tags))
+		for _, t := range tags {
+			known[t] = true
+		}
+		for _, t := range r.Clients {
+			if !known[t] {
+				// Report the tag, not the rule: the tag is the typo an operator can act on, and
+				// the tags that do exist are what they have to choose from.
+				return nil, Invalid("rules["+strconv.Itoa(i)+"].clients",
+					strconv.Quote(t)+" is not a tag any clients[] binding produces, so a rule scoped to it could never fire; "+
+						"this deployment binds "+quoteTags(tags))
+			}
 		}
 		id, err := policy.RuleID(r)
 		if err != nil {
