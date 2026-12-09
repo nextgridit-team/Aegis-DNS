@@ -201,6 +201,63 @@ address you asked for rather than the form the kernel bound — when it reaches 
 something that authenticates. With scripting off the figures and both tables are still
 complete; only the live list stops, and the page says so.
 
+### Putting the dashboard behind a TLS proxy
+
+"Behind something that authenticates" is a shape, not a caution, and this is the one that has
+been exercised. The dashboard gets a listener of its own inside the deployment network, with no
+host port; a proxy is the only member of that network allowed to reach it, and the proxy refuses
+an unauthenticated request before it proxies anything.
+
+In the `aegisd` service, add the flag and keep the port unpublished:
+
+```yaml
+  aegisd:
+    command:
+      - "-addr=0.0.0.0:8080"
+      - "-db=/var/lib/aegis-dns/aegis.db"
+      - "-snapshot-dir=/var/lib/aegis-dns/snapshots"
+      - "-web-addr=0.0.0.0:8082"   # container network only: no ports: entry
+```
+
+The proxy publishes one TLS port and serves only the dashboard at that listener's root:
+
+```nginx
+server {
+    listen 8443 ssl;
+    ssl_certificate     /etc/tls/tls.crt;
+    ssl_certificate_key /etc/tls/tls.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    auth_basic "Aegis DNS dashboard";
+    auth_basic_user_file /etc/tls/htpasswd;   # apr1 or crypt() lines
+    # Optional third gate: allow only the operator's networks, then deny the rest.
+    # allow 10.0.0.0/24; deny all;
+
+    location / {
+        resolver 127.0.0.11 valid=10s ipv6=off;   # Docker's embedded DNS
+        set $dashboard aegisd:8082;
+        proxy_pass http://$dashboard;
+        proxy_http_version 1.1;
+        proxy_buffering off;      # the live list is a stream
+        proxy_read_timeout 1h;    # a quiet platform must not look like a broken page
+    }
+}
+```
+
+Two details decide whether this works. The page's event stream is an absolute `/events` URL, so
+serve the dashboard at the **root of its own listener** (as above) rather than under a path
+prefix like `/dashboard/`, which would send the stream to the proxy's other routes. And if you add
+a `Content-Security-Policy`, the page's only script is an inline `EventSource` bootstrap, so
+`script-src` must permit it on that listener; the figures and both tables render without it.
+
+Verify the three gates rather than assuming them:
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n'            https://HOST:8443/   # 401: no credentials
+curl -s -o /dev/null -w '%{http_code}\n' -u u:p     https://HOST:8443/   # 200
+curl -s -u u:p https://HOST:8443/ | grep -c 'blocked'                    # the page rendered
+```
+
 ## Changing a route
 
 Change all three artefacts together: the router table in `internal/api/routes.go`,
