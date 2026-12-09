@@ -28,7 +28,7 @@ func tempPolicy(t *testing.T, s *storage.Store, id, name string, expires time.Ti
 	row := storage.PolicyRow{
 		ID: id, Name: name, Mode: "enforce", RulesJSON: `[]`, State: "active", Version: 1,
 		CreatedAt: now, UpdatedAt: now, ExpiresAt: &expires, IncidentID: "inc-1",
-		Enforcement: "accepted", CreatedBy: "agent-1",
+		Enforcement: "accepted", EnfGeneration: 7, CreatedBy: "agent-1",
 	}
 	if _, err := s.CreatePolicy(ctx, row); err != nil {
 		t.Fatalf("create policy: %v", err)
@@ -486,6 +486,16 @@ drain:
 				break drain
 			}
 			if ev.Type == events.TypePolicyExpired {
+				var p struct {
+					Generation uint64 `json:"generation"`
+					IncidentID string `json:"incident_id"`
+				}
+				if err := json.Unmarshal(ev.Payload, &p); err != nil {
+					t.Fatalf("decode policy.expired: %v", err)
+				}
+				if p.IncidentID != "inc-1" || p.Generation != 7 {
+					t.Fatalf("policy.expired = %+v, want incident inc-1 and generation 7", p)
+				}
 				delivered++
 			}
 		default:

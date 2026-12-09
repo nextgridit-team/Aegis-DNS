@@ -55,6 +55,23 @@ type Prober interface {
 	Verify(ctx context.Context, patterns []string, expected policy.Action) ([]dns.Verification, error)
 }
 
+// ScopedProber is a Prober that can answer the question for a client identity. A request that
+// names a tag is refused when the live table cannot take one: answering it unscoped would
+// report a scoped rule as allow, which is a false negative dressed as an observation.
+type ScopedProber interface {
+	VerifyFor(ctx context.Context, patterns []string, expected policy.Action, clientTag string) ([]dns.Verification, error)
+}
+
+func (s *Server) probe(ctx context.Context, patterns []string, expected policy.Action, clientTag string) ([]dns.Verification, error) {
+	if scoped, ok := s.view.(ScopedProber); ok {
+		return scoped.VerifyFor(ctx, patterns, expected, clientTag)
+	}
+	if clientTag != "" {
+		return nil, errors.New("verify: this rule table cannot answer a client-scoped probe")
+	}
+	return s.view.Verify(ctx, patterns, expected)
+}
+
 // Server owns the bound socket and the counters.
 type Server struct {
 	conn *net.UnixConn
@@ -206,7 +223,7 @@ func (s *Server) serve(buf []byte, from *net.UnixAddr) {
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
-	results, err := s.view.Verify(ctx, req.Patterns, expected)
+	results, err := s.probe(ctx, req.Patterns, expected, req.ClientTag)
 	if err != nil {
 		s.failed.Add(1)
 		_ = s.send(Response{ID: req.ID, Digest: digest, Error: err.Error()}, to)
