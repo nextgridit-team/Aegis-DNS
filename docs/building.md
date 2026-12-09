@@ -171,7 +171,9 @@ surface that says this deployment cannot answer yet, so it stays.
 
 `admin.json` is git-ignored, and it is a real credential: treat it like one. `deploy/config/resolver.json`
 is the resolver config the image ships and its default upstream is `1.1.1.1:53`; change it before
-you point a network at this deployment if that is not where you want your queries to go.
+you point a network at this deployment if that is not where you want your queries to go. The
+resolver file's keys and defaults, client scopes and tags, and the approval path for a first policy
+are the subject of `docs/runbooks/resolver-configuration.md`.
 
 `make compose-smoke` runs the scripted acceptance transcript when that script is present in the
 tree you have. In a public checkout it is not, so the target prints the manual path and exits

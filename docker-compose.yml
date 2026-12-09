@@ -54,7 +54,13 @@ services:
     cap_drop:
       - ALL
     cap_add:
-      # Binding :53 as uid 65532 needs this and only this.
+      # Not what makes :53 bindable here. Docker lowers net.ipv4.ip_unprivileged_port_start to 0
+      # in a bridge container's own network namespace, so uid 65532 binds a privileged port with
+      # no capability at all — dropping every capability still works. The grant matters only
+      # where that sysctl is not lowered: host networking, where the namespace carries the host's
+      # value, or a runtime that does not set it. There a non-root process gains nothing from
+      # --cap-add alone (setuid clears the effective set), so plan on the host sysctl or a high
+      # port with a redirect; keep the grant for the runtimes that do map it through.
       - NET_BIND_SERVICE
     security_opt:
       - no-new-privileges:true
