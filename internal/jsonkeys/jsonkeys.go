@@ -27,10 +27,15 @@ var errUnexpectedEnd = errors.New("unexpected end of JSON input")
 // Find returns the object path and key of the first key repeated inside one JSON object.
 //
 // path names the enclosing object by the keys that led to it ("/components/schemas"), or "" for
-// the document root. ok is false when no object repeats a key. err reports a document the bytes
-// cannot be: empty, truncated, malformed, or more than one value — the same refusal json.Unmarshal
-// makes, so a caller that checks this before decoding does not get a clean duplicate verdict on
-// bytes a decoder will reject anyway.
+// the document root. An object reached through an array keeps the joining slash and carries no
+// index: the object in `{"x":[{"k":1}]}` is named "/x/". ok is false when no object repeats a key.
+// Keys are compared as decoded strings, so `{"\u0061":1,"a":2}` is one repeated name.
+//
+// err reports bytes a document cannot be: empty, truncated, malformed, or more than one value —
+// the set json.Unmarshal refuses, so a caller that checks here before decoding does not get a
+// clean duplicate verdict on bytes a decoder rejects anyway. The wording is json.Unmarshal's for
+// a truncated document and its own for trailing data, which a token reader would otherwise never
+// notice.
 func Find(raw []byte) (path, key string, ok bool, err error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()

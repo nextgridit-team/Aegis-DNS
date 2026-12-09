@@ -251,6 +251,44 @@ func readFixture(t *testing.T, name string, into any) {
 	}
 }
 
+// loadFixture is readFixture without the test handle: read the file, refuse a repeated key, then
+// decode. It exists so a test can observe a refusal from a fixture on disk — a *testing.T that
+// reports a failure cannot be asked afterwards whether it failed.
+func loadFixture(path string, into any) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return decodeDocument(path, raw, into)
+}
+
+// TestLoadFixtureRefusesARepeatedKeyInAFile checks the whole read path, not just the checker: a
+// fixture on disk whose bytes repeat a key is refused, naming the file and the key. readFixture
+// is this path plus a test handle. Proved by removal: decode through a plain json.Unmarshal in
+// loadFixture and this test decodes the document instead of refusing it.
+func TestLoadFixtureRefusesARepeatedKeyInAFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "route-table.json")
+	if err := os.WriteFile(path,
+		[]byte(`{"contract_version":"x","routes":[],"routes":[{"method":"GET","path":"/api/v1/x"}]}`), 0o600); err != nil {
+		t.Fatalf("write the duplicate-bearing fixture: %v", err)
+	}
+	var fx routeTableFixture
+	err := loadFixture(path, &fx)
+	if err == nil {
+		t.Fatal("a route table read from disk with a repeated key decoded: the parity check would grade the last-wins half")
+	}
+	for _, want := range []string{"route-table.json", `"routes"`, "appears twice"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("refusal %q does not name %q", err.Error(), want)
+		}
+	}
+
+	// The same path must load the shipped fixture.
+	if err := loadFixture(filepath.Join(fixtureDir, "route-table.json"), &fx); err != nil {
+		t.Fatalf("the shipped route table is refused: %v", err)
+	}
+}
+
 // decodeDocument refuses a document whose bytes repeat a key inside one object, then decodes it.
 //
 // A plain json.Unmarshal keeps the last value and silently drops the earlier one, so a fixture
