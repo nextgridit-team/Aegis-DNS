@@ -449,7 +449,10 @@ A copy whose pages are damaged but which SQLite still opens gets a verdict and t
     exit=5
 
 `store restore` runs the same check before it touches anything, and a refusal leaves the target
-exactly as it was — same bytes, same size, same mtime, no `.restore` file beside it:
+exactly as it was — same bytes, same size, same mtime, no `.restore` file beside it. A copy SQLite
+can open but which fails the check is refused with its verdict; a copy SQLite cannot open at all is
+refused one step earlier, and that message names the layer twice
+(`storage: restore: storage: ping …`) because the restore wraps the store's own error:
 
     aegisctl store restore --db /var/lib/aegis/aegis.db --from /srv/backup/torn.db
     {"code":"store_failed","detail":"storage: restore: /srv/backup/torn.db failed its integrity check: *** in database main *** …","ok":false}
@@ -537,8 +540,9 @@ Then, on the new instance:
 
 Same `from`, same `to`, `intact: true`: the migration added tables and did not rewrite the chain.
 The policy list was byte-identical before and after (1118 bytes). The old release's publish read
-carries only `generation`, `rules`, `content_hash` and `unchanged`; the new one adds `written_at`
-and `compiler`, and the three facts they share are unchanged:
+carries only `generation`, `rules`, `content_hash` and `unchanged`; the new one adds `written_at`,
+`compiler`, `engine`, `enforcement`, `enforcement_states` and `retention`, and the three facts they
+share are unchanged:
 
     {"generation":2,"rules":2,"content_hash":"c8cbeb40…"}
 
