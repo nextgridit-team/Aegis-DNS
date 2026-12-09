@@ -43,6 +43,7 @@ var storageNamesInServiceLayer = []string{
 	"ApprovalRejected",
 	"ApprovalRow",
 	"Cursor",
+	"ErrFeedNameTaken",
 	"ErrNoAuditEntry",
 	"ErrNoFeed",
 	"ErrNoQuery",

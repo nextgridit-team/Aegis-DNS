@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Aegis DNS management API",
-    "version": "1.0.66",
+    "version": "1.0.67",
     "description": "The REST face of the single app.Services layer (ADR-0003, D68(a)). Every route here has exactly one service method behind it, and MCP exposes the same methods."
   },
   "servers": [
@@ -684,6 +684,7 @@
           },
           "dialect": {
             "type": "string",
+            "description": "Source format: the parser the fetched bytes are read with. Omit to use hosts.",
             "enum": [
               "hosts",
               "adblock",
@@ -694,7 +695,9 @@
             "type": "string"
           },
           "enabled": {
-            "type": "boolean"
+            "type": "boolean",
+            "default": true,
+            "description": "A registered feed always syncs on its refresh interval; this build cannot pause one. Omit or send true. Sending false is refused with 422 - delete the feed to stop it syncing."
           },
           "refresh_every": {
             "type": "string",
@@ -1766,7 +1769,7 @@
             }
           },
           "422": {
-            "description": "Invalid request body",
+            "description": "Invalid request body, or a create carrying enabled=false: a feed cannot be paused in this build, and deleting it is what stops it syncing",
             "content": {
               "application/json": {
                 "schema": {
@@ -1776,7 +1779,7 @@
             }
           },
           "409": {
-            "description": "Idempotency-Key reused with a different request body, or the previous attempt's outcome is unknown; nothing was re-applied",
+            "description": "A feed with that name is already registered, or an Idempotency-Key was reused with a different request body, or the previous attempt's outcome is unknown; nothing was re-applied",
             "content": {
               "application/json": {
                 "schema": {
