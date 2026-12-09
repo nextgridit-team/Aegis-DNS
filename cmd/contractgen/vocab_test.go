@@ -1034,12 +1034,17 @@ func TestForbiddenFailsOnEverySpellingOfLaneVocabulary(t *testing.T) {
 		{"plural", "both of the " + ref("coders ", "log") + " entries agree", ref("coders ", "log")},
 		{"tab", "the proof is in the " + ref("coder\t", "log"), ref("coder\t", "log")},
 		{"no-break space", "the proof is in the " + ref("coder\u00a0", "log"), ref("coder\u00a0", "log")},
+		{"em dash", "the proof is in the " + ref("coder\u2014", "log"), ref("coder\u2014", "log")},
+		{"plural possessive", "both of the " + ref("coders' ", "log") + " entries agree", ref("coders' ", "log")},
+		{"plural on the second word", "read the " + ref("coder ", "logs"), ref("coder ", "logs")},
 		{"review, space", "a host run is not accepted by the " + ref("review ", "lane") + ".", ref("review ", "lane")},
 		{"review, hyphen", "a host run is not accepted by the " + ref("review-", "lane"), ref("review-", "lane")},
 		{"review, slash", "nothing here came from the " + ref("review/", "lane"), ref("review/", "lane")},
 		{"review, underscore", "nothing here came from the " + ref("review_", "lane"), ref("review_", "lane")},
 		{"review, possessive", "nothing here came from the " + ref("review's ", "lane"), ref("review's ", "lane")},
 		{"review, tab", "nothing here came from the " + ref("review\t", "lane"), ref("review\t", "lane")},
+		{"review, em dash", "nothing here came from the " + ref("review\u2014", "lane"), ref("review\u2014", "lane")},
+		{"review, plural", "nothing here came from the " + ref("review ", "lanes"), ref("review ", "lanes")},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			root, tracked := scratchTree(t, map[string]string{
