@@ -184,7 +184,7 @@ func run() error {
 	}
 	defer func() { _ = store.Close() }()
 	if err := store.Migrate(ctx); err != nil {
-		return fmt.Errorf("migrate: %w", err)
+		return err
 	}
 
 	now := func() time.Time { return time.Now().UTC() }

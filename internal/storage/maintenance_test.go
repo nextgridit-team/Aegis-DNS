@@ -1,11 +1,15 @@
 package storage
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -537,4 +541,164 @@ func TestRestoreRefusesAMissingCopy(t *testing.T) {
 	if after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
 		t.Fatalf("the live store changed: %d bytes -> %d bytes", before.Size(), after.Size())
 	}
+}
+
+// TestBackupIsReadableOnlyByItsOwner is the guard on the copy's mode. A backup holds every
+// credential digest and the whole audit chain; a file that VACUUM INTO creates with the process
+// umask is a file any local user can read, and a recovery procedure that says "copy it somewhere
+// safe" is not a permission model.
+func TestBackupIsReadableOnlyByItsOwner(t *testing.T) {
+	s, _ := maintenanceStore(t)
+	mustToken(t, s, "tok-a", "admin-a")
+	dest := filepath.Join(t.TempDir(), "aegis-backup.db")
+	if _, err := s.BackupTo(context.Background(), dest); err != nil {
+		t.Fatalf("BackupTo: %v", err)
+	}
+	fi, err := os.Stat(dest)
+	if err != nil {
+		t.Fatalf("stat backup: %v", err)
+	}
+	if mode := fi.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("backup mode = %o, want 600: the copy carries the credential table", mode)
+	}
+}
+
+// TestRestoreRefusesACorruptCopyAndLeavesTheLiveStoreAlone is the refusal both verbs depend on.
+// A truncated copy must be refused before the live file is touched, with a message that names
+// the copy, and the replace must leave nothing behind — no half-written .restore, no changed
+// bytes, no changed mtime.
+func TestRestoreRefusesACorruptCopyAndLeavesTheLiveStoreAlone(t *testing.T) {
+	s, path := maintenanceStore(t)
+	ctx := context.Background()
+	for _, id := range []string{"tok-a", "tok-b", "tok-c"} {
+		mustToken(t, s, id, "admin-"+id)
+	}
+	// Real stores have pages of rows, not three rows on one page: a copy is damaged by a torn
+	// page in the middle of a table, so the fixture has enough rows to have a middle.
+	if _, err := s.DB().ExecContext(ctx, `CREATE TABLE filler (id INTEGER PRIMARY KEY, v BLOB)`); err != nil {
+		t.Fatalf("create filler: %v", err)
+	}
+	blob := bytes.Repeat([]byte("aegis"), 100)
+	for i := 0; i < 400; i++ {
+		if _, err := s.DB().ExecContext(ctx, `INSERT INTO filler (v) VALUES (?)`, blob); err != nil {
+			t.Fatalf("insert filler row: %v", err)
+		}
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// A good backup first, then the copy an operator finds after a half-finished transfer.
+	good := filepath.Join(t.TempDir(), "good.db")
+	backupSource, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	if _, err := backupSource.BackupTo(ctx, good); err != nil {
+		t.Fatalf("BackupTo: %v", err)
+	}
+	_ = backupSource.Close()
+	corrupt := corruptCopyThatFailsIntegrity(t, good)
+
+	// The check refuses it on its own, so an operator learns before the restore.
+	checked, err := OpenReadOnly(ctx, corrupt)
+	if err != nil {
+		t.Fatalf("the copy should still open so the check can report on it: %v", err)
+	}
+	defer func() { _ = checked.Close() }()
+	if facts, err := checked.Integrity(ctx); err == nil && facts.Verdict == "ok" {
+		t.Fatal("store check passed a copy whose pages are damaged")
+	}
+
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat live: %v", err)
+	}
+	beforeSum := fileSHA(t, path)
+
+	_, err = RestoreFrom(ctx, corrupt, path)
+	if err == nil {
+		t.Fatal("restore accepted a truncated backup")
+	}
+	// The message has to say what was wrong with the copy. A restore that fails later, in
+	// VACUUM or in the rename, tells the operator nothing about the file they were handed,
+	// and the temp file it leaves is the one they will try next.
+	if !strings.Contains(err.Error(), "failed its integrity check") || !strings.Contains(err.Error(), corrupt) {
+		t.Fatalf("restore refused the copy without saying why: %v", err)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat live after the refusal: %v", err)
+	}
+	if !after.ModTime().Equal(before.ModTime()) || after.Size() != before.Size() {
+		t.Fatalf("the live store was touched by a refused restore: %d bytes -> %d bytes", before.Size(), after.Size())
+	}
+	if fileSHA(t, path) != beforeSum {
+		t.Fatal("the live store's bytes changed under a refused restore")
+	}
+	if _, err := os.Stat(path + ".restore"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the refused restore left %s beside the live store", filepath.Base(path)+".restore")
+	}
+
+	// And the live store still opens, with its credentials where they were: "untouched" means
+	// usable, not merely identical.
+	live, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("open the live store after the refusal: %v", err)
+	}
+	defer func() { _ = live.Close() }()
+	facts, err := live.Integrity(ctx)
+	if err != nil {
+		t.Fatalf("integrity of the live store after the refusal: %v", err)
+	}
+	if facts.Tokens != 3 {
+		t.Fatalf("live store holds %d credentials after a refused restore, want 3", facts.Tokens)
+	}
+}
+
+// fileSHA is the file's digest, read the way an operator checks a copy with sha256sum.
+func fileSHA(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	sum := sha256.Sum256(data)
+	return fmt.Sprintf("%x", sum)
+}
+
+// corruptCopyThatFailsIntegrity writes a copy of src whose pages are damaged but which SQLite
+// still opens, which is the case that separates a verdict check from a ping: a truncated file
+// fails at open, while a store with a torn page opens, reports, and would otherwise be served.
+// The offset is found by experiment rather than chosen, because free pages are not damaged by
+// writing over them.
+func corruptCopyThatFailsIntegrity(t *testing.T, src string) string {
+	t.Helper()
+	ctx := context.Background()
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("read %s: %v", src, err)
+	}
+	dest := filepath.Join(t.TempDir(), "corrupt.db")
+	for off := int64(12288); off+1024 < int64(len(data)); off += 4096 {
+		damaged := append([]byte(nil), data...)
+		for i := off + 32; i < off+1024; i++ {
+			damaged[i] = 0xFF
+		}
+		if err := os.WriteFile(dest, damaged, 0o600); err != nil {
+			t.Fatalf("write %s: %v", dest, err)
+		}
+		ro, err := OpenReadOnly(ctx, dest)
+		if err != nil {
+			continue // this offset broke the header or a page the opener needs
+		}
+		facts, err := ro.Integrity(ctx)
+		_ = ro.Close()
+		if err == nil && facts.Verdict != "ok" {
+			return dest
+		}
+	}
+	t.Fatalf("could not damage a copy of %s in a way its checker reports", src)
+	return ""
 }
