@@ -45,8 +45,13 @@ func criterion9Rules(n int) []policy.Rule {
 	return rules
 }
 
-// loadResult is one measured run: throughput and the tail latency.
+// loadResult is one measured run: throughput and the tail latency, and the address it came from.
+// The address is carried rather than passed around so a control pair can be checked for having
+// measured ONE server: the leg that motivated this guard had its subject swapped by a single
+// argument, and the guard then reported "identical legs differ 46 %" about a baseline and a policy
+// server and skipped a window that was genuinely red.
 type loadResult struct {
+	addr     string
 	queries  int
 	asked    int
 	lost     int
@@ -155,14 +160,15 @@ func driveQueriesName(addr, qname string, total, workers int) (loadResult, error
 	elapsed := time.Since(start)
 
 	if lost > 0 {
-		return loadResult{queries: len(lat), lost: lost, asked: per * workers, firstErr: firstErr},
+		return loadResult{addr: addr, queries: len(lat), lost: lost, asked: per * workers, firstErr: firstErr},
 			fmt.Errorf("%d of %d queries errored (first: %v)", lost, per*workers, firstErr)
 	}
 	if len(lat) == 0 {
-		return loadResult{}, fmt.Errorf("no query completed")
+		return loadResult{addr: addr}, fmt.Errorf("no query completed")
 	}
 	sort.Slice(lat, func(i, j int) bool { return lat[i] < lat[j] })
 	return loadResult{
+		addr:    addr,
 		queries: len(lat),
 		asked:   per * workers,
 		elapsed: elapsed,
@@ -330,6 +336,17 @@ func firstError(a, b error) error {
 // recordTolerated writes a tolerated-event line to the three sinks that can actually carry it. It is
 // one function so the two tolerated events — a p99 ceiling breach and a query loss — cannot drift
 // into different formats or different failure behaviour.
+// skipUnmeasured records the reason and skips the test. Every way out of this file that produces no
+// verdict goes through here — a contended host, an unconfirmed ceiling, and -short. There are three of
+// them because they were written at different times, and only the first wrote anything: the second
+// recorded nothing, and the third was a bare t.Skip. A skip that leaves no line is a green tick nobody
+// can tell from a verdict that held.
+func skipUnmeasured(t *testing.T, msg string) {
+	t.Helper()
+	recordTolerated(t, msg)
+	t.Skip(msg)
+}
+
 func recordTolerated(t *testing.T, line string) {
 	t.Helper()
 	// stderr, not t.Logf: -v prints the captured stream anyway, so logging as well shows every
@@ -387,14 +404,41 @@ func startMeasuredServer(tb testing.TB, set *policy.CompiledSet, bypass bool, up
 //
 // THE BUDGET IS A RATIO, MEASURED ON A SHARED MACHINE. Both legs are relative to a
 // baseline taken in the same run on the same host, which cancels a slow machine but not a
-// loaded one: a build from another lane landing mid-round moves p99 far more than it moves
+// loaded one: another build landing mid-round moves p99 far more than it moves
 // the baseline, and a single-round verdict then fails for a reason that has nothing to do
 // with this code. Observed once at 6.07 s under five concurrent builds — p99 ratio 2.49
 // against a 2.0 budget, throughput 0.81 and passing — while four copies of the test running
 // against itself were all green.
 //
-// What protects the verdict: three rounds, each measuring baseline and loaded server back
-// to back, and TWO verdicts of deliberately different shape.
+// THE CONTROL PAIR, after two public CI runs failed on load. One runner reported its no-policy
+// baseline at 10522 qps and then at 5695 — 46 % apart, on the same host, on the same code — so the
+// same loaded number reads as 0.52 against the first baseline, 0.97 against the second and 0.68
+// against their mean: which round the loaded leg happened to follow decided the verdict, and two of
+// those three readings fail a budget that had nothing to do with the change under review.
+// Interleaving the legs does not fix it, because the rounds were minutes apart and the host moved
+// between them.
+//
+// So each round now measures the SAME server twice, once on either side of the loaded leg, and a
+// window is used only if those two identical measurements agree within 10 %. The spread is what
+// it is for: identical work cannot be moved apart by a change to the policy engine, so the test
+// for a usable window is blind to the thing the window is measuring (TestCriterion9Verdict pins
+// both directions — a tight pair with an appalling ratio is still usable, which is what stops
+// the guard from learning to discard inconvenient verdicts). A window that fails the spread is
+// reported and another is measured, up to ten attempts; three usable rounds make a verdict.
+//
+// When the host never holds still, the test SKIPS with every spread printed and says the
+// criterion is graded by `make gate` on a quiet host. That is deliberate and it is not a pass:
+// a host that cannot repeat an identical leg cannot resolve a 30 % difference either, and calling
+// that a budget failure is what sent the last reader hunting a regression that was not there.
+// The skip is a MESSAGE, not a silence: it names every spread it saw and writes the same line to the
+// gate's tolerated-event log, which under `make gate` is the step's own go-test-race.log — an
+// artifact the gate keeps — so the absence of a verdict is recoverable from the gate rather than
+// being a tick indistinguishable from a verdict that held. It is not printed on the gate's console,
+// and this paragraph says so rather than claiming a line the reader would go looking for and not
+// find.
+//
+// What protects the verdict: three usable rounds, each bracketed by a control pair, and TWO
+// verdicts of deliberately different shape.
 //
 //	throughput: median(ratios) >= 0.70. A rate is smooth, so one spiky round is load and
 //	            the median is the right arbiter.
@@ -416,9 +460,13 @@ func startMeasuredServer(tb testing.TB, set *policy.CompiledSet, bypass bool, up
 // sample and a scheduling hiccup of a few milliseconds moves it several-fold. Each round now asks
 // for 20000, and the round line prints the count ACTUALLY measured as measured/asked, so the tail
 // size is a printed fact rather than an assumption — 99 % of 20000 is the sample the p99 names, and
-// a round that lost queries says so instead of shrinking quietly. Cost 0.8 s of gate time (test
-// 1.6 s -> 2.4 s, still far from the 20 s a bounded gate check may spend). Measured on a host that
-// was NOT quiet — load average 14.2, 15.1, 15.4 across three consecutive runs, which is the point:
+// a round that lost queries says so instead of shrinking quietly. Cost, measured here rather than
+// estimated: 2.9 s against 2.0 s for the shape it replaces, 9.0 s under -race, and 19-26 s on a host
+// with two spinners pinned to the test's own two cores, where four to six attempts were needed and
+// one or two windows were discarded, at 13.6 %, 18.0 % and 31.9 % leg divergence. The spread of that
+// range is the point of the guard: a contended host pays for every discarded window, so the attempt
+// count is bounded and the bound is printed. Measured on a host that was NOT quiet —
+// load average 14.2, 15.1, 15.4 across three consecutive runs, which is the point:
 //
 //	run 1: throughput median 1.02, p99 median 1.06, p99 max 1.43
 //	run 2: throughput median 1.04, p99 median 0.93, p99 max 0.95
@@ -429,7 +477,7 @@ func startMeasuredServer(tb testing.TB, set *policy.CompiledSet, bypass bool, up
 // still caught here rather than in a benchmark nobody runs. -short skips it, as before.
 func TestCriterion9Budget(t *testing.T) {
 	if testing.Short() {
-		t.Skip("performance gate skipped in -short")
+		skipUnmeasured(t, "performance gate skipped in -short: this run measured nothing about the budget")
 	}
 	up := startStubUpstream(t, answeringStub(t))
 
@@ -438,28 +486,75 @@ func TestCriterion9Budget(t *testing.T) {
 	polAddr := startMeasuredServer(t, loaded, false, up)
 
 	const (
+		// rounds is how many USABLE rounds the verdict is computed from.
 		rounds = 3
+		// maxAttempts bounds the work a contended host can cost: each attempt is three legs, so
+		// ten attempts is thirty measured legs at best and fifty at worst, because a lost leg buys one
+		// confirmatory measurement, against the three a quiet host needs.
+		maxAttempts = 10
 		// roundTotal is what each measurement ASKS for; the round log prints measured/asked, so a
 		// lost query cannot hide behind a smaller denominator.
 		roundTotal = 20000
 	)
-	var ratios, p99Ratios [3]float64
-	for i := 0; i < rounds; i++ {
-		// Interleaved on purpose: a load spike that lands during this round hits the baseline
-		// and the loaded server alike, so it moves both sides of the ratio.
-		base, pol := measurePair(t, i+1, baseAddr, polAddr, roundTotal)
-		ratios[i] = pol.qps / base.qps
-		p99Ratios[i] = float64(pol.p99) / float64(base.p99)
-		t.Logf("round %d: baseline %d/%d samples in %s = %.0f qps, p99 %s | 250k %d/%d samples in %s = %.0f qps, p99 %s | ratios %.2f / %.2f",
-			i+1, base.queries, roundTotal, base.elapsed, base.qps, base.p99,
-			pol.queries, roundTotal, pol.elapsed, pol.qps, pol.p99, ratios[i], p99Ratios[i])
+
+	var usable []roundSample
+	for attempt := 1; attempt <= maxAttempts && len(usable) < rounds; attempt++ {
+		// The control pair is the same server measured twice around the loaded leg. Identical
+		// work means its spread measures the HOST and not the engine: a regression in Evaluate
+		// cannot move two baseline legs apart, so this test for a usable round cannot be
+		// satisfied or defeated by the thing the round is measuring.
+		base1, pol := measurePair(t, attempt, baseAddr, polAddr, roundTotal)
+		base2, clean := measureControl(t, base1, baseAddr, "baseline (no policy)", roundTotal)
+
+		sample, err := newRoundSample(base1, base2, pol, baseAddr, polAddr, clean)
+		if err != nil {
+			t.Fatalf("round %d: %v", attempt, err)
+		}
+
+		t.Logf("round %d: baseline %d/%d samples in %s = %.0f qps, p99 %s | 250k %d/%d samples in %s = %.0f qps, p99 %s | control %d/%d in %s = %.0f qps, p99 %s | ratios %.2f / %.2f | control spread %.3f (%s)",
+			attempt, base1.queries, roundTotal, base1.elapsed, base1.qps, base1.p99,
+			pol.queries, roundTotal, pol.elapsed, pol.qps, pol.p99,
+			base2.queries, roundTotal, base2.elapsed, base2.qps, base2.p99,
+			sample.ratio, sample.p99Ratio, sample.spread, usableText(sample.usable))
+
+		if sample.usable {
+			usable = append(usable, sample)
+		} else if !clean {
+			t.Logf("round %d discarded: the control leg lost queries or measured nothing, and a partial sample is not a measurement; measuring another round", attempt)
+		} else {
+			t.Logf("round %d discarded: the two identical baseline legs at %s differ by %.1f%%, so this window was measuring the host's load rather than the policy engine (tolerance %.0f%%); measuring another round",
+				attempt, base1.addr, sample.spread*100, nullTolerance*100)
+		}
 	}
 
-	ratio := medianOf(ratios[:])
-	p99Median := medianOf(p99Ratios[:])
-	p99Max := maxOf(p99Ratios[:])
-	t.Logf("verdict: throughput median %.2f (budget >= 0.70); p99 median %.2f (budget <= 2.0), p99 max %.2f (per-round ceiling 3.0)",
-		ratio, p99Median, p99Max)
+	// rounds, not two: the median is taken over an odd count on purpose (medianOf refuses an even
+	// one, and an even median is the average of two samples wearing a median's name). Two usable
+	// windows are not a verdict, they are a coin.
+	if len(usable) < rounds {
+		// Not a pass and not a failure: a host that cannot hold two identical legs within the
+		// tolerance cannot resolve a 30 % throughput difference either, and calling that a
+		// budget failure sends the next reader hunting a regression in a policy engine that was
+		// never measured. The skip is printed with every round's spread so the absence of a
+		// verdict is visible rather than inferred from a green tick.
+		var spreads []float64
+		for _, s := range usable {
+			spreads = append(spreads, s.spread)
+		}
+		skipUnmeasured(t, fmt.Sprintf("criterion 9 is not measurable on this host: %d of %d attempts held two identical baseline legs within %.0f%% (usable spreads %v). Re-run on an idle machine; this criterion is graded where the host can repeat an identical leg",
+			len(usable), maxAttempts, nullTolerance*100, spreads))
+	}
+
+	var ratios, p99Ratios []float64
+	for _, s := range usable {
+		ratios = append(ratios, s.ratio)
+		p99Ratios = append(p99Ratios, s.p99Ratio)
+	}
+
+	ratio := medianOf(ratios)
+	p99Median := medianOf(p99Ratios)
+	p99Max := maxOf(p99Ratios)
+	t.Logf("verdict over %d usable rounds: throughput median %.2f (budget >= 0.70); p99 median %.2f (budget <= 2.0), p99 max %.2f (per-round ceiling 3.0)",
+		len(usable), ratio, p99Median, p99Max)
 	t.Logf("throughput ratios %v, p99 ratios %v", ratios, p99Ratios)
 
 	// Two verdicts, deliberately of different shape. Throughput is a RATE: smooth, and one
@@ -470,27 +565,297 @@ func TestCriterion9Budget(t *testing.T) {
 	// single round may exceed 3.0 UNCHECKED: a breach is not a failure by itself, it buys one
 	// confirmatory round, and only a second breach fails. Read as a bare ceiling this line sends a
 	// reader hunting a bug the next time one round breaches and the gate passes (D72(a), (e)).
-	if ratio < 0.70 {
-		t.Fatalf("throughput budget: median ratio %.2f over %d rounds is below the 0.70 budget (rounds: %v)",
-			ratio, rounds, ratios)
-	}
-	if p99Median > 2.0 {
-		t.Fatalf("p99 budget: median ratio %.2f over %d rounds is above the 2.0 budget (rounds: %v, max %.2f)",
-			p99Median, rounds, p99Ratios, p99Max)
+	if msg := budgetVerdict(ratios, p99Ratios); msg != "" {
+		t.Fatalf("%s", msg)
 	}
 	if p99Max > 3.0 {
 		// A breach buys one confirmatory round of the same measurement. A genuine tail regression
 		// breaches twice; a scheduling spike on a loaded host breaches once, and failing the gate on
 		// it would be the "someone else was building" red that this test exists to avoid. Both
 		// numbers are printed, so a confirmed breach reports the pair rather than the second alone.
-		base, pol := measurePair(t, 0, baseAddr, polAddr, roundTotal)
-		confirm := float64(pol.p99) / float64(base.p99)
+		base1, pol := measurePair(t, 0, baseAddr, polAddr, roundTotal)
+		base2, clean := measureControl(t, base1, baseAddr, "baseline (no policy)", roundTotal)
+		if !clean || !usableRound(nullSpread(base1, base2)) {
+			t.Logf("confirmatory round for the p99 ceiling discarded: its control spread was %.1f%%, so it cannot confirm or clear a breach", nullSpread(base1, base2)*100)
+			skipUnmeasured(t, fmt.Sprintf("the p99 ceiling was breached at %.2f and the confirmatory round could not be measured on this host; re-run on an idle machine, which is the only place this criterion can be settled", p99Max))
+		}
+		confirm := float64(pol.p99) / float64((base1.p99+base2.p99)/2)
 		fail, tolerated, msg := decideBreach(true, p99Max, confirm, 3.0)
 		if fail {
 			t.Fatalf("%s", msg)
 		}
 		recordTolerated(t, tolerated)
 	}
+}
+
+// nullTolerance is how far apart two measurements of the SAME server may be for the window they
+// bracket to count. It is a property of the host, not of the budget: the criterion asks whether
+// 250k rules cost at most 30 % of the throughput, and a host that cannot repeat an identical leg
+// within 10 % is not a scale that can weigh that.
+const nullTolerance = 0.10
+
+// roundSample is one attempt: the control pair that brackets the loaded leg, and what they measured.
+type roundSample struct {
+	base1, base2, pol loadResult
+	ratio             float64
+	p99Ratio          float64
+	spread            float64
+	usable            bool
+}
+
+// newRoundSample computes everything a round is judged on, from its three legs alone, and refuses a
+// round whose legs came from the wrong servers.
+//
+// It is a function rather than a loop body for two reasons, and the second one was learned the hard
+// way. The first: the absence of the ratio from the usability decision is what keeps the guard from
+// discarding inconvenient verdicts, and that absence cannot be asserted inside a loop. The second:
+// the subject check used to live in the caller (measureControl), so a caller that measured the
+// loaded server as its control leg never reached it — the suite stayed green and printed a ratio of
+// 1.02, which is what "the denominator is the thing under test" looks like. A check the caller has to
+// route through is a check the caller can walk around; here every leg is held against the address it
+// is supposed to have, and the loop does not construct a sample any other way.
+func newRoundSample(base1, base2, pol loadResult, base, loaded string, clean bool) (roundSample, error) {
+	for _, leg := range []struct {
+		what string
+		got  string
+		want string
+	}{
+		{"the first baseline leg", base1.addr, base},
+		{"the second baseline leg", base2.addr, base},
+		{"the loaded leg", pol.addr, loaded},
+	} {
+		if leg.got != leg.want {
+			return roundSample{}, fmt.Errorf("%s measured %q, not %q: a round whose legs came from the wrong servers measures the subjects rather than the host, and a control pair that measured the loaded server twice makes every ratio near 1.0 forever",
+				leg.what, leg.got, leg.want)
+		}
+	}
+	spread := nullSpread(base1, base2)
+	return roundSample{
+		base1:    base1,
+		base2:    base2,
+		pol:      pol,
+		spread:   spread,
+		ratio:    pol.qps / ((base1.qps + base2.qps) / 2),
+		p99Ratio: float64(pol.p99) / float64((base1.p99+base2.p99)/2),
+		// The spread and the loss rule, and nothing else. usableRound is the only decision here.
+		usable: clean && usableRound(spread),
+	}, nil
+}
+
+// measureControl measures the second leg of a control pair, at the named baseline address, and fails
+// if the first leg it is given came from somewhere else.
+//
+// The subject is named rather than inferred, because both ways of inferring it lose the criterion
+// quietly: two independent address arguments let one changed argument measure a baseline and a policy
+// server, and taking the address from the first leg lets both legs measure whatever the first one
+// did. Neither is decided here, though - the round's own constructor holds every leg against the
+// address it is supposed to have, because a check that lives only in the call a caller is expected to
+// make is a check the caller can walk around, and one did.
+func measureControl(t *testing.T, base1 loadResult, want, label string, total int) (loadResult, bool) {
+	t.Helper()
+	if base1.addr != want {
+		t.Fatalf("the first leg of the control pair measured %q, not the baseline server %q: a pair bracketing the loaded leg has to measure the baseline, or the spread is the loaded server's own variance and the ratio's denominator is the thing under test",
+			base1.addr, want)
+	}
+	second, clean := measureClean(t, want, label, total)
+	return second, clean
+}
+
+// measureClean measures one leg and reports whether it is usable. A loss makes it unusable rather
+// than tolerable: measurePair's loss discipline buys one confirmatory round for the pair it owns, and
+// a control leg that lost queries is not a second opinion on anything — the first version of this
+// control read a leg that had dropped 851 queries as `0 qps`, which the spread then reported as
+// "100 % apart, host is loaded" when the truth was "the sample is not a sample".
+func measureClean(t *testing.T, addr, label string, total int) (loadResult, bool) {
+	t.Helper()
+	r := measureWarm(t, addr, label, total, 8)
+	if r.lost > 0 || r.elapsed <= 0 || r.qps <= 0 {
+		t.Logf("%s lost queries or measured nothing (%s), so the leg cannot be used", label, lossText(label, r))
+		return r, false
+	}
+	return r, true
+}
+
+// nullSpread is the relative difference between two measurements of the same server.
+func nullSpread(a, b loadResult) float64 {
+	hi := math.Max(a.qps, b.qps)
+	if hi <= 0 {
+		return 1
+	}
+	return math.Abs(a.qps-b.qps) / hi
+}
+
+// usableRound reports whether a window whose identical legs differed by spread may be used. It takes
+// the spread and nothing else on purpose: a guard that could see the ratio it is guarding would be
+// a guard that discards inconvenient verdicts.
+func usableRound(spread float64) bool { return spread <= nullTolerance }
+
+// usableText renders the flag for the round line.
+func usableText(usable bool) string {
+	if usable {
+		return "usable"
+	}
+	return "discarded"
+}
+
+// budgetVerdict applies the criterion's two budgets to the usable rounds and returns the failure
+// message, or "" when both hold. It is a function of the numbers alone so the failure it reports can
+// be pinned by a test: a rule that only runs when a shared machine misbehaves is a rule nobody has
+// tested, and this one has now misbehaved twice on a public runner.
+func budgetVerdict(ratios, p99Ratios []float64) string {
+	if ratio := medianOf(ratios); ratio < 0.70 {
+		return fmt.Sprintf("throughput budget: median ratio %.2f over %d usable rounds is below the 0.70 budget (rounds: %v)",
+			ratio, len(ratios), ratios)
+	}
+	if p99Median := medianOf(p99Ratios); p99Median > 2.0 {
+		return fmt.Sprintf("p99 budget: median ratio %.2f over %d usable rounds is above the 2.0 budget (rounds: %v, max %.2f)",
+			p99Median, len(p99Ratios), p99Ratios, maxOf(p99Ratios))
+	}
+	return ""
+}
+
+// TestCriterion9Verdict pins the two decisions that keep a shared host from inventing a verdict:
+// which windows may be used at all, and what the budgets say about the ones that may.
+//
+// The numbers in "the window a contended runner produced" are the ones a public CI run actually
+// printed — baseline 10522 qps, loaded 5520, control 5695 — and the point of the case is that this
+// window is not evidence of a slow policy engine OR of a fast one: it is evidence that the host was
+// moving under the measurement, and the decision is to measure another round rather than to rule.
+func TestCriterion9Verdict(t *testing.T) {
+	t.Run("the window a contended runner produced is discarded, not ruled on", func(t *testing.T) {
+		base1 := loadResult{qps: 10522, p99: time.Millisecond}
+		base2 := loadResult{qps: 5695, p99: time.Millisecond}
+		pol := loadResult{qps: 5520, p99: time.Millisecond}
+		base1.addr, base2.addr, pol.addr = "base", "base", "loaded"
+		sample, err := newRoundSample(base1, base2, pol, "base", "loaded", true)
+		if err != nil {
+			t.Fatalf("the contended window was rejected as mis-measured: %v", err)
+		}
+		if sample.spread < 0.4 {
+			t.Fatalf("spread %.3f does not reproduce the runner's 46%% divergence", sample.spread)
+		}
+		if sample.usable {
+			t.Fatalf("a window whose identical legs differ by %.1f%% was usable; the ratio it would carry is %.2f and the ratio is exactly what the discard must not look at",
+				sample.spread*100, sample.ratio)
+		}
+		// The same numbers stated as the three verdicts the same loaded leg would earn, depending
+		// only on which baseline round it was divided by. Two of the three fail.
+		for _, tc := range []struct {
+			base float64
+			want string
+		}{{10522, "low"}, {5695, "high"}, {(10522 + 5695) / 2, "mean"}} {
+			ratio := pol.qps / tc.base
+			if tc.want == "low" && ratio >= 0.70 {
+				t.Fatalf("ratio against the first baseline is %.2f, not the sub-budget figure the case describes", ratio)
+			}
+			if tc.want == "high" && ratio <= 0.70 {
+				t.Fatalf("ratio against the second baseline is %.3f, which no longer passes the budget the case depends on", ratio)
+			}
+			if tc.want == "mean" && math.Abs(ratio-0.68) > 0.005 {
+				t.Fatalf("ratio against the mean baseline is %.3f, not the 0.68 this case names", ratio)
+			}
+		}
+	})
+
+	t.Run("the round decision cannot see the ratio", func(t *testing.T) {
+		// Tight pair, catastrophic ratio: still usable. This is the loop's own decision path, not
+		// just usableRound — the plant that motivated it added a ratio condition to the loop and
+		// left every other test green, because usableRound itself had not changed.
+		quiet := loadResult{addr: "base", qps: 80000, p99: time.Millisecond}
+		slow := loadResult{addr: "loaded", qps: 4000, p99: 50 * time.Millisecond}
+		sample, err := newRoundSample(quiet, quiet, slow, "base", "loaded", true)
+		if err != nil {
+			t.Fatalf("the quiet pair was rejected as mis-measured: %v", err)
+		}
+		if !sample.usable {
+			t.Fatalf("a 1%% control spread with a ratio of %.2f was discarded; the guard has learned to reject bad news", sample.ratio)
+		}
+		if msg := budgetVerdict([]float64{sample.ratio}, []float64{sample.p99Ratio}); !strings.Contains(msg, "throughput budget") {
+			t.Fatalf("the verdict on that sample was %q, not a throughput failure", msg)
+		}
+	})
+
+	t.Run("a control leg that measured nothing makes the round unusable", func(t *testing.T) {
+		a := loadResult{addr: "base", qps: 50000, p99: time.Millisecond}
+		empty := loadResult{addr: "base"}
+		loaded := loadResult{addr: "loaded", qps: 50000, p99: time.Millisecond}
+		if s, err := newRoundSample(a, empty, loaded, "base", "loaded", true); err != nil || s.usable {
+			t.Fatalf("a round whose control leg measured 0 qps was usable (err %v); the spread then reads as 100 %% apart, which is the wrong story", err)
+		}
+		if s, err := newRoundSample(a, a, loaded, "base", "loaded", false); err != nil || s.usable {
+			t.Fatalf("a round the loss rule had already refused was usable regardless (err %v)", err)
+		}
+	})
+
+	t.Run("a round measured against the wrong servers is refused, not discarded", func(t *testing.T) {
+		// The plant that motivated this: the loop measured the LOADED server as its control leg and
+		// the suite stayed green, printing a ratio of 1.02. A mis-measured round is a failure, not a
+		// window to discard, because discarding it hides the mistake behind the same skip a contended
+		// host produces.
+		base := loadResult{addr: "base", qps: 50000, p99: time.Millisecond}
+		loaded := loadResult{addr: "loaded", qps: 50000, p99: time.Millisecond}
+		cases := []struct {
+			name              string
+			base1, base2, pol loadResult
+			base, loaded      string
+		}{
+			{"control leg measured the loaded server", base, loaded, loaded, "base", "loaded"},
+			{"first leg measured the loaded server", loaded, base, loaded, "base", "loaded"},
+			{"loaded leg measured the baseline", base, base, base, "base", "loaded"},
+			{"the pair is told to bracket the wrong server", base, base, loaded, "loaded", "loaded"},
+			{"the loaded leg is expected at the baseline", base, base, loaded, "base", "base"},
+		}
+		for _, tc := range cases {
+			if _, err := newRoundSample(tc.base1, tc.base2, tc.pol, tc.base, tc.loaded, true); err == nil {
+				t.Fatalf("%s: the round was accepted, so every ratio computed from it is a ratio of the subjects rather than of the policy engine", tc.name)
+			}
+		}
+	})
+
+	t.Run("the p99 budget is a verdict, not decoration", func(t *testing.T) {
+		// 2.9 is under the per-round ceiling of 3.0 and over the contract's 2.0. Before this case
+		// existed the ceiling branch was the only thing standing between a 2.9x tail and a green
+		// gate, and the ceiling tolerates one breach by design.
+		msg := budgetVerdict([]float64{1, 1, 1}, []float64{2.9, 2.9, 2.9})
+		if !strings.Contains(msg, "p99 budget") || !strings.Contains(msg, "2.90") {
+			t.Fatalf("a 2.9x median p99 produced %q, which does not fail the 2.0 budget", msg)
+		}
+		// And the ceiling case the median deliberately lets through: a single 2.9 round among clean
+		// ones still moves the median, so the pair has to be read together.
+		if msg := budgetVerdict([]float64{1, 1, 1}, []float64{0.9, 0.95, 2.9}); msg != "" {
+			t.Fatalf("one loud round among two quiet ones produced %q; the confirmatory round owns that case", msg)
+		}
+	})
+
+	t.Run("tolerance boundary", func(t *testing.T) {
+		if !usableRound(nullTolerance) {
+			t.Fatalf("a spread exactly at the %.2f tolerance was rejected", nullTolerance)
+		}
+		if usableRound(nullTolerance + 0.001) {
+			t.Fatalf("a spread just over the %.2f tolerance was usable", nullTolerance)
+		}
+	})
+
+	t.Run("a slow engine on a quiet host still fails the budget", func(t *testing.T) {
+		base1 := loadResult{qps: 80000}
+		base2 := loadResult{qps: 79000}
+		pol := loadResult{qps: 40000}
+		spread := nullSpread(base1, base2)
+		if !usableRound(spread) {
+			t.Fatalf("the quiet pair was rejected at spread %.3f", spread)
+		}
+		ratio := pol.qps / ((base1.qps + base2.qps) / 2)
+		msg := budgetVerdict([]float64{ratio, ratio, ratio}, []float64{1.0, 1.0, 1.0})
+		if !strings.Contains(msg, "throughput budget") || !strings.Contains(msg, "0.50") {
+			t.Fatalf("verdict %q does not name the throughput budget and the ratio it measured", msg)
+		}
+	})
+
+	t.Run("within budget is silent", func(t *testing.T) {
+		if msg := budgetVerdict([]float64{1.02, 0.99, 1.01}, []float64{1.03, 0.99, 1.06}); msg != "" {
+			t.Fatalf("a run inside both budgets produced %q", msg)
+		}
+	})
 }
 
 // TestDecideLoss pins D73's four cases as a property of the decision rather than an event a host has
