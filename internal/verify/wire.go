@@ -43,8 +43,8 @@ const MaxRecord = 4096
 // cannot refuse to spend time on.
 //
 // Digest is filled in by the encoder and is not a caller-supplied field: it is a hash of exactly
-// what this request asks — its id, its deadline, its patterns in order and the action they are
-// expected to be observed with. The answer must echo it, and it is what makes correlation by id
+// what this request asks — its id, its deadline, its patterns in order, the action they are
+// expected to be observed with, and the client tag the question is asked for. The answer must echo it, and it is what makes correlation by id
 // alone insufficient: an id says "this is about the message with that name", a digest says "this
 // is about that question", and only the second can stop a reply about some other name from being
 // read as an observation of this one.
@@ -57,7 +57,11 @@ type Request struct {
 	Deadline time.Time `json:"deadline"`
 	Patterns []string  `json:"patterns"`
 	Expected string    `json:"expected"`
-	Digest   string    `json:"digest"`
+	// ClientTag is the identity the data plane would resolve for the source a probe asks
+	// about. It is empty for an unscoped question. Without it a scoped policy can only be
+	// probed as though it applied to no client, which is exactly the answer "allow".
+	ClientTag string `json:"client_tag,omitempty"`
+	Digest    string `json:"digest"`
 }
 
 // Probe is one pattern's observed verdict, field for field the engine's own result.
@@ -93,9 +97,10 @@ type Response struct {
 }
 
 // digest is the identity of the question: a hash over the request's id, its deadline, the action it
-// expects and its patterns in order. Length prefixes separate the fields, so no pattern can spell
-// its way into another field's position; the deadline is hashed as UTC nanoseconds so the same
-// instant hashes the same in both processes whatever location the decoded time carries.
+// expects, its patterns in order, and the client tag the question is asked for. Length prefixes
+// separate the fields, so no pattern can spell its way into another field's position; the deadline
+// is hashed as UTC nanoseconds so the same instant hashes the same in both processes whatever
+// location the decoded time carries.
 func (r Request) digest() string {
 	h := sha256.New()
 	// A hash.Hash's writes cannot fail; the record's bound is enforced by encode, and the digest is
@@ -109,6 +114,7 @@ func (r Request) digest() string {
 	for _, p := range r.Patterns {
 		digestField(h, p)
 	}
+	digestField(h, r.ClientTag)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
