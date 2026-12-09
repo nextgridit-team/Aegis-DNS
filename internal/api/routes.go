@@ -29,7 +29,7 @@ type route struct {
 	Handler    http.HandlerFunc
 }
 
-// ContractVersion is the contract document's baseline that this surface implements. The
+// ContractVersion is the baseline of the contract document that this surface implements. The
 // capability manifest reports it and the OpenAPI contract test asserts the document carries
 // the same value, so a stale spec fails the gate instead of misleading an agent.
 const ContractVersion = "1.0.66"

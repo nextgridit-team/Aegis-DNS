@@ -316,6 +316,13 @@ var (
 	// slabRefRe matches a work-item name of the other spelling: the word "slab" and a number, with a
 	// space or a hyphen between, since both spellings were used.
 	slabRefRe = regexp.MustCompile(`(?i)\bslab[ -][0-9]+\b`)
+	// sepRun is the run of separators the two lane arms allow between their words. It is not \s,
+	// which would also match a newline: these arms grade one line at a time, so a name split across
+	// two lines is out of reach for any pattern here, and a class that pretended otherwise would
+	// only be a comment promising something the scanner cannot do. It does cover every space
+	// separator the prose arm already accepts (a no-break space included) plus the tab, because a
+	// name that differs only in the whitespace between its words is the same name.
+	sepRun = `(?:[\p{Zs}\t]|[ _./-])+`
 	// laneLogRefRe matches the name of a per-lane work log wherever it appears, in every spelling the
 	// tree has used. The arm saw one spelling only - the two words joined by a hyphen - which made it
 	// a guard on a spelling rather than on the name: a shipped comment naming the same document with
@@ -323,13 +330,13 @@ var (
 	// expected. A reader of a public export can open neither spelling, which is the property the rule
 	// is about. The words are assembled from pieces here for the same reason the fixed spelling was:
 	// this file ships and is inside the surface it grades.
-	laneLogRefRe = regexp.MustCompile(`(?i)\b` + "CODER" + `(?:['\x{2019}]s)?[ _./-]+` + "LOG" + `\b`)
+	laneLogRefRe = regexp.MustCompile(`(?i)\b` + "CODER" + `(?:['\x{2019}]?s)?` + sepRun + "LOG" + `\b`)
 	// laneLaneRefRe matches a phrase that names an internal build lane: the words "review" and
 	// "lane", joined by any separator the tree has used. It is a second spelling of the same
 	// subject, found the same way: a shipped Makefile comment named that lane to say a host run is
 	// not accepted there, and no arm knew the phrase. The single word "lane" is deliberately not in
 	// the class: it is ordinary English, and a rule that refused it would be switched off.
-	laneLaneRefRe = regexp.MustCompile(`(?i)\b` + "REVIEW" + `[ _./-]+` + "LANE" + `\b`)
+	laneLaneRefRe = regexp.MustCompile(`(?i)\b` + "REVIEW" + `(?:['\x{2019}]?s)?` + sepRun + "LANE" + `\b`)
 	// lanePathRefRe matches the lane directory's name, not one spelling of a path into it: the rule
 	// is about naming a document a public reader cannot have, and the directory name with no
 	// trailing slash names it exactly as well as a path below it does. A pattern that insisted on

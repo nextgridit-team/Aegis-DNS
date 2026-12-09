@@ -1030,10 +1030,16 @@ func TestForbiddenFailsOnEverySpellingOfLaneVocabulary(t *testing.T) {
 		{"two spaces", "the proof in the " + ref("coder  ", "log"), ref("coder  ", "log")},
 		{"underscore", "the proof in the " + ref("coder_", "log"), ref("coder_", "log")},
 		{"possessive", "recorded in the " + ref("coder's ", "log"), ref("coder's ", "log")},
+		{"curly possessive", "recorded in the " + ref("coder’s ", "log"), ref("coder’s ", "log")},
+		{"plural", "both of the " + ref("coders ", "log") + " entries agree", ref("coders ", "log")},
+		{"tab", "the proof is in the " + ref("coder\t", "log"), ref("coder\t", "log")},
+		{"no-break space", "the proof is in the " + ref("coder\u00a0", "log"), ref("coder\u00a0", "log")},
 		{"review, space", "a host run is not accepted by the " + ref("review ", "lane") + ".", ref("review ", "lane")},
 		{"review, hyphen", "a host run is not accepted by the " + ref("review-", "lane"), ref("review-", "lane")},
 		{"review, slash", "nothing here came from the " + ref("review/", "lane"), ref("review/", "lane")},
 		{"review, underscore", "nothing here came from the " + ref("review_", "lane"), ref("review_", "lane")},
+		{"review, possessive", "nothing here came from the " + ref("review's ", "lane"), ref("review's ", "lane")},
+		{"review, tab", "nothing here came from the " + ref("review\t", "lane"), ref("review\t", "lane")},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			root, tracked := scratchTree(t, map[string]string{
@@ -1060,7 +1066,10 @@ func TestLaneVocabularyLeavesOrdinaryEnglishAlone(t *testing.T) {
 		text string
 	}{
 		{"a review, then a lane", "a review of the rule, and a lane for each client"},
-		{"reviewer lane", "a reviewer " + ref("lane", "") + "is not a name"},
+		// "reviewer" then "lane": the shape a widening to a bare prefix would catch and a phrase
+		// rule must not. Kept because the row above it only proves the words need to be adjacent
+		// somewhere in the line, not that the first word has to end there.
+		{"reviewer, then lane", "a reviewer " + ref("lane", " ") + "is not a name"},
 		{"a log of reviews", "the resolver keeps a log of reviews it refused"},
 		{"coder identifier", "the " + ref("coder", "Log") + " field is set by the caller"},
 		{"fast lane", "a fast lane and a slow one"},

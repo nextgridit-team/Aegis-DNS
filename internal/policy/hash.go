@@ -2,8 +2,8 @@ package policy
 
 import "encoding/hex"
 
-// Hash is a SHA-256 digest as 64 lowercase hex characters — see the contract
-// document, "Encoding rules" §1. The same declaration exists as
+// Hash is a SHA-256 digest as 64 lowercase hex characters — see "Encoding
+// rules" §1 of the contract document. The same declaration exists as
 // dns.Hash and audit.Hash with identical text behaviour, because package dns and
 // package audit must not import policy (ADR-0002 rule 1). Go-side equality is
 // string equality; a value that fails Valid is an error at every boundary, never
