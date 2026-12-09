@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/nextgridit-team/aegis-dns/internal/api"
+	"github.com/nextgridit-team/aegis-dns/internal/jsonkeys"
 )
 
 const publicContractPath = "../../docs/public-contract/route-table.json"
@@ -482,7 +483,7 @@ func readParityAuditVersion(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := findDuplicateKey(raw); err != nil {
+	if err := jsonkeys.Reject(raw); err != nil {
 		return "", err
 	}
 	var fx struct {

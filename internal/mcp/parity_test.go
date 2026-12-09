@@ -31,6 +31,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/nextgridit-team/aegis-dns/internal/jsonkeys"
 )
 
 // route is one row of the normative table.
@@ -244,8 +246,42 @@ func readFixture(t *testing.T, name string, into any) {
 	if err != nil {
 		t.Fatalf("read %s: %v — the fixture ships with the tree; if it is missing the export is incomplete, not the test", path, err)
 	}
+	if err := decodeDocument(path, raw, into); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// decodeDocument refuses a document whose bytes repeat a key inside one object, then decodes it.
+//
+// A plain json.Unmarshal keeps the last value and silently drops the earlier one, so a fixture
+// with a duplicated key decodes cleanly and this package's parity claims are checked against half
+// the document. The bytes are checked first (jsonkeys.Reject), and the failure names the file and
+// the duplicated key.
+func decodeDocument(path string, raw []byte, into any) error {
+	if err := jsonkeys.Reject(raw); err != nil {
+		return fmt.Errorf("%s: %v", path, err)
+	}
 	if err := json.Unmarshal(raw, into); err != nil {
-		t.Fatalf("decode %s: %v", path, err)
+		return fmt.Errorf("decode %s: %v", path, err)
+	}
+	return nil
+}
+
+// TestReadFixtureRefusesARepeatedKey proves the parity fixtures are checked for a repeated key
+// before they are decoded. It feeds decodeDocument the shape readFixture decodes from
+// route-table.json with "routes" written twice: a bare json.Unmarshal keeps the last (empty) copy
+// and would agree with every bug, so removing jsonkeys.Reject must fail this test.
+func TestReadFixtureRefusesARepeatedKey(t *testing.T) {
+	raw := []byte(`{"contract_version":"x","routes":[],"routes":[{"method":"GET","path":"/api/v1/x"}]}`)
+	var fx routeTableFixture
+	err := decodeDocument("route-table.json", raw, &fx)
+	if err == nil {
+		t.Fatal("a route table with a repeated key decoded: the parity check would grade the last-wins half")
+	}
+	for _, want := range []string{"route-table.json", `"routes"`, "appears twice"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("refusal %q does not name %q", err.Error(), want)
+		}
 	}
 }
 
