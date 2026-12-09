@@ -30,6 +30,7 @@ func loadPublicContract(t *testing.T) publicContract {
 	if err != nil {
 		t.Fatalf("read %s: %v (run make contract-fixture)", publicContractPath, err)
 	}
+	rejectDuplicateKeys(t, publicContractPath, raw)
 	var fc publicContract
 	if err := json.Unmarshal(raw, &fc); err != nil {
 		t.Fatalf("%s is not valid JSON: %v", publicContractPath, err)
@@ -479,6 +480,9 @@ type auditVersionCarrier struct {
 func readParityAuditVersion(path string) (string, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
+		return "", err
+	}
+	if err := findDuplicateKey(raw); err != nil {
 		return "", err
 	}
 	var fx struct {
