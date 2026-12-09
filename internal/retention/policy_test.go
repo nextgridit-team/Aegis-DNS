@@ -1,0 +1,95 @@
+package retention
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+// TestDefaultPolicyKeepsTheAuditLog pins the decision the defaults encode: recorded queries are
+// pruned after a month, and the audit log is pruned by nobody until an operator says so.
+func TestDefaultPolicyKeepsTheAuditLog(t *testing.T) {
+	p := DefaultPolicy()
+	if p.QueryWindow != 30*24*time.Hour {
+		t.Fatalf("query window = %s, want 720h", p.QueryWindow)
+	}
+	if p.AuditWindow != 0 {
+		t.Fatalf("audit window = %s, want 0 (never prune)", p.AuditWindow)
+	}
+	if err := p.Validate(); err != nil {
+		t.Fatalf("the defaults do not validate: %v", err)
+	}
+}
+
+// TestPolicyValidationNamesTheSetting is the start-up contract: a policy that cannot be applied
+// is refused with the setting named, because a window that is silently ignored leaves a table
+// growing and a window applied by mistake deletes rows nobody agreed to lose.
+func TestPolicyValidationNamesTheSetting(t *testing.T) {
+	day := 24 * time.Hour
+	for _, tc := range []struct {
+		name   string
+		policy Policy
+		want   string
+	}{
+		{
+			name:   "query window zero",
+			policy: Policy{QueryWindow: 0, SweepInterval: time.Minute, BatchSize: 10},
+			want:   "-retention-query-window",
+		},
+		{
+			name:   "query window negative",
+			policy: Policy{QueryWindow: -time.Hour, SweepInterval: time.Minute, BatchSize: 10},
+			want:   "-retention-query-window",
+		},
+		{
+			name:   "audit window negative",
+			policy: Policy{QueryWindow: day, AuditWindow: -time.Hour, SweepInterval: time.Minute, BatchSize: 10},
+			want:   "-retention-audit-window",
+		},
+		{
+			name:   "audit window shorter than the query window",
+			policy: Policy{QueryWindow: day, AuditWindow: time.Hour, SweepInterval: time.Minute, BatchSize: 10},
+			want:   "-retention-audit-window",
+		},
+		{
+			name:   "sweep interval zero",
+			policy: Policy{QueryWindow: day, SweepInterval: 0, BatchSize: 10},
+			want:   "-retention-interval",
+		},
+		{
+			name:   "batch size zero",
+			policy: Policy{QueryWindow: day, SweepInterval: time.Minute, BatchSize: 0},
+			want:   "-retention-batch",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.policy.Validate()
+			if err == nil {
+				t.Fatal("policy validated")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %q does not name %s", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestAuditWindowMayBeLongerThanTheQueryWindow is the shape the policy exists for: the record of
+// who changed what outlives the traffic it describes.
+func TestAuditWindowMayBeLongerThanTheQueryWindow(t *testing.T) {
+	p := Policy{QueryWindow: 24 * time.Hour, AuditWindow: 365 * 24 * time.Hour,
+		SweepInterval: time.Minute, BatchSize: 100}
+	if err := p.Validate(); err != nil {
+		t.Fatalf("a longer audit window was refused: %v", err)
+	}
+}
+
+// TestAuditWindowEqualToTheQueryWindowIsAllowed: the rule is "not shorter", and the boundary is
+// inside it.
+func TestAuditWindowEqualToTheQueryWindowIsAllowed(t *testing.T) {
+	p := Policy{QueryWindow: 24 * time.Hour, AuditWindow: 24 * time.Hour,
+		SweepInterval: time.Minute, BatchSize: 100}
+	if err := p.Validate(); err != nil {
+		t.Fatalf("equal windows were refused: %v", err)
+	}
+}

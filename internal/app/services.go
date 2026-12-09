@@ -57,6 +57,18 @@ type AuditStore interface {
 	GetAudit(ctx context.Context, id string) (audit.Entry, error)
 	AuditRange(ctx context.Context, from, to string) ([]audit.Entry, error)
 	AuditCount(ctx context.Context) (int, error)
+	// AuditAnchors returns the prune anchors, oldest first. It is on this seam rather than on
+	// a retention-only interface because verifying the chain needs it: a pruned chain begins
+	// at an anchor, and a verifier that cannot read the anchors cannot tell a pruned chain
+	// from a truncated one.
+	AuditAnchors(ctx context.Context) ([]audit.Anchor, error)
+}
+
+// RetentionStore is what the retention status surface reads and what an operator-triggered
+// prune would call. The scheduled prune runs in the process that owns the store, not through
+// this seam.
+type RetentionStore interface {
+	RetentionState(ctx context.Context) (storage.RetentionState, error)
 }
 
 // QueryStore is recorded query history.
@@ -152,6 +164,14 @@ type Deps struct {
 	// Approvals stores human decisions for gated mutations. Nil makes every approval path
 	// fail closed rather than silently activating.
 	Approvals ApprovalStore
+
+	// Retention is the prune state the status read reports. Nil means this process does not
+	// read the retention tables, and the status carries no retention section rather than an
+	// empty one.
+	Retention RetentionStore
+	// RetentionPolicy is the configured windows, reported verbatim so a reader sees the policy
+	// the deployment runs rather than the default it might have assumed.
+	RetentionPolicy RetentionPolicy
 
 	// MaxPageSize clamps every page. Zero means 100.
 	MaxPageSize int
