@@ -50,9 +50,11 @@ type fixtureRoute struct {
 	Scopes      []string `json:"scopes"`
 	Public      bool     `json:"public"`
 	Destructive bool     `json:"destructive"`
-	// Conflict409 records the contract's EXTRA STATUS column: this route can refuse with 409
-	// for a declared reason. Omitted when the table says "-", so the fixture diff is just the
-	// routes that gained a status.
+	// Conflict409 records the contract's EXTRA STATUS column: a name this route accepts is
+	// already held, so the route refuses it with 409 and the operator clears it by choosing
+	// another name. Omitted when the table says "-", which includes every 409 with a different
+	// cause — a reused idempotency key among them — so the fixture diff is just the routes
+	// whose name rule the table records.
 	Conflict409 bool `json:"conflict_409,omitempty"`
 }
 

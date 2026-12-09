@@ -336,6 +336,13 @@ type errorBody struct {
 	Status    int    `json:"status,omitempty"`
 	Tool      string `json:"tool,omitempty"`
 	Retryable bool   `json:"retryable,omitempty"`
+	// Hint is the service error's own remedy, the same sentence the REST problem body carries.
+	// It is here because a refusal an agent can act on is the point of the hint: a body with a
+	// code and blockers but no remedy sends the agent to documentation to learn the next call.
+	Hint string `json:"hint,omitempty"`
+	// BlockedBy mirrors the REST problem body: the stored policies a refusal names, with the
+	// rules each would restore, so an agent acts on the same structure on either face.
+	BlockedBy []app.PolicyBlocker `json:"blocked_by,omitempty"`
 }
 
 // jsonrpcCode maps an app error code to the JSON-RPC code a resource read returns in its
@@ -365,7 +372,7 @@ func statusOf(code string) int {
 		return 403
 	case app.CodeNotFound:
 		return 404
-	case app.CodeConflict:
+	case app.CodeConflict, app.CodeRevertBlockedByPolicy:
 		return 409
 	case app.CodeBusy, app.CodeUnavailable:
 		return 503
@@ -384,6 +391,8 @@ func resultForError(toolName string, err error) *sdk.CallToolResult {
 		body.Detail = ae.Detail
 		body.Field = ae.Field
 		body.Need = ae.Need
+		body.Hint = ae.Hint
+		body.BlockedBy = ae.Blockers
 	}
 	if body.Code == "" {
 		body.Code = app.CodeInternal
@@ -498,6 +507,8 @@ func protocolError(err error) error {
 	var ae *app.Error
 	if errors.As(err, &ae) {
 		body.Detail, body.Field, body.Need = ae.Detail, ae.Field, ae.Need
+		body.Hint = ae.Hint
+		body.BlockedBy = ae.Blockers
 	}
 	data, _ := json.Marshal(map[string]any{"error": body})
 	return &jsonrpc.Error{Code: jsonrpcCode(code), Message: code + ": " + body.Detail, Data: data}

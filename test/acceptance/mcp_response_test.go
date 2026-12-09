@@ -350,9 +350,29 @@ func TestMCPResponderAppliesScopedExpiringRuleAndCannotRevert(t *testing.T) {
 		t.Fatalf("a REFUSED revert moved the generation: %d -> %d", applyGen, after)
 	}
 
+	// The admin now asks for the rollback while the policy that produced the rule is still
+	// active. It must be REFUSED: a rollback that leaves a stored policy re-applying the very
+	// rule it removed is not a rollback, because the next publish compiles that policy again.
+	// The refusal names the policy and the rules it would bring back, and the generation stays
+	// where it was.
 	revertErr, revertReport := mcpCall(t, adminMCP, "rules.revert", map[string]any{"generation": genBefore})
+	if !revertErr {
+		t.Fatalf("admin revert succeeded while an active policy would re-apply the removed rule: %v", revertReport)
+	}
+	assertMCPError(t, revertReport, "revert_blocked_by_policy", "")
+	if after := currentGeneration(t, mgmtBase, adminToken); after != applyGen {
+		t.Fatalf("a REFUSED revert moved the generation: %d -> %d", applyGen, after)
+	}
+
+	// Revoke the policy, then roll back. Both acts are needed and they are different: the policy
+	// is what keeps producing the rule, the generation is what the resolver is serving.
+	delErr, delBody := mcpCall(t, adminMCP, "policies.delete", map[string]any{"id": applyID})
+	if delErr {
+		t.Fatalf("revoke the temporary policy: %v", delBody)
+	}
+	revertErr, revertReport = mcpCall(t, adminMCP, "rules.revert", map[string]any{"generation": genBefore})
 	if revertErr {
-		t.Fatalf("admin revert refused: %v", revertReport)
+		t.Fatalf("admin revert refused after the policy was revoked: %v", revertReport)
 	}
 	toGen, _ := revertReport["to_generation"].(float64)
 	if toGen == 0 || int(toGen) == genBefore {
@@ -365,24 +385,17 @@ func TestMCPResponderAppliesScopedExpiringRuleAndCannotRevert(t *testing.T) {
 	assertScoped(t, dnsAddr, "after the administrative rollback", false)
 	t.Logf("generation rollback -> %v", revertReport)
 
-	// 12. A rollback reverses the GENERATION; it does not deactivate the policy that produced the
-	// rule, so the next compile re-derives the block from the still-active row. That is the
-	// distinction an operator has to know, so the test makes it explicit: revoke the policy, ask
-	// for a generation, and watch the resolver follow. Doing both here is what proves the two acts
-	// are different rather than two names for one behaviour.
-	delErr, delBody := mcpCall(t, adminMCP, "policies.delete", map[string]any{"id": applyID})
-	if delErr {
-		t.Fatalf("revoke the temporary policy: %v", delBody)
-	}
+	// The rollback has to SURVIVE the next publish. A publish compiles every stored policy and
+	// every feed; if the reverted rule came back, the rollback was a display and not a change.
 	pubErr, pubBody := mcpCall(t, adminMCP, "rules.publish", nil)
 	if pubErr {
-		t.Fatalf("publish after revoking the temporary policy: %v", pubBody)
+		t.Fatalf("publish after the rollback: %v", pubBody)
 	}
-	waitFor(t, "the scoped name to stay resolved after the policy is revoked", 25*time.Second, func() bool {
+	waitFor(t, "the scoped name to stay resolved after a publish following the rollback", 25*time.Second, func() bool {
 		rcode, addrs := polledStateFrom(dnsAddr["udp"], scopedName, srcA)
 		return rcode == mdns.RcodeSuccess && len(addrs) == 1 && addrs[0] == controlAddr
 	})
-	assertScoped(t, dnsAddr, "after the policy is revoked", false)
+	assertScoped(t, dnsAddr, "after a publish following the rollback", false)
 
 	// 12. ATTRIBUTION. The chain names the actor, the action and the generation for both the
 	// incident and the rollback, and the rollback's reason carries the generation it restored.
@@ -400,13 +413,23 @@ func TestMCPResponderAppliesScopedExpiringRuleAndCannotRevert(t *testing.T) {
 	if transport, _ := createEntry["transport"].(string); !strings.HasPrefix(transport, "mcp") {
 		t.Fatalf("the temporary policy's audit entry says transport=%q, want an mcp face", transport)
 	}
-	revertEntry := findAudit(entries, "generation.revert", strconv.FormatUint(uint64(toGen), 10))
+	// The revert entry's object is the generation the operator asked for; the reason names the
+	// generation that was actually published, so the two fields carry different facts.
+	revertEntry := findAudit(entries, "generation.revert", strconv.Itoa(genBefore))
 	if revertEntry == nil {
-		t.Fatalf("no audit entry for generation.revert to %v; entries: %v", toGen, auditSummary(entries))
+		t.Fatalf("no audit entry for the revert to generation %d; entries: %v", genBefore, auditSummary(entries))
 	}
-	assertAuditEntry(t, revertEntry, "acceptance-admin", "generation.revert", strconv.FormatUint(uint64(toGen), 10), "allowed")
-	if reason, _ := revertEntry["reason"].(string); !strings.Contains(reason, strconv.Itoa(genBefore)) {
-		t.Fatalf("the rollback's audit reason = %q, want it to name the restored generation %d", reason, genBefore)
+	assertAuditEntry(t, revertEntry, "acceptance-admin", "generation.revert", strconv.Itoa(genBefore), "allowed")
+	if reason, _ := revertEntry["reason"].(string); !strings.Contains(reason, strconv.FormatUint(uint64(toGen), 10)) {
+		t.Fatalf("the rollback's audit reason = %q, want it to name the published generation %v", reason, toGen)
+	}
+	// The refused rollback is a denial, not silence: it carries the same actor and object.
+	deniedRevert := findAuditDenied(entries, "generation.revert")
+	if deniedRevert == nil {
+		t.Fatalf("the refused rollback left no denied audit entry; entries: %v", auditSummary(entries))
+	}
+	if reason, _ := deniedRevert["reason"].(string); !strings.Contains(reason, applyID) {
+		t.Fatalf("the refused rollback's audit reason = %q, want it to name the policy %s that would re-apply the rule", reason, applyID)
 	}
 
 	// 13. The final state: the prior intended policy still applies to both groups, the incident

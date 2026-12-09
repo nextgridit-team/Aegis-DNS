@@ -17,6 +17,9 @@ package app
 import (
 	"errors"
 	"fmt"
+	"strings"
+
+	"github.com/nextgridit-team/aegis-dns/internal/policy"
 )
 
 // Error codes. A transport maps Code to a status; it must not reinterpret Detail.
@@ -34,6 +37,10 @@ const (
 	CodeBadRequest = "bad_request"
 	// CodeConflict is a state the request contradicts (409).
 	CodeConflict = "conflict"
+	// CodeRevertBlockedByPolicy is a ruleset revert refused because active stored sources would
+	// compile back the very rules the rollback removes (409). The code keeps its name for callers
+	// that already branch on it; blocked_by's kind says whether the source is a policy or a feed.
+	CodeRevertBlockedByPolicy = "revert_blocked_by_policy"
 	// CodeBusy is a retryable contention, the ErrPublishBusy class (503).
 	CodeBusy = "busy"
 	// CodeUnavailable is a component that cannot serve yet (503).
@@ -57,6 +64,18 @@ type Error struct {
 	// M3.5 criterion 4). Every error carries one: an agent that is refused learns the next
 	// call from the refusal instead of from documentation.
 	Hint string
+	// Blockers names the stored sources that caused a revert refusal, with the rules each
+	// would restore. It is structured data an agent acts on, not prose to parse.
+	Blockers []PolicyBlocker
+}
+
+// PolicyBlocker names one blocking source whose rules a refused revert would let the next
+// ordinary publish restore. Kind is "policy" or "feed"; ID is the policy id or the feed id.
+type PolicyBlocker struct {
+	Kind  string               `json:"kind"`
+	ID    string               `json:"id"`
+	Name  string               `json:"name"`
+	Rules []policy.BlockedRule `json:"rules"`
 }
 
 func (e *Error) Error() string {
@@ -113,6 +132,63 @@ func NotFound(what, id string) *Error {
 func Conflict(detail string) *Error {
 	return &Error{Code: CodeConflict, Detail: detail,
 		Hint: "re-read the object and retry with its current state"}
+}
+
+// RevertBlocked builds the 409 refusal for a ruleset revert that active stored sources
+// contradict. It names each blocking source and the rules it would restore, and the hint gives
+// the remedy for the kinds present: revoke a policy, correct or unregister a feed.
+func RevertBlocked(generation uint64, blockers []PolicyBlocker) *Error {
+	names := make([]string, 0, len(blockers))
+	hasPolicy, hasFeed := false, false
+	for _, b := range blockers {
+		names = append(names, fmt.Sprintf("%s %s (%s)", b.Kind, b.Name, b.ID))
+		switch b.Kind {
+		case "policy":
+			hasPolicy = true
+		case "feed":
+			hasFeed = true
+		}
+	}
+	return &Error{
+		Code: CodeRevertBlockedByPolicy,
+		Detail: fmt.Sprintf("revert to generation %d refused: %s would re-apply rules the "+
+			"generation does not carry, so the next publish would undo the rollback",
+			generation, joinClauses(names)),
+		Hint:     revertRemedy(hasPolicy, hasFeed),
+		Blockers: blockers,
+	}
+}
+
+// revertRemedy states what makes the retry succeed, per kind. A revoked policy is gone from the
+// next compile; a feed keeps re-asserting its stored entries until its source is corrected and
+// synced again, or the feed itself is unregistered.
+func revertRemedy(hasPolicy, hasFeed bool) string {
+	const policy = "revoke each named policy with DELETE /api/v1/policies/{id}"
+	const feed = "correct each named feed's source document and sync it again with " +
+		"POST /api/v1/feeds/{id}/sync, or unregister the feed with DELETE /api/v1/feeds/{id}"
+	switch {
+	case hasPolicy && hasFeed:
+		return policy + "; " + feed + "; then retry the revert. An uncorrected feed re-asserts " +
+			"its rules when it next syncs, while a revoked policy cannot."
+	case hasFeed:
+		return feed + "; then retry the revert. An uncorrected feed re-asserts its rules when " +
+			"it next syncs."
+	default:
+		return policy + ", then retry the revert; the next publish then cannot restore the " +
+			"removed rules"
+	}
+}
+
+// joinClauses renders a small list as prose for a refusal detail: "a", "a and b", "a, b and c".
+func joinClauses(items []string) string {
+	switch len(items) {
+	case 0:
+		return "no policy"
+	case 1:
+		return items[0]
+	default:
+		return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
+	}
 }
 
 // BadRequest builds a 400-meaning error: the request is understood and the state allows it,
