@@ -123,6 +123,41 @@ and `decided_at`, and gains `decided_by` and `reason` once it is decided; a pend
 `{"approvals":[…]}` plus `next` only when more rows follow the page — a page that is full and also
 last carries `approvals` alone, so one pending approval under `limit=10` is `approvals` and nothing
 else. `next` is the `id` of the page's last row; send it back as `cursor` for the following rows.
+
+A temporary policy reports `state` as `expired` from the moment its `expires_at` deadline passes:
+the state is derived when you read it, so an `active` value with a deadline in the past is not
+something this build produces, whether or not a sweeper has rewritten the row.
+
+Enforcement is a step behind that. The compiled rule carries no expiry window — the deadline lives
+on the policy, not on the rule — so the resolver keeps applying an expired policy's rules until
+the expiry sweep publishes the generation that drops them. The gap is bounded by
+`limits.expiry_sweep_interval` (one minute by default, `-expiry-interval`), and it is a real
+window, not a rounding of one: `GET /api/v1/policies/{id}` can read `state: "expired"` while
+`dig` still answers with the rule. Measured on a build of this tree with a four-second temporary
+policy: at 0.12 s past the deadline the state read `expired` and the name still answered
+`NXDOMAIN`, and at the default cadence it was still answering 55 s later; with
+`-expiry-interval 3s` the same policy blocked at 1.07 s past the deadline and answered normally
+at 2.07 s, so the window follows the sweep interval and a longer interval means a longer window.
+
+So read `state` for the policy's lifecycle, and read the **publication** for enforcement. The
+frame that ends it is `policy.published` with `cause: "expiry"`: it carries the generation that
+dropped the rules. `policy.expired` is not that frame. It is announced before the republication
+is attempted, and its `generation` is the generation the policy's own enforcement stamp last
+recorded — the number a policy test writes — not the table that is live and not the table it is
+leaving. A policy created and approved but never tested reports `0` there, even though the
+publication carrying its rules landed and those rules are still being applied. Measured on the
+same build with `-expiry-interval 2s` and no policy test: `policy.published {generation: 1,
+rules: 1, cause: "apply"}` landed at creation, the name still answered `NXDOMAIN` at 1.04 s past
+the deadline while `policy.expired` reported `generation: 0`, and by 2.04 s the name answered
+normally and `policy.published {generation: 2, rules: 0, cause: "expiry"}` had landed. Test the
+policy first and the same frame reports the generation the test observed: at 1.44 s past the
+deadline it carried `generation: 1` with the name still `NXDOMAIN`, and the dropping publication
+landed 27 ms later.
+Treat `policy.expired` as the announcement that a policy is due to stop being enforced and quote
+the dropping publication's generation as the moment a name stopped being blocked; if the
+publication never lands, the rules are still applying, which is the safe direction but not an
+end.
+
 The order is by `id`, and ids are random, so page order is not creation order — do not read the
 listing as a chronology. The decide response body is the decided approval. (The audit listing pages
 by a different rule; the audit block below names it.)*
@@ -351,6 +386,14 @@ The audit chain (`GET /api/v1/audit`, `GET /api/v1/audit/verify` → `"intact":t
 *mutating* attempt and every *authorization* refusal: who, which token id, which transport, which
 address the socket reported, the outcome, and the link to the previous row.
 
+The address is what the process observed, and only that. A REST or Streamable-HTTP call records the
+peer address from the accepted connection; `X-Forwarded-For`, `X-Real-IP` and `X-Client-Tag` are
+caller claims and are never substituted for it. An MCP call over stdio has no peer, so its rows
+carry `remote_addr: "stdio"`; a row written by system work with no peer omits the field entirely
+rather than writing a placeholder address. Removing a once-defaulted loopback address from that
+path is what makes a `172.17.0.1` MCP caller record `172.17.0.1` instead of a loopback address the
+process invented, and a stdio session record the label `stdio` instead of an address.
+
 It does **not** record authentication failures. An expired or revoked credential is refused with a
 precise message and leaves no row behind:
 
@@ -436,12 +479,21 @@ your own will not appear in the record you are building.
 - The dashboard (`-web-addr`) is read-only and carries no credential of its own: anything that can
   reach the port reads policies, queries and the audit log without a `read` token. Keep it on
   loopback, or put an authenticating proxy in front of it, as `docs/building.md` describes.
-- The query log records the client **tag** and never the client address. The address does not leave
-  the data plane: the row the drain writes carries `client_tag` and leaves `client_id` empty, so a
-  listing (`aegisctl query list`) shows which tag a query arrived under while the address it came
-  from is not stored at all. That makes tag-level evidence available — "the guest tag was refused
-  this name 40 times" is answerable from the log and from `GET /api/v1/queries` — and it means the
+- The query log crosses the data-plane boundary with the client address on it. The resolver
+  sends one JSON record per answered query over the local query-log socket
+  (`AEGIS_QUERY_LOG_SOCKET`), and that record carries `client_ip` — the peer the socket
+  observed — whether or not the source matched a `clients[]` prefix. A tagged source produces
+  `{"client_tag":"gw","client_ip":"127.0.0.1",...}`; an unmatched one produces
+  `{"client_ip":"127.0.0.2",...}` with no tag. So the address **does** leave the resolver
+  process: it crosses the local socket into the management plane, where the receiver parses it
+  and the drain turns it into a stored row.
+  What the durable row keeps is narrower. The stored row
+  (`GET /api/v1/queries`, `aegisctl query list`) carries `client_tag` only when a tag applied,
+  omits it otherwise, and leaves `client_id` empty; the address itself is not written to the
+  database. That is the real split: **the socket record names the address; the stored row
+  does not.** Tag-level evidence is therefore available — "the guest tag was refused this
+  name 40 times" is answerable from the log and from `GET /api/v1/queries` — and the
   `client_id` filter on the query listing and on the stats endpoint matches nothing on a live
-  deployment. There is no `client_tag` filter parameter either, so a tag-level question is put to
-  the listed rows: `aegisctl query list --limit 100` and read `client_tag`, or read the same field
-  out of `GET /api/v1/queries`.
+  deployment. There is no `client_tag` filter parameter either, so a tag-level question is put
+  to the listed rows: `aegisctl query list --limit 100` and read `client_tag`, or read the
+  same field out of `GET /api/v1/queries`.

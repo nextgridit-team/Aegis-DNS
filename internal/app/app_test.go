@@ -11,6 +11,7 @@ import (
 	"github.com/nextgridit-team/aegis-dns/internal/audit"
 	"github.com/nextgridit-team/aegis-dns/internal/auth"
 	"github.com/nextgridit-team/aegis-dns/internal/config"
+	"github.com/nextgridit-team/aegis-dns/internal/events"
 	"github.com/nextgridit-team/aegis-dns/internal/ingest"
 	"github.com/nextgridit-team/aegis-dns/internal/policy"
 	"github.com/nextgridit-team/aegis-dns/internal/storage"
@@ -23,6 +24,7 @@ type harness struct {
 	services *app.Services
 	compiler *ingest.Compiler
 	dir      string
+	bus      *events.Bus
 	admin    app.Principal
 }
 
@@ -82,12 +84,14 @@ func newHarnessDeps(t *testing.T, clock func() time.Time, clients config.ClientI
 	dir := t.TempDir()
 	comp := ingest.NewCompiler(store, dir, "0.1.0", clients, now)
 	manager := auth.NewManager(store, "", now)
+	bus := events.NewBus(64)
 	deps := app.Deps{
 		Feeds: store, Policies: store, Audit: store, Queries: store,
 		Tokens: store, System: store, Publisher: comp, Auth: manager,
 		Syncer:      ingest.NewSyncer(store, ingest.NewFetcher("test"), ingest.NewHostsAdapter, now),
 		Idempotency: store,
 		Approvals:   store,
+		Bus:         bus,
 		Retention:   store,
 		RetentionPolicy: app.RetentionPolicy{
 			QueryWindow:   24 * time.Hour,
@@ -106,7 +110,7 @@ func newHarnessDeps(t *testing.T, clock func() time.Time, clients config.ClientI
 	if err != nil {
 		t.Fatalf("new services: %v", err)
 	}
-	h := &harness{store: store, services: svcs, compiler: comp, dir: dir}
+	h := &harness{store: store, services: svcs, compiler: comp, dir: dir, bus: bus}
 	// Bootstrap: no credential exists, so this is the one unauthenticated issue.
 	issued, err := svcs.Auth.IssueToken(ctx, app.TokenRequest{AgentID: "bootstrap", Scopes: []app.Scope{app.ScopeAdmin}})
 	if err != nil {

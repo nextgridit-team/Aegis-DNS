@@ -64,6 +64,12 @@ type Payload struct {
 	PolicyID  string    `json:"policy_id"`
 	Name      string    `json:"name"`
 	ExpiresAt time.Time `json:"expires_at"`
+	// Generation is the generation the policy's enforcement stamp last recorded — the value a
+	// policy test writes. It is not the live rule table: a policy that was never tested
+	// reports 0 even when its rules landed and are being applied.
+	Generation uint64 `json:"generation"`
+	// IncidentID is the incident the temporary policy answered, when it named one.
+	IncidentID string `json:"incident_id,omitempty"`
 }
 
 // DefaultInterval is how often the sweep ticks when nothing configures it (limits.
@@ -127,6 +133,7 @@ func (s *Sweeper) Tick(ctx context.Context) ([]string, error) {
 		}
 		if _, err := s.Bus.Publish(events.TypePolicyExpired, Payload{
 			PolicyID: p.ID, Name: p.Name, ExpiresAt: p.ExpiresAt.UTC(),
+			Generation: p.Generation, IncidentID: p.IncidentID,
 		}); err != nil {
 			return announced, err
 		}

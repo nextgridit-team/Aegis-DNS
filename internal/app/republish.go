@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nextgridit-team/aegis-dns/internal/audit"
+	"github.com/nextgridit-team/aegis-dns/internal/events"
 	"github.com/nextgridit-team/aegis-dns/internal/ingest"
 )
 
@@ -81,6 +82,11 @@ func (r *Republisher) Republish(ctx context.Context) error {
 		return err
 	}
 	r.auditExpiryPublication(ctx, res.Generation)
+	if !res.Unchanged {
+		_ = r.publishEvent(events.TypePolicyPublished, PolicyPublishedEvent{
+			Generation: res.Generation, Rules: res.Rules, ContentHash: string(res.ContentHash), Cause: "expiry",
+		})
+	}
 	return nil
 }
 
