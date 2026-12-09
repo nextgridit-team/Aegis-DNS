@@ -761,6 +761,17 @@ func refuseUnnamedDrops(outPath string, surface surfaceScan, drops []string) err
 // pinned shipped path, or a pinned path that has vanished from the tree - one clause per failure,
 // so the run's last line can name the rule and the path instead of reporting a count that did not
 // move.
+// pinSum is what the pin's own entries add up to. Kept beside the fixture rather than inline so
+// the check reads as one sentence: the number the record claims is compared with the numbers it
+// carries.
+func pinSum(files map[string]vocabCounts) int {
+	sum := 0
+	for _, c := range files {
+		sum += c.Rulings + c.ADRs
+	}
+	return sum
+}
+
 func checkVocabulary(root, pinPath, tracked string) (failures []string, notes []string, widened []string, err error) {
 	raw, err := os.ReadFile(pinPath)
 	if err != nil {
@@ -769,6 +780,15 @@ func checkVocabulary(root, pinPath, tracked string) (failures []string, notes []
 	var pin vocabFixture
 	if err := json.Unmarshal(raw, &pin); err != nil {
 		return nil, nil, nil, fmt.Errorf("decode the pin %s: %w", pinPath, err)
+	}
+	// The fixture's headline number is checked against its own per-file records before anything is
+	// compared with the tree. A pin whose total disagrees with the sum of the counts it carries is
+	// inconsistent with itself, and the per-path comparison below cannot see that: it compares one
+	// path at a time, so a total that was never regenerated agrees with every individual entry. The
+	// ok line would print two numbers that can never be equal ("N references, pinned M") and call
+	// it a match, which is how a stale rollup shipped once already.
+	if sum := pinSum(pin.Files); sum != pin.Total {
+		failures = append(failures, fmt.Sprintf("%s: the pin's total is %d but its per-file counts sum to %d — a fixture that disagrees with itself cannot be checked path by path, because every entry can match while the headline number is stale; regenerate it with -vocab-out", pinPath, pin.Total, sum))
 	}
 	actual, total, surface, err := scanVocabulary(root, tracked)
 	if err != nil {

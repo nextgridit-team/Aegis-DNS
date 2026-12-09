@@ -106,6 +106,38 @@ func TestRatchetFailsWhenACountRises(t *testing.T) {
 	}
 }
 
+// TestRatchetFailsWhenThePinsOwnTotalIsStale: the per-path comparison runs one path at a time, so
+// a rollup that was never regenerated agrees with every entry it carries and passes. The fixture
+// has to be consistent with itself before it can be a floor: otherwise the ok line prints two
+// numbers that can never be equal and calls it a match, which is how a stale total shipped in a
+// real export once already.
+func TestRatchetFailsWhenThePinsOwnTotalIsStale(t *testing.T) {
+	root, tracked := scratchTree(t, map[string]string{
+		"internal/keep/a.go": "// the rule, as ruled (" + ref("D", "40") + ").\npackage keep\n",
+	})
+	// One reference in the tree; the fixture says one at the path and two in total.
+	pin := writePin(t, map[string]vocabCounts{"internal/keep/a.go": {Rulings: 1}}, 2)
+
+	failures, notes, _, err := checkVocabulary(root, pin, tracked)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(failures) != 1 {
+		t.Fatalf("failures = %v, want exactly the inconsistency", failures)
+	}
+	got := failures[0]
+	for _, want := range []string{"total is 2", "sum to 1", "regenerate it with -vocab-out"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("failure message %q does not name %q", got, want)
+		}
+	}
+	for _, note := range notes {
+		if strings.Contains(note, "matches the pin exactly") {
+			t.Fatalf("the ok line printed over an inconsistent fixture: %q", note)
+		}
+	}
+}
+
 // TestRatchetFailsWhenACountFalls: a sweep is allowed, an unrecorded sweep is not. A pin that no
 // longer describes the tree is a stale measurement, and a tree could climb back to the old
 // allowance one reference at a time without ever tripping the rise check.
