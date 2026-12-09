@@ -2,9 +2,10 @@ package mcp
 
 import (
 	"context"
-	"encoding/json"
 	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nextgridit-team/aegis-dns/internal/app"
@@ -41,21 +42,9 @@ func TestFeedDialectFacesAgree(t *testing.T) {
 		t.Fatalf("MCP dialect enum = %v, parsers are %v", enum, intelligence.Dialects)
 	}
 
-	raw, err := os.ReadFile("../../docs/openapi.json")
+	doc, err := readOpenAPIDialectDoc("../../docs/openapi.json")
 	if err != nil {
-		t.Fatalf("read docs/openapi.json: %v", err)
-	}
-	var doc struct {
-		Components struct {
-			Schemas map[string]struct {
-				Properties map[string]struct {
-					Enum []string `json:"enum"`
-				} `json:"properties"`
-			} `json:"schemas"`
-		} `json:"components"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatalf("docs/openapi.json is not valid JSON: %v", err)
+		t.Fatalf("%v", err)
 	}
 	spec, ok := doc.Components.Schemas["FeedSpec"]
 	if !ok {
@@ -64,6 +53,52 @@ func TestFeedDialectFacesAgree(t *testing.T) {
 	specEnum := spec.Properties["dialect"].Enum
 	if !slices.Equal(specEnum, intelligence.Dialects) {
 		t.Fatalf("openapi FeedSpec dialect enum = %v, parsers are %v", specEnum, intelligence.Dialects)
+	}
+}
+
+// openAPIDialectDoc is the slice of docs/openapi.json this test reads: the FeedSpec dialect enum.
+type openAPIDialectDoc struct {
+	Components struct {
+		Schemas map[string]struct {
+			Properties map[string]struct {
+				Enum []string `json:"enum"`
+			} `json:"properties"`
+		} `json:"schemas"`
+	} `json:"components"`
+}
+
+// readOpenAPIDialectDoc reads a document and refuses a repeated key before decoding it. A plain
+// decoder keeps the last value, so a document with two "schemas" objects would advertise the enum
+// from whichever copy came last while a person reading the file hit the first.
+func readOpenAPIDialectDoc(path string) (openAPIDialectDoc, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return openAPIDialectDoc{}, err
+	}
+	var doc openAPIDialectDoc
+	if err := decodeDocument(path, raw, &doc); err != nil {
+		return openAPIDialectDoc{}, err
+	}
+	return doc, nil
+}
+
+// TestDialectDocRefusesARepeatedKey proves the dialect read is guarded: a document with "schemas"
+// written twice is refused instead of decoding the last copy, so removing jsonkeys.Reject from the
+// read fails here.
+func TestDialectDocRefusesARepeatedKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "openapi.json")
+	raw := []byte(`{"components":{"schemas":{},"schemas":{"FeedSpec":{}}}}`)
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatalf("write doc: %v", err)
+	}
+	_, err := readOpenAPIDialectDoc(path)
+	if err == nil {
+		t.Fatal(`an openapi document with a repeated "schemas" key decoded: the enum would come from the last-wins copy`)
+	}
+	for _, want := range []string{`"schemas"`, "appears twice"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("refusal %q does not name %q", err.Error(), want)
+		}
 	}
 }
 

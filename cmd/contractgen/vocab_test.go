@@ -138,6 +138,75 @@ func TestRatchetFailsWhenThePinsOwnTotalIsStale(t *testing.T) {
 	}
 }
 
+// TestStalePinTotalIsReportedAsStaleNotAsMovement pins the run's closing line: a total that
+// disagrees with its own entries is not a count that moved, so the line must name the
+// inconsistency rather than report "count(s) moved away from the pin" over a number that did not.
+func TestStalePinTotalIsReportedAsStaleNotAsMovement(t *testing.T) {
+	root, tracked := scratchTree(t, map[string]string{
+		"internal/keep/a.go": "// " + ref("D", "40") + "\npackage keep\n",
+	})
+	// One reference in the tree and one at the path; the fixture's headline says two.
+	pin := writePin(t, map[string]vocabCounts{"internal/keep/a.go": {Rulings: 1}}, 2)
+
+	_, _, err := captureOutput(t, func() error { return runVocabulary(root, "", pin, tracked, "") })
+	if err == nil {
+		t.Fatal("a stale pin total passed the run")
+	}
+	for _, want := range []string{"the pin's total is 2", "sum to 1"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the closing line %q does not name %q", err.Error(), want)
+		}
+	}
+	if strings.Contains(err.Error(), "count(s) moved") {
+		t.Fatalf("the closing line blames counts that did not move: %q", err.Error())
+	}
+}
+
+// TestPinWithARepeatedKeyIsRefused proves the pin is checked for a repeated key on both paths that
+// read it. A duplicate "files" key is silently merged by encoding/json - the last copy wins - so a
+// check would compare the tree with half the pin and a regeneration would drop entries a reader
+// could still see. Both must refuse, naming the file and the key.
+func TestPinWithARepeatedKeyIsRefused(t *testing.T) {
+	root, tracked := scratchTree(t, map[string]string{
+		"internal/keep/a.go": "// " + ref("D", "40") + "\npackage keep\n",
+	})
+	// Two "files" objects: the first records a path, the empty second one is what Go's decoder
+	// keeps. A last-wins read would therefore see a pin that records nothing.
+	body := `{"scope":["docs"],"total":1,"files":{"internal/keep/a.go":{"d":1,"adr":0}},"files":{}}` + "\n"
+
+	t.Run("-vocab-check", func(t *testing.T) {
+		pin := filepath.Join(t.TempDir(), "pin.json")
+		if err := os.WriteFile(pin, []byte(body), 0o644); err != nil {
+			t.Fatalf("write pin: %v", err)
+		}
+		_, _, _, err := checkVocabulary(root, pin, tracked)
+		if err == nil {
+			t.Fatal(`a pin with a repeated "files" key was checked`)
+		}
+		for _, want := range []string{pin, `"files"`, "appears twice"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("refusal %q does not name %q", err.Error(), want)
+			}
+		}
+	})
+
+	t.Run("-vocab-out", func(t *testing.T) {
+		pin := filepath.Join(t.TempDir(), "pin.json")
+		if err := os.WriteFile(pin, []byte(body), 0o644); err != nil {
+			t.Fatalf("write pin: %v", err)
+		}
+		err := writeVocabulary(root, pin, tracked, nil)
+		if err == nil {
+			t.Fatal(`a pin with a repeated "files" key was regenerated over`)
+		}
+		for _, want := range []string{pin, `"files"`, "appears twice"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("refusal %q does not name %q", err.Error(), want)
+			}
+		}
+	})
+}
+
 // TestRatchetFailsWhenACountFalls: a sweep is allowed, an unrecorded sweep is not. A pin that no
 // longer describes the tree is a stale measurement, and a tree could climb back to the old
 // allowance one reference at a time without ever tripping the rise check.

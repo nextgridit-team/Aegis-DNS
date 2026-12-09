@@ -68,6 +68,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/nextgridit-team/aegis-dns/internal/jsonkeys"
 )
 
 // The shipped surface, as rules over the tracked set. See the SCOPE note above.
@@ -719,6 +721,9 @@ func refuseUnnamedDrops(outPath string, surface surfaceScan, drops []string) err
 		return fmt.Errorf("read the pin being replaced, %s: %w", outPath, err)
 	}
 	var old vocabFixture
+	if err := jsonkeys.Reject(raw); err != nil {
+		return fmt.Errorf("decode the pin being replaced, %s: %v", outPath, err)
+	}
 	if err := json.Unmarshal(raw, &old); err != nil {
 		return fmt.Errorf("decode the pin being replaced, %s: %w", outPath, err)
 	}
@@ -750,17 +755,6 @@ func refuseUnnamedDrops(outPath string, surface surfaceScan, drops []string) err
 		strings.Join(gone, ", "), seen, strings.Join(gone, ", "))
 }
 
-// checkVocabulary compares the tree against the pin and returns the report lines. Both directions
-// fail: a rise means a published sentence may now depend on an identifier, and a fall means the pin
-// no longer describes the tree, so a later change could climb back to the old allowance unseen. A
-// sweep is never blocked - it regenerates the pin in the same change, and the lower number is the
-// new floor. So does a pinned path that has VANISHED from the tree, which is not a fall and not a
-// mode difference: see the block below.
-//
-// widened names each failure that a count cannot express - an internal-only entry that swallowed a
-// pinned shipped path, or a pinned path that has vanished from the tree - one clause per failure,
-// so the run's last line can name the rule and the path instead of reporting a count that did not
-// move.
 // pinSum is what the pin's own entries add up to. Kept beside the fixture rather than inline so
 // the check reads as one sentence: the number the record claims is compared with the numbers it
 // carries.
@@ -772,12 +766,26 @@ func pinSum(files map[string]vocabCounts) int {
 	return sum
 }
 
+// checkVocabulary compares the tree against the pin and returns the report lines. Both directions
+// fail: a rise means a published sentence may now depend on an identifier, and a fall means the pin
+// no longer describes the tree, so a later change could climb back to the old allowance unseen. A
+// sweep is never blocked - it regenerates the pin in the same change, and the lower number is the
+// new floor. So does a pinned path that has VANISHED from the tree, which is not a fall and not a
+// mode difference: see the block below.
+//
+// widened names each failure that a count cannot express - an internal-only entry that swallowed a
+// pinned shipped path, a pinned path that has vanished from the tree, or a pin whose total
+// disagrees with its own per-file counts - one clause per failure, so the run's last line can name
+// the rule and the path instead of reporting a count that did not move.
 func checkVocabulary(root, pinPath, tracked string) (failures []string, notes []string, widened []string, err error) {
 	raw, err := os.ReadFile(pinPath)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("read the pin %s: %w — a missing fixture is a failure, not a skip", pinPath, err)
 	}
 	var pin vocabFixture
+	if err := jsonkeys.Reject(raw); err != nil {
+		return nil, nil, nil, fmt.Errorf("decode the pin %s: %v", pinPath, err)
+	}
 	if err := json.Unmarshal(raw, &pin); err != nil {
 		return nil, nil, nil, fmt.Errorf("decode the pin %s: %w", pinPath, err)
 	}
@@ -787,8 +795,13 @@ func checkVocabulary(root, pinPath, tracked string) (failures []string, notes []
 	// path at a time, so a total that was never regenerated agrees with every individual entry. The
 	// ok line would print two numbers that can never be equal ("N references, pinned M") and call
 	// it a match, which is how a stale rollup shipped once already.
+	//
+	// The failure is added to widened as well as to failures: it is not a count that moved, and the
+	// run's last line must name the inconsistency rather than report a movement no entry produced.
 	if sum := pinSum(pin.Files); sum != pin.Total {
-		failures = append(failures, fmt.Sprintf("%s: the pin's total is %d but its per-file counts sum to %d — a fixture that disagrees with itself cannot be checked path by path, because every entry can match while the headline number is stale; regenerate it with -vocab-out", pinPath, pin.Total, sum))
+		msg := fmt.Sprintf("%s: the pin's total is %d but its per-file counts sum to %d — a fixture that disagrees with itself cannot be checked path by path, because every entry can match while the headline number is stale; regenerate it with -vocab-out", pinPath, pin.Total, sum)
+		failures = append(failures, msg)
+		widened = append(widened, msg)
 	}
 	actual, total, surface, err := scanVocabulary(root, tracked)
 	if err != nil {
