@@ -154,7 +154,7 @@ a rule set identical to the one already serving answers `"unchanged":true` and w
 
 ## What the cache does, as measured
 
-The policy decision is taken **before** the cache is consulted: a name is served from the cache only if the generation now in force still allows it, so a block applies to the next query, not when the cached TTL runs out. Measured: a name warmed to 59 and re-asked 1.2 s later returned 58, a block was published, and the next query returned NXDOMAIN with 56 s of TTL still to run.
+The policy decision is taken **before** the cache is consulted: a name is served from the cache only if the generation now in force still allows it, so a block applies to the next query, not when the cached TTL runs out. That holds for the name a rule matches; it does not reach a target a cached alias points at, which the next section measures. Measured: a name warmed to 59 and re-asked 1.2 s later returned 58, a block was published, and the next query returned NXDOMAIN with 56 s of TTL still to run.
 
 Record TTLs are bounded into `[cache.min_ttl, cache.max_ttl]`; a negative answer is held for `cache.negative_ttl`. The cache is memory only — empty after a restart, so the first queries afterwards go upstream again. Changing any `cache.*` value needs a restart, and a reload says so itself, quoting the section it did not apply: `{"level":"INFO","msg":"SIGHUP: config reloaded; these sections need a restart to take effect","requires_restart":"[cache.max_ttl]"}`.
 
@@ -162,7 +162,7 @@ Record TTLs are bounded into `[cache.min_ttl, cache.max_ttl]`; a negative answer
 
 A rule is matched against the name in the question. The resolver does not look at the records an upstream puts in the answer, so it never re-checks a CNAME's target, or an address record's owner, against policy. **An allowed alias can therefore return a blocked name's addresses, and a block on a target does not stop that target being reached through an alias.**
 
-Measured on a resolver built from this tree, with a stub upstream answering nothing but this chain, an `allow` rule on `permitted.example.test` and an `nxdomain` rule on `blocked.example.test` — both `exact` matches:
+Measured on the shipped resolver, with a stub upstream answering nothing but this chain, an `allow` rule on `permitted.example.test` and an `nxdomain` rule on `blocked.example.test` — both `exact` matches:
 
 ```
 $ dig @127.0.0.1 -p 15534 permitted.example.test A
@@ -178,9 +178,9 @@ permitted.example.test. 4 IN CNAME blocked.example.test.
 blocked.example.test.   4 IN AAAA  2001:db8::7
 ```
 
-The same two commands repeated immediately were served from the cache — the same two records, `"from_cache":true` and an empty `upstream` in the query log, TTL counting down — so the whole chain, the blocked target's address included, is cached under the queried name. That is the second half of the finding: **the cache entry belongs to the alias, so it keeps serving the blocked target's records for as long as its TTL runs.**
+The same two commands repeated immediately were served from the cache — the same two records, `"from_cache":true` in the query log and no upstream exchange, TTL counting down — so the whole chain, the blocked target's address included, is cached under the queried name. **The cache entry belongs to the alias, so it keeps serving the blocked target's records for as long as its TTL runs** — up to `cache.max_ttl`, an hour by default.
 
-A direct query for the target is blocked, as the rule says, and is answered locally without an upstream exchange (`"action":"nxdomain"`, empty `upstream`):
+A direct query for the target is blocked, as the rule says, and is answered locally without an upstream exchange (`"action":"nxdomain"`, no upstream exchange):
 
 ```
 $ dig @127.0.0.1 -p 15534 blocked.example.test A
@@ -190,7 +190,7 @@ $ dig @127.0.0.1 -p 15534 blocked.example.test A
 
 The block is taken ahead of the cache, so a name that was answering normally before the rule existed stops at once: in a run where the target was warm in the cache and a rule against it was then published, the next direct query answered NXDOMAIN with the positive cached entry still inside its TTL.
 
-Publishing a further generation that adds an unrelated block left the alias answering the blocked target's `203.0.113.7` from cache (`"from_cache":true`, `"generation":2`, TTL down to 1); once that entry expired the next query went upstream again and returned the same chain with `"from_cache":false` under the same generation — the address still arrives, so it is not a cache artefact. Removing the rule on the target restored the direct answer on the next generation, with no restart:
+Publishing a further generation that adds an unrelated block left the alias answering the blocked target's `203.0.113.7` from cache (`"from_cache":true`, `"generation":2`, TTL down to 1); once that entry expired the next query went upstream again and returned the same chain with no `"from_cache"` field and a non-empty `upstream` under the same generation — the address still arrives, so it is not a cache artefact. Removing the rule on the target restored the direct answer on the next generation, with no restart:
 
 ```
 $ dig @127.0.0.1 -p 15534 blocked.example.test A
