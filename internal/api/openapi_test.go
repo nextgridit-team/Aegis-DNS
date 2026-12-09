@@ -1,9 +1,11 @@
 package api_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -39,11 +41,107 @@ func loadOpenAPI(t *testing.T) openAPIDoc {
 	if err != nil {
 		t.Fatalf("read docs/openapi.json: %v", err)
 	}
+	rejectDuplicateKeys(t, "docs/openapi.json", raw)
 	var doc openAPIDoc
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatalf("docs/openapi.json is not valid JSON: %v", err)
 	}
 	return doc
+}
+
+// rejectDuplicateKeys fails on a key repeated inside one JSON object.
+//
+// encoding/json keeps the last value and silently drops the earlier one, so a document with a
+// duplicated key parses cleanly in Go, Python and jq alike: every reader that goes through a
+// parser sees only half of it. RFC 8259 calls such an object ambiguous and OpenAPI validators
+// reject it, so the bytes are checked rather than the decode trusted.
+//
+// It exists because a released document carried two `description` keys on one operation — the
+// first was the claim the change was made to delete, and it was the one a person reading the
+// file hit first. The gate compared the document with the router through the same last-wins
+// parser, so nothing failed.
+func rejectDuplicateKeys(t *testing.T, name string, raw []byte) {
+	t.Helper()
+	if err := findDuplicateKey(raw); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+}
+
+// findDuplicateKey returns the first key repeated inside one JSON object, naming the object by
+// the keys that led to it.
+func findDuplicateKey(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+
+	// An object's tokens alternate key, value, key, value; wantKey carries that half-step so a
+	// string is only read as a key at a key position. path names the object by the keys that
+	// led to it, so a failure says which object repeated a key rather than which key preceded it.
+	type frame struct {
+		object  bool
+		wantKey bool
+		keys    map[string]bool
+		path    string
+		lastKey string
+	}
+	var stack []*frame
+	push := func(f *frame) { stack = append(stack, f) }
+	top := func() *frame {
+		if len(stack) == 0 {
+			return nil
+		}
+		return stack[len(stack)-1]
+	}
+
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if d, ok := tok.(json.Delim); ok {
+			switch d {
+			case '{', '[':
+				child := &frame{object: d == '{', wantKey: d == '{'}
+				if p := top(); p != nil {
+					child.path = p.path + "/" + p.lastKey
+				}
+				if child.object {
+					child.keys = map[string]bool{}
+				}
+				push(child)
+			case '}', ']':
+				stack = stack[:len(stack)-1]
+				if p := top(); p != nil && p.object {
+					p.wantKey = true // the child was a value
+				}
+			}
+			continue
+		}
+		cur := top()
+		if cur == nil || !cur.object {
+			continue
+		}
+		if !cur.wantKey {
+			cur.wantKey = true // a value just finished
+			continue
+		}
+		key, ok := tok.(string)
+		if !ok {
+			return fmt.Errorf("expected a key, got %v", tok)
+		}
+		if cur.keys[key] {
+			where := cur.path
+			if where == "" {
+				where = "the document root"
+			}
+			return fmt.Errorf("key %q appears twice in the object at %s; a parser keeps only the last value", key, where)
+		}
+		cur.keys[key] = true
+		cur.lastKey = key
+		cur.wantKey = false
+	}
 }
 
 // TestOpenAPIDeclaresRouter proves the document and the router are the same surface, in both
