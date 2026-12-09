@@ -1013,6 +1013,87 @@ func TestForbiddenFailsOnLaneLog(t *testing.T) {
 	}
 }
 
+// TestForbiddenFailsOnEverySpellingOfLaneVocabulary: an arm that knows one spelling of a name is a
+// guard on the spelling, not on the name. Both arms below saw exactly one spelling each - a hyphen
+// between two words, and no phrase at all - and two shipped files named the same subjects in the
+// other spellings and passed. The table feeds every spelling, assembled at run time so this file
+// stays clean, and the message must quote the text that matched rather than the pattern, because a
+// reader fixing a hit needs to see the words they wrote.
+func TestForbiddenFailsOnEverySpellingOfLaneVocabulary(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		text string
+		want string
+	}{
+		{"hyphen", "planned in the " + ref("coder", "-log") + ", entry 12.", ref("coder", "-log")},
+		{"space", "the proof in the " + ref("coder ", "log") + " is on the wire.", ref("coder ", "log")},
+		{"two spaces", "the proof in the " + ref("coder  ", "log"), ref("coder  ", "log")},
+		{"underscore", "the proof in the " + ref("coder_", "log"), ref("coder_", "log")},
+		{"possessive", "recorded in the " + ref("coder's ", "log"), ref("coder's ", "log")},
+		{"curly possessive", "recorded in the " + ref("coder’s ", "log"), ref("coder’s ", "log")},
+		{"plural", "both of the " + ref("coders ", "log") + " entries agree", ref("coders ", "log")},
+		{"tab", "the proof is in the " + ref("coder\t", "log"), ref("coder\t", "log")},
+		{"no-break space", "the proof is in the " + ref("coder\u00a0", "log"), ref("coder\u00a0", "log")},
+		{"em dash", "the proof is in the " + ref("coder\u2014", "log"), ref("coder\u2014", "log")},
+		{"plural possessive", "both of the " + ref("coders' ", "log") + " entries agree", ref("coders' ", "log")},
+		{"plural on the second word", "read the " + ref("coder ", "logs"), ref("coder ", "logs")},
+		{"review, space", "a host run is not accepted by the " + ref("review ", "lane") + ".", ref("review ", "lane")},
+		{"review, hyphen", "a host run is not accepted by the " + ref("review-", "lane"), ref("review-", "lane")},
+		{"review, slash", "nothing here came from the " + ref("review/", "lane"), ref("review/", "lane")},
+		{"review, underscore", "nothing here came from the " + ref("review_", "lane"), ref("review_", "lane")},
+		{"review, possessive", "nothing here came from the " + ref("review's ", "lane"), ref("review's ", "lane")},
+		{"review, tab", "nothing here came from the " + ref("review\t", "lane"), ref("review\t", "lane")},
+		{"review, em dash", "nothing here came from the " + ref("review\u2014", "lane"), ref("review\u2014", "lane")},
+		{"review, plural", "nothing here came from the " + ref("review ", "lanes"), ref("review ", "lanes")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root, tracked := scratchTree(t, map[string]string{
+				"internal/keep/a.go": "package keep\n\n// " + c.text + "\n",
+			})
+			hits, _, err := scanForbidden(root, tracked)
+			if err != nil {
+				t.Fatalf("scan: %v", err)
+			}
+			want := "internal/keep/a.go:3: " + c.want + " - forbidden by the published vocabulary rule: internal process vocabulary never ships"
+			if got := hitLines(hits); got != want {
+				t.Fatalf("hit = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// TestLaneVocabularyLeavesOrdinaryEnglishAlone: the widened arms must not grow into a rule that
+// refuses sentences about reviews or lanes. Each line below is ordinary product prose that contains
+// one of the words; none of them names an internal record, so none may be reported.
+func TestLaneVocabularyLeavesOrdinaryEnglishAlone(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		text string
+	}{
+		{"a review, then a lane", "a review of the rule, and a lane for each client"},
+		// "reviewer" then "lane": the shape a widening to a bare prefix would catch and a phrase
+		// rule must not. Kept because the row above it only proves the words need to be adjacent
+		// somewhere in the line, not that the first word has to end there.
+		{"reviewer, then lane", "a reviewer " + ref("lane", " ") + "is not a name"},
+		{"a log of reviews", "the resolver keeps a log of reviews it refused"},
+		{"coder identifier", "the " + ref("coder", "Log") + " field is set by the caller"},
+		{"fast lane", "a fast lane and a slow one"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root, tracked := scratchTree(t, map[string]string{
+				"internal/keep/a.go": "package keep\n\n// " + c.text + "\n",
+			})
+			hits, _, err := scanForbidden(root, tracked)
+			if err != nil {
+				t.Fatalf("scan: %v", err)
+			}
+			if len(hits) != 0 {
+				t.Fatalf("ordinary prose was refused: %s", hitLines(hits))
+			}
+		})
+	}
+}
+
 // TestForbiddenFailsOnLanePath: a path into the internal lane directory points a public reader at
 // a document they cannot have. The message prints the directory, which is what a reader of the
 // rule recognises.

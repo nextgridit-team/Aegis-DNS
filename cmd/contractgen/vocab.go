@@ -315,8 +315,35 @@ var (
 
 	// slabRefRe matches a work-item name of the other spelling: the word "slab" and a number, with a
 	// space or a hyphen between, since both spellings were used.
-	slabRefRe    = regexp.MustCompile(`(?i)\bslab[ -][0-9]+\b`)
-	laneLogRefRe = regexp.MustCompile("CODER" + "-LOG")
+	slabRefRe = regexp.MustCompile(`(?i)\bslab[ -][0-9]+\b`)
+	// sepRun is the run of separators the two lane arms allow between their words. It is not \s,
+	// which would also match a newline: these arms grade one line at a time, so a name split across
+	// two lines is out of reach for any pattern here, and a class that pretended otherwise would
+	// only be a comment promising something the scanner cannot do. It does cover every space
+	// separator the prose arm already accepts (a no-break space included) plus the tab, because a
+	// name that differs only in the whitespace between its words is the same name, and a dash that
+	// is not the hyphen-key is one too — the em dash in particular, in a tree whose comments use it.
+	sepRun = `(?:[\p{Zs}\t\p{Pd}]|[ _./-])+`
+	// The inflection is taken on both words, because the two spellings compose: a name can be
+	// plural on its first word and possessive on its second, or singular in front and plural
+	// behind. The cost is that a phrase whose second word is a third-person verb is refused as
+	// well; that sentence does not appear in a shipped tree, and a rule that let the plural through
+	// would miss the record name. This comment names no spelling, because the check this package
+	// defines is run against its own source.
+	// laneLogRefRe matches the name of a per-lane work log wherever it appears, in every spelling the
+	// tree has used. The arm saw one spelling only - the two words joined by a hyphen - which made it
+	// a guard on a spelling rather than on the name: a shipped comment naming the same document with
+	// a space between its two words passed, because the separator was not the one the pattern
+	// expected. A reader of a public export can open neither spelling, which is the property the rule
+	// is about. The words are assembled from pieces here for the same reason the fixed spelling was:
+	// this file ships and is inside the surface it grades.
+	laneLogRefRe = regexp.MustCompile(`(?i)\b` + "CODER" + `(?:['\x{2019}]?s['\x{2019}]?)?` + sepRun + "LOG" + `s?\b`)
+	// laneLaneRefRe matches a phrase that names an internal build lane: the words "review" and
+	// "lane", joined by any separator the tree has used. It is a second spelling of the same
+	// subject, found the same way: a shipped Makefile comment named that lane to say a host run is
+	// not accepted there, and no arm knew the phrase. The single word "lane" is deliberately not in
+	// the class: it is ordinary English, and a rule that refused it would be switched off.
+	laneLaneRefRe = regexp.MustCompile(`(?i)\b` + "REVIEW" + `(?:['\x{2019}]?s['\x{2019}]?)?` + sepRun + "LANE" + `s?\b`)
 	// lanePathRefRe matches the lane directory's name, not one spelling of a path into it: the rule
 	// is about naming a document a public reader cannot have, and the directory name with no
 	// trailing slash names it exactly as well as a path below it does. A pattern that insisted on
@@ -517,7 +544,8 @@ var forbiddenTokens = []struct {
 		}
 		return found
 	}, false},
-	{laneLogRefRe, func(string) string { return laneLogRefRe.String() }, false},
+	{laneLogRefRe, func(found string) string { return found }, false},
+	{laneLaneRefRe, func(found string) string { return found }, false},
 	{lanePathRefRe, func(string) string { return lanePathToken }, false},
 	// The prose arm reports the phrase it matched, not a rule name: the definite form in a comment
 	// says more to the person fixing it than "an internal process register" does.
@@ -872,7 +900,7 @@ func runVocabulary(root, outPath, checkPath, tracked, drop string) error {
 		}
 		failures = append(failures, ratchet...)
 		if len(hits) == 0 {
-			line := []string{fmt.Sprintf("ok: no forbidden vocabulary in %d of %d tracked paths (%d internal-only excluded; review identifiers, lane-log names, lane paths, objects of the definite article, work-item labels)",
+			line := []string{fmt.Sprintf("ok: no forbidden vocabulary in %d of %d tracked paths (%d internal-only excluded; review identifiers, lane names, lane paths, objects of the definite article, work-item labels)",
 				surface.Scanned, surface.Scanned+surface.Excluded, surface.Excluded)}
 			// The identity of the excluded side, not just its size: a new internal document and a
 			// new shipped one both read as "+1 excluded" in the line above, and only this line can

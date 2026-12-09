@@ -6,7 +6,7 @@
 // evaluate rules through this package and nothing else, so the two can never
 // disagree about why a name was blocked (ADR-0003, ADR-0008 §3).
 //
-// Contract: docs/service-interfaces.md § package policy, contract v1.0.2.
+// Contract: the contract document, § package policy, contract v1.0.2.
 package policy
 
 import "strconv"

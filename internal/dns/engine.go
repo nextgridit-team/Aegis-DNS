@@ -371,7 +371,7 @@ func (e *Engine) SetSource() SetSource { return e.loader.Current }
 // last-known-good keeps answering — but it must not look like success to the caller
 // either: this is the method the reload/verify loop treats as "publish succeeded", so
 // a refused publish returns the previous generation together with the reason
-// (service-interfaces.md: Reload returns the previous generation and a non-nil error).
+// (the contract document: Reload returns the previous generation and a non-nil error).
 func (e *Engine) Reload(ctx context.Context) (uint64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
