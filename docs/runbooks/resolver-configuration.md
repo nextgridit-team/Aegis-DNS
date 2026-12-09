@@ -158,6 +158,53 @@ The policy decision is taken **before** the cache is consulted: a name is served
 
 Record TTLs are bounded into `[cache.min_ttl, cache.max_ttl]`; a negative answer is held for `cache.negative_ttl`. The cache is memory only — empty after a restart, so the first queries afterwards go upstream again. Changing any `cache.*` value needs a restart, and a reload says so itself, quoting the section it did not apply: `{"level":"INFO","msg":"SIGHUP: config reloaded; these sections need a restart to take effect","requires_restart":"[cache.max_ttl]"}`.
 
+## What a rule applies to: the queried name only
+
+A rule is matched against the name in the question. The resolver does not look at the records an upstream puts in the answer, so it never re-checks a CNAME's target, or an address record's owner, against policy. **An allowed alias can therefore return a blocked name's addresses, and a block on a target does not stop that target being reached through an alias.**
+
+Measured on a resolver built from this tree, with a stub upstream answering nothing but this chain, an `allow` rule on `permitted.example.test` and an `nxdomain` rule on `blocked.example.test` — both `exact` matches:
+
+```
+$ dig @127.0.0.1 -p 15534 permitted.example.test A
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR
+;; flags: qr rd ra; QUERY: 1, ANSWER: 2, AUTHORITY: 0, ADDITIONAL: 1
+permitted.example.test. 4 IN CNAME blocked.example.test.
+blocked.example.test.   4 IN A     203.0.113.7
+
+$ dig @127.0.0.1 -p 15534 permitted.example.test AAAA
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR
+;; flags: qr rd ra; QUERY: 1, ANSWER: 2, AUTHORITY: 0, ADDITIONAL: 1
+permitted.example.test. 4 IN CNAME blocked.example.test.
+blocked.example.test.   4 IN AAAA  2001:db8::7
+```
+
+The same two commands repeated immediately were served from the cache — the same two records, `"from_cache":true` and an empty `upstream` in the query log, TTL counting down — so the whole chain, the blocked target's address included, is cached under the queried name. That is the second half of the finding: **the cache entry belongs to the alias, so it keeps serving the blocked target's records for as long as its TTL runs.**
+
+A direct query for the target is blocked, as the rule says, and is answered locally without an upstream exchange (`"action":"nxdomain"`, empty `upstream`):
+
+```
+$ dig @127.0.0.1 -p 15534 blocked.example.test A
+;; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN
+;; flags: qr rd ra; QUERY: 1, ANSWER: 0, AUTHORITY: 0, ADDITIONAL: 1
+```
+
+The block is taken ahead of the cache, so a name that was answering normally before the rule existed stops at once: in a run where the target was warm in the cache and a rule against it was then published, the next direct query answered NXDOMAIN with the positive cached entry still inside its TTL.
+
+Publishing a further generation that adds an unrelated block left the alias answering the blocked target's `203.0.113.7` from cache (`"from_cache":true`, `"generation":2`, TTL down to 1); once that entry expired the next query went upstream again and returned the same chain with `"from_cache":false` under the same generation — the address still arrives, so it is not a cache artefact. Removing the rule on the target restored the direct answer on the next generation, with no restart:
+
+```
+$ dig @127.0.0.1 -p 15534 blocked.example.test A
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR
+;; flags: qr rd ra; QUERY: 1, ANSWER: 1, AUTHORITY: 0, ADDITIONAL: 1
+blocked.example.test. 4 IN A 203.0.113.7
+```
+
+What this means for an operator:
+
+- **A rule on the target is not protection for the alias.** If a permitted name can CNAME to a name you block — a shared CDN, a tracking domain fronted by a first-party host, a name you own — block the alias too, or block it instead. Check the answer chain of any alias you permit rather than assuming the target rule covers it.
+- **Blocking the target does not revoke what clients already hold.** The resolver takes the decision afresh on every query, so a blocked *question* is refused at once; but a name a client has already resolved keeps its answer in that client's own cache until the record TTL expires, and nothing here can recall it. If a name must stop resolving immediately, block the name that is being asked, and expect already-answered clients to keep the answer for one TTL.
+- **Publishing a block does not invalidate a cached alias answer.** The entry is stored under the queried name, and the queried name is still allowed, so it is served until it expires. A policy change empties no cache: only a restart does.
+
 ## Last-known-good and a refused snapshot
 
 A newer file that cannot be loaded never displaces the generation already serving: the resolver keeps answering on the last generation that
