@@ -167,9 +167,11 @@ func (s *policyService) DecideApproval(ctx context.Context, id string, d Approva
 		return Approval{}, Internal(err.Error())
 	}
 	if s.deps.Publisher != nil {
-		if _, perr := s.deps.Publisher.Compile(ctx); perr != nil {
+		if res, perr := s.deps.Publisher.Compile(ctx); perr != nil {
 			_ = s.deps.Policies.SetEnforcement(ctx, row.ID, policy.EnforcementAccepted.String(), 0, s.now(),
 				"stored; publish deferred: "+perr.Error())
+		} else {
+			s.publishCompiled(res, "apply")
 		}
 	}
 	if err := s.auditResult(ctx, p, o, audit.OutcomeAllowed, "approved policy "+row.ID); err != nil {
@@ -218,5 +220,5 @@ func (s *policyService) requestApproval(ctx context.Context, p Principal, pol st
 	if err := s.auditResult(ctx, p, o, audit.OutcomePending, "approval "+apr.ID+" requested"); err != nil {
 		return policy.Policy{}, err
 	}
-	return toPolicy(pol)
+	return toPolicy(pol, s.now())
 }

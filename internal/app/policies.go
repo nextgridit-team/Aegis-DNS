@@ -14,6 +14,7 @@ import (
 
 	"github.com/nextgridit-team/aegis-dns/internal/audit"
 	"github.com/nextgridit-team/aegis-dns/internal/dns"
+	"github.com/nextgridit-team/aegis-dns/internal/events"
 	"github.com/nextgridit-team/aegis-dns/internal/ingest"
 	"github.com/nextgridit-team/aegis-dns/internal/policy"
 	"github.com/nextgridit-team/aegis-dns/internal/storage"
@@ -53,7 +54,7 @@ type PolicyService interface {
 	// patterns, refreshes its EnforcementStatus and returns it with Observed set
 	// (contract 1.0.63). It is the ONLY writer of VerifiedBlocking: a "verified" claim
 	// that some other path could also make would be a claim with no probe behind it.
-	TestPolicy(ctx context.Context, id string) (policy.EnforcementStatus, error)
+	TestPolicy(ctx context.Context, id, clientTag string) (policy.EnforcementStatus, error)
 }
 
 // PolicyFilter narrows a policy listing.
@@ -101,7 +102,7 @@ func (s *policyService) ListPolicies(ctx context.Context, f PolicyFilter) (Polic
 			page.Next = storage.Cursor(prev.Name, prev.ID)
 			break
 		}
-		pol, err := toPolicy(row)
+		pol, err := toPolicy(row, s.now())
 		if err != nil {
 			return PolicyPage{}, Internal(err.Error())
 		}
@@ -124,7 +125,7 @@ func (s *policyService) GetPolicy(ctx context.Context, id string) (policy.Policy
 	if err != nil {
 		return policy.Policy{}, Internal(err.Error())
 	}
-	return toPolicy(row)
+	return toPolicy(row, s.now())
 }
 
 // PreviewPolicy is inert by construction: the candidate is compiled into a throwaway set,
@@ -340,16 +341,18 @@ func (s *policyService) CreatePolicy(ctx context.Context, spec policy.PolicySpec
 	// A busy publisher is not a lost policy: the row is stored and the next publish picks it
 	// up, which is why the failure is reported as accepted-with-detail rather than rolled
 	// back.
-	if _, perr := s.deps.Publisher.Compile(ctx); perr != nil {
+	if res, perr := s.deps.Publisher.Compile(ctx); perr != nil {
 		detail := "stored; publish deferred: " + perr.Error()
 		_ = s.deps.Policies.SetEnforcement(ctx, created.ID, policy.EnforcementAccepted.String(), 0, s.now(), detail)
 		created.EnfDetail = detail
+	} else {
+		s.publishCompiled(res, "apply")
 	}
 	if err := s.auditResult(ctx, p, op{action: "policy.create", objectType: "policy", objectID: created.ID, need: ScopeAdmin},
 		audit.OutcomeAllowed, ""); err != nil {
 		return policy.Policy{}, err
 	}
-	return toPolicy(created)
+	return toPolicy(created, s.now())
 }
 
 // CreateTemporary is the respond-scope fast path: the policy expires, and the compiler
@@ -420,14 +423,18 @@ func (s *policyService) CreateTemporary(ctx context.Context, spec policy.TempPol
 		_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, err.Error())
 		return policy.Policy{}, Internal(err.Error())
 	}
-	if _, perr := s.deps.Publisher.Compile(ctx); perr != nil {
+	if res, perr := s.deps.Publisher.Compile(ctx); perr != nil {
 		detail := "stored; publish deferred: " + perr.Error()
 		_ = s.deps.Policies.SetEnforcement(ctx, created.ID, policy.EnforcementAccepted.String(), 0, s.now(), detail)
 		created.EnfDetail = detail
+	} else {
+		s.publishCompiled(res, "apply", spec.IncidentID)
 	}
 	reason := spec.Reason
 	if reason == "" {
 		reason = "incident " + spec.IncidentID
+	} else {
+		reason = "incident " + spec.IncidentID + "; " + reason
 	}
 	if clamped {
 		reason += "; ttl clamped to " + ttl.String()
@@ -435,7 +442,7 @@ func (s *policyService) CreateTemporary(ctx context.Context, spec policy.TempPol
 	if err := s.auditResult(ctx, p, o, audit.OutcomeAllowed, reason); err != nil {
 		return policy.Policy{}, err
 	}
-	out, err := toPolicy(created)
+	out, err := toPolicy(created, s.now())
 	if err != nil {
 		return policy.Policy{}, Internal(err.Error())
 	}
@@ -502,15 +509,17 @@ func (s *policyService) UpdatePolicy(ctx context.Context, id string, spec policy
 			audit.OutcomeFailed, err.Error())
 		return policy.Policy{}, Internal(err.Error())
 	}
-	if _, perr := s.deps.Publisher.Compile(ctx); perr != nil {
+	if res, perr := s.deps.Publisher.Compile(ctx); perr != nil {
 		_ = s.deps.Policies.SetEnforcement(ctx, updated.ID, policy.EnforcementAccepted.String(), 0, s.now(),
 			"stored; publish deferred: "+perr.Error())
+	} else {
+		s.publishCompiled(res, "apply")
 	}
 	if err := s.auditResult(ctx, p, op{action: "policy.update", objectType: "policy", objectID: id, need: ScopeAdmin},
 		audit.OutcomeAllowed, "version "+strconv.FormatInt(updated.Version, 10)); err != nil {
 		return policy.Policy{}, err
 	}
-	return toPolicy(updated)
+	return toPolicy(updated, s.now())
 }
 
 func (s *policyService) RevertPolicy(ctx context.Context, ref policy.PolicyVersionRef) (policy.Policy, error) {
@@ -574,15 +583,17 @@ func (s *policyService) RevertPolicy(ctx context.Context, ref policy.PolicyVersi
 			audit.OutcomeFailed, err.Error())
 		return policy.Policy{}, Internal(err.Error())
 	}
-	if _, perr := s.deps.Publisher.Compile(ctx); perr != nil {
+	if res, perr := s.deps.Publisher.Compile(ctx); perr != nil {
 		_ = s.deps.Policies.SetEnforcement(ctx, updated.ID, policy.EnforcementAccepted.String(), 0, s.now(),
 			"stored; publish deferred: "+perr.Error())
+	} else {
+		s.publishCompiled(res, "apply")
 	}
 	if err := s.auditResult(ctx, p, op{action: "policy.revert", objectType: "policy", objectID: ref.PolicyID, need: ScopeAdmin},
 		audit.OutcomeAllowed, "restored version "+strconv.FormatUint(uint64(ref.Version), 10)+" as version "+strconv.FormatInt(updated.Version, 10)); err != nil {
 		return policy.Policy{}, err
 	}
-	return toPolicy(updated)
+	return toPolicy(updated, s.now())
 }
 
 func (s *policyService) RevertRuleset(ctx context.Context, generation uint64) (RevertReport, error) {
@@ -615,6 +626,11 @@ func (s *policyService) RevertRuleset(ctx context.Context, generation uint64) (R
 		audit.OutcomeAllowed, "content from generation "+strconv.FormatUint(generation, 10)); err != nil {
 		return report, err
 	}
+	if res.Generation != current.Generation {
+		_ = s.publishEvent(events.TypePolicyReverted, PolicyRevertedEvent{
+			FromGeneration: current.Generation, ToGeneration: res.Generation, Rules: res.Rules, Cause: "revert",
+		})
+	}
 	return report, nil
 }
 
@@ -632,6 +648,26 @@ func (s *policyService) prober() Prober {
 	return nil
 }
 
+// scopedProber is the optional half of Prober: a live table that can take a client tag. The
+// verification client and the in-process loader both implement it; a test double that cannot
+// answer a tag is refused rather than silently asked the unscoped question.
+type scopedProber interface {
+	VerifyFor(ctx context.Context, patterns []string, expected policy.Action, clientTag string) ([]dns.Verification, error)
+}
+
+// probeWithTag asks the live table the question a source carrying tag would ask. An empty tag
+// is the unscoped question; a non-empty tag on a table that cannot take one is an error, never
+// an allow.
+func probeWithTag(p Prober, ctx context.Context, pattern string, expected policy.Action, tag string) ([]dns.Verification, error) {
+	if scoped, ok := p.(scopedProber); ok {
+		return scoped.VerifyFor(ctx, []string{pattern}, expected, tag)
+	}
+	if tag != "" {
+		return nil, errors.New("the live rule table cannot answer a client-scoped probe")
+	}
+	return p.Verify(ctx, []string{pattern}, expected)
+}
+
 // TestPolicy is the probe and the single writer of VerifiedBlocking: a rule that says the
 // engine blocks is only "verified" when a probe observed it, so the write happens here and
 // nowhere else.
@@ -645,7 +681,7 @@ func (s *policyService) prober() Prober {
 // stored status is returned unchanged and nothing is claimed: a verification that did not run must
 // not report success. When there is a prober and it cannot be reached, the answer says so — the
 // probe's own fault, naming the socket, in Detail — and still nothing is written.
-func (s *policyService) TestPolicy(ctx context.Context, id string) (policy.EnforcementStatus, error) {
+func (s *policyService) TestPolicy(ctx context.Context, id, clientTag string) (policy.EnforcementStatus, error) {
 	o := op{action: "policy.test", objectType: "policy", objectID: id, need: ScopeRead}
 	p, err := s.authorize(ctx, o)
 	if err != nil {
@@ -658,7 +694,7 @@ func (s *policyService) TestPolicy(ctx context.Context, id string) (policy.Enfor
 	if err != nil {
 		return policy.EnforcementStatus{}, Internal(err.Error())
 	}
-	pol, err := toPolicy(row)
+	pol, err := toPolicy(row, s.now())
 	if err != nil {
 		return policy.EnforcementStatus{}, Internal(err.Error())
 	}
@@ -676,6 +712,24 @@ func (s *policyService) TestPolicy(ctx context.Context, id string) (policy.Enfor
 	if len(rules) == 0 {
 		return policy.EnforcementStatus{}, Internal("policy " + id + " carries no rules to probe")
 	}
+	// A scoped policy is enforced only for the tags its client_ids resolve to. Probing it with
+	// no identity asks the question an unbound source asks, and an unbound source is exactly
+	// who the rule does not cover — so the probe would report allow for a policy that blocks
+	// its intended clients. Probe each tag the policy is scoped to, or the one the caller
+	// named, and keep the unscoped question only for an unscoped policy.
+	tags := []string{clientTag}
+	if clientTag == "" {
+		tags = nil
+		if row.ClientIDs != "" {
+			tags, err = s.deps.Clients.TagsForIDs(strings.Split(row.ClientIDs, ","))
+			if err != nil {
+				return policy.EnforcementStatus{}, Internal(err.Error())
+			}
+		}
+		if len(tags) == 0 {
+			tags = []string{""}
+		}
+	}
 	next := policy.EnforcementLoadedByEngine
 	// generation is the number the resolver reported, never the row's own: the row's generation is
 	// what this process last wrote, and stamping it beside a fresh observation would date the
@@ -687,55 +741,53 @@ func (s *policyService) TestPolicy(ctx context.Context, id string) (policy.Enfor
 	detail := ""
 	blocked := false
 	var observed *policy.ObservedAnswer
-	for _, r := range rules {
-		probes, err := prober.Verify(ctx, []string{r.Pattern}, r.Action)
-		if err != nil {
-			// The probe did not run, so there is no observation to write and none to claim:
-			// verified_blocking is not stamped, and the enforcement columns keep the intent the
-			// row already held. Marking the row itself failed here would turn a resolver restart
-			// into a policy that reads as broken long after the resolver came back — and the next
-			// probe would overwrite the verdict anyway, so the durable record of "I could not ask"
-			// is the audit entry below and the counter beside the query-log drop count.
-			//
-			// What the caller gets instead is the state the probe reached, named, with the reason:
-			// silence would read as "nothing to verify", which is the failure this channel exists
-			// to make visible.
-			_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, "probe failed: "+err.Error())
-			status.State = policy.EnforcementFailed
-			status.Detail = "verification could not observe the live rule table: " + err.Error()
-			return status, nil
-		}
-		for _, v := range probes {
-			if !generationKnown {
-				generation, generationKnown = v.Generation, true
-			} else if v.Generation != generation {
-				// Two rules of one policy observed in two generations: the rule table moved under
-				// the probe. Reporting either number would claim the policy was verified at a
-				// state that only ever half existed, so the probe reports that it could not
-				// observe one state and stamps nothing.
-				_ = s.auditResult(ctx, p, o, audit.OutcomeFailed,
-					fmt.Sprintf("probe observed generations %d and %d in one policy", generation, v.Generation))
+	for _, tag := range tags {
+		for _, r := range rules {
+			probes, err := probeWithTag(prober, ctx, r.Pattern, r.Action, tag)
+			if err != nil {
+				_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, "probe failed: "+err.Error())
 				status.State = policy.EnforcementFailed
-				status.Detail = fmt.Sprintf("verification observed two generations in one probe (%d, then %d): "+
-					"the rule table moved while the policy was being probed, so nothing was stamped", generation, v.Generation)
+				status.Detail = "verification could not observe the live rule table: " + err.Error()
 				return status, nil
 			}
-			if observed == nil {
-				observed = &policy.ObservedAnswer{Rcode: v.Rcode}
-			}
-			if !v.OK {
-				next = policy.EnforcementFailed
-				detail = v.Pattern + ": " + v.Detail
-				continue
-			}
-			if observedBlocks(v) {
-				blocked = true
+			for _, v := range probes {
+				if !generationKnown {
+					generation, generationKnown = v.Generation, true
+				} else if v.Generation != generation {
+					_ = s.auditResult(ctx, p, o, audit.OutcomeFailed,
+						fmt.Sprintf("probe observed generations %d and %d in one policy", generation, v.Generation))
+					status.State = policy.EnforcementFailed
+					status.Detail = fmt.Sprintf("verification observed two generations in one probe (%d, then %d): "+
+						"the rule table moved while the policy was being probed, so nothing was stamped", generation, v.Generation)
+					return status, nil
+				}
+				if observed == nil {
+					observed = &policy.ObservedAnswer{Rcode: v.Rcode}
+				}
+				if !v.OK {
+					next = policy.EnforcementFailed
+					detail = v.Pattern + ": " + v.Detail
+					if tag != "" {
+						detail = "client tag " + tag + ": " + detail
+					}
+					continue
+				}
+				if observedBlocks(v) {
+					blocked = true
+				}
 			}
 		}
 	}
 	switch {
 	case next == policy.EnforcementFailed:
-		// The probe disagreed with the rule: report that, as before.
+		// The probe disagreed with the rule. That is an observation about this call, not a
+		// durable fact about the policy: a caller may probe any tag, including one the
+		// policy does not cover, and writing `failed` from such a probe would let a read
+		// request change the row it read. Report it and leave stored enforcement alone.
+		status.State = next
+		status.Detail = detail
+		status.Observed = observed
+		return status, nil
 	case blocked && generation == 0:
 		// A blocking observation arrived carrying no generation. Nothing here re-derives one - the
 		// management plane does not hold the rule table and cannot date a probe it did not run -
@@ -749,6 +801,20 @@ func (s *policyService) TestPolicy(ctx context.Context, id string) (policy.Enfor
 		return status, nil
 	case blocked:
 		next = policy.EnforcementVerifiedBlocking
+		// Name the probed tag on success too. The failure detail has always carried it, so a
+		// verified blocking on a scoped policy otherwise reads as if the scope were not part
+		// of the question.
+		if detail == "" {
+			var named []string
+			for _, tag := range tags {
+				if tag != "" {
+					named = append(named, tag)
+				}
+			}
+			if len(named) > 0 {
+				detail = "client tag " + strings.Join(named, ", ")
+			}
+		}
 	default:
 		// Every rule was observed to permit (an allow/exception policy probed against
 		// itself). "verified_blocking" is a claim about blocking and the probe has just
@@ -814,9 +880,29 @@ func (s *policyService) DeletePolicy(ctx context.Context, id string) error {
 			audit.OutcomeFailed, err.Error())
 		return Internal(err.Error())
 	}
-	_, _ = s.deps.Publisher.Compile(ctx)
-	return s.auditResult(ctx, p, op{action: "policy.delete", objectType: "policy", objectID: id, need: ScopeAdmin},
-		audit.OutcomeAllowed, "")
+	res, cerr := s.deps.Publisher.Compile(ctx)
+	if err := s.auditResult(ctx, p, op{action: "policy.delete", objectType: "policy", objectID: id, need: ScopeAdmin},
+		audit.OutcomeAllowed, ""); err != nil {
+		return err
+	}
+	// The delete only reaches a resolver if the compile that followed landed a generation
+	// without the rule. A refusal means the row is revoked but still enforced, so nothing is
+	// announced: the operator's event stream must not say a block is gone while it still is.
+	// An unchanged compile is the same silence for the same reason: the rule was already out
+	// of the compiled set (for example it was removed when another policy carrying it was
+	// deleted), so revoking this row changed the data plane by nothing. There is no
+	// policy.deleted frame without a generation to name, because no generation moved.
+	if cerr == nil && res.Refusal() == nil && !res.Unchanged {
+		_ = s.publishEvent(events.TypePolicyPublished, PolicyPublishedEvent{
+			Generation: res.Generation, Rules: res.Rules, ContentHash: string(res.ContentHash), Cause: "delete",
+			IncidentID: row.IncidentID,
+		})
+		_ = s.publishEvent(events.TypePolicyDeleted, PolicyDeletedEvent{
+			PolicyID: id, Name: row.Name, Generation: res.Generation, Cause: "delete",
+			IncidentID: row.IncidentID,
+		})
+	}
+	return nil
 }
 
 // candidateRules normalises an authoring body into compiled-form rules, without IDs: the
@@ -910,7 +996,7 @@ func fromPolicyError(err error) error {
 	return Invalid("", err.Error())
 }
 
-func toPolicy(row storage.PolicyRow) (policy.Policy, error) {
+func toPolicy(row storage.PolicyRow, now time.Time) (policy.Policy, error) {
 	var spec policy.PolicySpec
 	spec.Name = row.Name
 	spec.Description = row.Description
@@ -939,13 +1025,23 @@ func toPolicy(row storage.PolicyRow) (policy.Policy, error) {
 		State:       state,
 		CreatedAt:   row.CreatedAt,
 		CreatedBy:   row.CreatedBy,
+		IncidentID:  row.IncidentID,
+		Reason:      row.Reason,
 		Enforcement: policy.EnforcementStatus{State: enf, Generation: row.EnfGeneration, Detail: row.EnfDetail},
+	}
+	if row.ExpiresAt != nil {
+		out.ExpiresAt = *row.ExpiresAt
 	}
 	if row.VerifiedAt != nil {
 		out.Enforcement.VerifiedAt = *row.VerifiedAt
 	}
-	if row.ExpiresAt != nil {
-		out.ExpiresAt = *row.ExpiresAt
+	// Expiry is a read filter in storage: an expired row is still stored as active and
+	// ActivePolicies stops selecting it. Reading it back as active would tell an operator the
+	// opposite of what the data plane enforces, so the reported state is derived from the same
+	// deadline the selection filter uses. Nothing is written: SetPolicyState remains the only
+	// lifecycle writer.
+	if out.State == policy.PolicyActive && row.ExpiresAt != nil && !now.UTC().Before(*row.ExpiresAt) {
+		out.State = policy.PolicyExpired
 	}
 	return out, nil
 }

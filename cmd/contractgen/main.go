@@ -10,9 +10,10 @@
 //     public true, because it is a real scope that is reachable without a credential.
 //   - public: true for "public" and "admin-known-or-bootstrap".
 //   - destructive: derived from the method - DELETE, PUT and PATCH are destructive, and so is
-//     any POST that is not a read-shaped /preview endpoint. Appendix R has no destructive
-//     column; this normalisation is stated here so a reviewer can see the rule rather than
-//     infer it. The router declares its own flag, so a disagreement is a real mismatch.
+//     any POST that is not a read-shaped /preview endpoint, policy creation, or a policy
+//     probe (/policies/{id}/test). Appendix R has no destructive column; this normalisation
+//     is stated here so a reviewer can see the rule rather than infer it. The router
+//     declares its own flag, so a disagreement is a real mismatch.
 //
 // The contract version is read from the lane ledger named by -version-file (or passed with
 // -version). The ledger is internal process and is not shipped; the fixture is.
@@ -261,13 +262,24 @@ func normalise(r appendixRow) fixtureRoute {
 }
 
 // destructive is the normalisation from the normative method/path to the current destructive
-// flag. Preview is the one mutation-shaped read: POST but no persistent change.
+// flag. Preview is a mutation-shaped read, policy create adds a policy rather than destroying
+// one, and the policy probe observes without changing policy content; all three are POSTs but
+// none is destructive.
 func destructive(method, path string) bool {
 	switch method {
 	case "DELETE", "PUT", "PATCH":
 		return true
 	case "POST":
-		return !strings.HasSuffix(path, "/preview")
+		switch {
+		case strings.HasSuffix(path, "/preview"):
+			return false
+		case path == "/api/v1/policies":
+			return false
+		case strings.HasSuffix(path, "/test") && strings.HasPrefix(path, "/api/v1/policies/"):
+			return false
+		default:
+			return true
+		}
 	default:
 		return false
 	}

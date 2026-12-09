@@ -45,6 +45,12 @@ type tool struct {
 	// has no scope requirement of its own: only auth.issue_token (whose service method
 	// decides between the bootstrap path and admin) and the two health reads.
 	Scope app.Scope
+	// AlternateScope, when set, is a second scope that also reaches this tool. It exists for
+	// the one operation whose required scope depends on the body: creating a policy needs
+	// admin for a permanent one and respond for a temporary one (ttl + incident_id), and the
+	// service layer enforces exactly that. Flattening the tool to admin alone would withhold
+	// from a responder an operation it can perform.
+	AlternateScope app.Scope
 	// Mutating marks a tool that changes state. The service layer writes the audit entry;
 	// this flag is what the test uses to prove that, for every one of them, a refused call
 	// still lands in the chain.
@@ -430,9 +436,11 @@ func Catalog() []*tool {
 		},
 		{
 			Name: "policies.create", Title: "Create a policy",
-			Description: "Create a policy. Without a ttl it is permanent; with a ttl it is temporary, requires an incident_id in practice, and expires when the TTL is reached. The REST route POST /api/v1/policies takes the same fields and makes the same choice, so an agent and a UI create the same object. It becomes effective at the next rules.publish; creating it does not publish.",
-			Scope:       app.ScopeAdmin, Mutating: true,
-			Service: "Policies.CreatePolicy",
+			Description:    "Create a policy. A permanent monitor policy becomes active immediately. A permanent enforce policy needs an admin credential and is stored pending_approval until an admin decides it; once approved it is compiled and published. A temporary policy (supply ttl and incident_id) needs only a respond credential, is capped by the deployment's maximum temporary TTL, becomes active immediately, and expires on its own. This call compiles and publishes the policy table when it changes: creating a policy is itself a publish, not a draft awaiting a later rules.publish. The REST route POST /api/v1/policies takes the same fields and makes the same choice, so an agent and a UI create the same object.",
+			Scope:          app.ScopeAdmin,
+			AlternateScope: app.ScopeRespond,
+			Mutating:       true,
+			Service:        "Policies.CreatePolicy",
 			Schema: object(map[string]any{
 				"name":        str("Policy name, unique among active policies."),
 				"description": str("Why this policy exists."),
@@ -521,20 +529,22 @@ func Catalog() []*tool {
 		},
 		{
 			Name: "policies.test", Title: "Probe a policy's enforcement",
-			Description: "Ask the engine to probe the live rule table for this policy's patterns and return its refreshed EnforcementStatus, including the response code the probe observed. This is the only way an agent moves a policy from accepted or loaded_by_engine to verified_blocking, and only when the probe observed a blocking answer: a policy whose rules were all observed to allow keeps its previous enforcement state and reports the observed rcode. It changes no policy content.",
+			Description: "Ask the engine to probe the live rule table for this policy's patterns and return the observed answer. On a blocking observation the policy is recorded as verified_blocking (this is the only writer of that state); a probe that observes an allow, sees two generations, or cannot reach the rule table reports the observation and leaves stored enforcement unchanged. The result names the client tag probed. It changes no policy content.",
 			Scope:       app.ScopeRead,
 			Service:     "Policies.TestPolicy",
 			Schema: object(map[string]any{
-				"id": str("Policy id."),
+				"id":         str("Policy id."),
+				"client_tag": str("Optional client tag to probe as. Omit to probe every tag the policy's client_ids resolve to, or the unscoped question when it names none."),
 			}, "id"),
 			Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
 				var in struct {
-					ID string `json:"id"`
+					ID        string `json:"id"`
+					ClientTag string `json:"client_tag"`
 				}
 				if err := args(raw, &in); err != nil {
 					return nil, err
 				}
-				return s.Policies.TestPolicy(ctx, in.ID)
+				return s.Policies.TestPolicy(ctx, in.ID, in.ClientTag)
 			},
 		},
 		{

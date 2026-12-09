@@ -263,7 +263,7 @@ func run() error {
 	}
 	go sweeper.Run(ctx)
 
-	handler := api.New(services, logger)
+	handler := api.New(services, logger, mcp.ToolInfos)
 	srv := &http.Server{
 		Addr:              *addr,
 		Handler:           handler,

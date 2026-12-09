@@ -107,6 +107,55 @@ unscoped rules apply to it, tag-scoped ones do not, and the recorded query entry
 it is omitted when a tag did not apply, not written as an empty string. Behind a forwarder or NAT
 every client appears as the forwarder's address, so place the resolver where it sees real client addresses if that matters.
 
+### What identity a decision and an audit row carry
+
+A decision is made on the source address the resolver's socket reports, mapped to a tag by
+longest-prefix match against `clients[]`. There is no second source of identity in this build:
+client-supplied metadata changes nothing. Measured on a resolver whose `clients[]` held
+`host-gateway 172.17.0.1/32 tag gw`, `bridge-net 172.17.0.0/24 tag bridge`,
+`loopback 127.0.0.1/32 tag loop` and `guest-net 198.51.100.0/24 tag guest`:
+
+```
+$ dig @127.0.0.1 -p 19553 a1.example.com A +short     # published port
+$ curl -s 'http://127.0.0.1:8080/api/v1/queries?limit=1'
+  row: name=a1.example.com client_tag='gw' client_id=''
+```
+
+The query arrived at the resolver from `172.17.0.1` — the `docker0` gateway — not from
+`127.0.0.1`, so the `/32` binding for `172.17.0.1` matched and the loopback binding did not. The
+client's own address does not survive a published port. Longest-prefix resolution is otherwise
+correct: `172.17.0.1/32` (`gw`) beats `172.17.0.0/24` (`bridge`) for the gateway, and other
+containers on that bridge match `bridge`. A scoped rule follows the resolved tag: with a
+`clients[]`-scoped rule for `example.com` enforced, the `gw` source got NXDOMAIN while the bridge
+source got NOERROR on the same name at the same time.
+
+```bash
+# a forwarded header is a claim, not an observation — it changes neither the verdict nor the row
+curl -s -X DELETE "http://127.0.0.1:8080/api/v1/policies/pol_x" \
+  -H 'Authorization: Bearer ***' \
+  -d '{"confirm": true}' \
+  -H 'X-Forwarded-For: 198.51.100.5' -H 'X-Real-IP: 198.51.100.5' -H 'X-Client-Tag: guest'
+# -> 403 (the credential is read-only); the audit row records remote_addr=172.17.0.1, the peer
+# A delete is refused for a missing body before the credential is even checked, and that refusal
+# writes no row — measured: 422 "send {\"confirm\": true} to delete a policy", audit count unchanged.
+
+dig @127.0.0.1 -p 19553 +subnet=198.51.100.5 example.com A
+# -> decided on the peer (client_tag='gw'), the EDNS Client Subnet is ignored
+```
+
+The same holds for the management plane's audit chain and for MCP: the recorded address is the
+peer the socket observed, never a header. On the stdio transport there is no peer, and the record
+says `stdio` rather than naming an address. When no address was observed at all the field is
+omitted, not filled with a placeholder.
+
+A forwarder, a NAT or a published port collapses every client behind it into one peer, and
+therefore into one tag: a scoped responder can say that tag was refused this name, never that a
+particular client was. Per-client policy needs the resolver to be the address the client actually
+talks to — host networking, or a container bound to a LAN interface with the client subnets routed
+straight to it — plus a `clients[]` prefix for each client subnet. No source-preserving forwarder
+(transparent proxy, PROXY protocol) exists in this tree; nothing here reconstructs a client address
+from a header.
+
 ## Applying a policy without a restart
 
 A permanent `enforce` policy is created pending, and only a second principal can approve it; the approval publishes a
@@ -286,6 +335,8 @@ this name resolve, and under which generation" without a database:
 ```
 
 `client_tag` is empty there for a source that matched no `clients[]` prefix. The durable record is a different shape:
-`/api/v1/queries` entries always carry `client_id`, and carry `client_tag` only when a tag applied — the field is
-omitted otherwise, so do not query the API for a marker that says "untagged". `upstream` is empty on a cache hit and
+`/api/v1/queries` entries carry `client_tag` only when a tag applied — the field is omitted otherwise, so do not
+query the API for a marker that says "untagged" — and `client_id` is empty on every row this build writes. The
+address itself is never stored, so `GET /api/v1/queries?client_id=host-gateway` returns `{"queries":[]}` while the
+same rows unfiltered show `client_tag: gw`. Filter by tag, not by client id. `upstream` is empty on a cache hit and
 `detail` is set only when the answer came from no live generation.

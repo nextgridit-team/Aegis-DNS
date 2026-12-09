@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nextgridit-team/aegis-dns/internal/app"
+	"github.com/nextgridit-team/aegis-dns/internal/toolinfo"
 )
 
 // Server is one REST listener over the shared service layer.
@@ -26,6 +27,9 @@ type Server struct {
 	MaxBody int64
 	// Now is the clock used for request timestamps in logs.
 	Now func() time.Time
+	// MCPTools is the MCP catalogue the capability manifest reports. The composition root
+	// wires it to mcp.ToolInfos so the two faces cannot describe different tool sets.
+	MCPTools func() []toolinfo.Tool
 
 	mux   *http.ServeMux
 	table []route
@@ -33,11 +37,11 @@ type Server struct {
 
 // New builds the router. The route table is the single source of truth for handlers,
 // authorization scopes and the OpenAPI contract test.
-func New(s *app.Services, log *slog.Logger) *Server {
+func New(s *app.Services, log *slog.Logger, mcpTools func() []toolinfo.Tool) *Server {
 	if log == nil {
 		log = slog.Default()
 	}
-	srv := &Server{Services: s, Log: log, MaxBody: 1 << 20, Now: time.Now}
+	srv := &Server{Services: s, Log: log, MaxBody: 1 << 20, Now: time.Now, MCPTools: mcpTools}
 	srv.table = routes(srv)
 	srv.mux = http.NewServeMux()
 	for _, rt := range srv.table {

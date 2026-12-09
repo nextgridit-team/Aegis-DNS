@@ -214,12 +214,12 @@ func TestMCPResponderAppliesScopedExpiringRuleAndCannotRevert(t *testing.T) {
 	// 7. The responder's own catalogue and its limits. A tool the credential cannot use must not
 	// be offered, and a refused call must be a structured MCP error rather than a no-op.
 	offered := toolNames(t, responderMCP)
-	for _, want := range []string{"events.list", "policies.preview", "rules.publish_status"} {
+	for _, want := range []string{"events.list", "policies.create", "policies.preview", "rules.publish_status"} {
 		if !offered[want] {
 			t.Errorf("responder was not offered %q; offered: %v", want, offered)
 		}
 	}
-	for _, forbidden := range []string{"policies.create", "rules.revert"} {
+	for _, forbidden := range []string{"rules.revert"} {
 		if offered[forbidden] {
 			t.Errorf("responder was offered %q, which its credential cannot use", forbidden)
 		}

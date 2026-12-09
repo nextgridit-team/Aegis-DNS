@@ -123,6 +123,12 @@ and `decided_at`, and gains `decided_by` and `reason` once it is decided; a pend
 `{"approvals":[…]}` plus `next` only when more rows follow the page — a page that is full and also
 last carries `approvals` alone, so one pending approval under `limit=10` is `approvals` and nothing
 else. `next` is the `id` of the page's last row; send it back as `cursor` for the following rows.
+
+A temporary policy reports `state` as `expired` from the moment its `expires_at` deadline passes,
+and the resolver stops applying it at the same moment; both are read from the same deadline, so
+`state` is the field to trust and `expires_at` is the fact behind it. Do not read a policy as
+active merely because no sweeper has rewritten its row: the state is derived when you read it, and
+an `active` value with a deadline in the past is not something this build produces.
 The order is by `id`, and ids are random, so page order is not creation order — do not read the
 listing as a chronology. The decide response body is the decided approval. (The audit listing pages
 by a different rule; the audit block below names it.)*
@@ -351,6 +357,14 @@ The audit chain (`GET /api/v1/audit`, `GET /api/v1/audit/verify` → `"intact":t
 *mutating* attempt and every *authorization* refusal: who, which token id, which transport, which
 address the socket reported, the outcome, and the link to the previous row.
 
+The address is what the process observed, and only that. A REST or Streamable-HTTP call records the
+peer address from the accepted connection; `X-Forwarded-For`, `X-Real-IP` and `X-Client-Tag` are
+caller claims and are never substituted for it. An MCP call over stdio has no peer, so its rows
+carry `remote_addr: "stdio"`; a row written by system work with no peer omits the field entirely
+rather than writing a placeholder address. Removing a once-defaulted loopback address from that
+path is what makes a `172.17.0.1` MCP caller record `172.17.0.1` instead of a loopback address the
+process invented, and a stdio session record the label `stdio` instead of an address.
+
 It does **not** record authentication failures. An expired or revoked credential is refused with a
 precise message and leaves no row behind:
 
@@ -436,12 +450,21 @@ your own will not appear in the record you are building.
 - The dashboard (`-web-addr`) is read-only and carries no credential of its own: anything that can
   reach the port reads policies, queries and the audit log without a `read` token. Keep it on
   loopback, or put an authenticating proxy in front of it, as `docs/building.md` describes.
-- The query log records the client **tag** and never the client address. The address does not leave
-  the data plane: the row the drain writes carries `client_tag` and leaves `client_id` empty, so a
-  listing (`aegisctl query list`) shows which tag a query arrived under while the address it came
-  from is not stored at all. That makes tag-level evidence available — "the guest tag was refused
-  this name 40 times" is answerable from the log and from `GET /api/v1/queries` — and it means the
+- The query log crosses the data-plane boundary with the client address on it. The resolver
+  sends one JSON record per answered query over the local query-log socket
+  (`AEGIS_QUERY_LOG_SOCKET`), and that record carries `client_ip` — the peer the socket
+  observed — whether or not the source matched a `clients[]` prefix. A tagged source produces
+  `{"client_tag":"gw","client_ip":"127.0.0.1",...}`; an unmatched one produces
+  `{"client_ip":"127.0.0.2",...}` with no tag. So the address **does** leave the resolver
+  process: it crosses the local socket into the management plane, where the receiver parses it
+  and the drain turns it into a stored row.
+  What the durable row keeps is narrower. The stored row
+  (`GET /api/v1/queries`, `aegisctl query list`) carries `client_tag` only when a tag applied,
+  omits it otherwise, and leaves `client_id` empty; the address itself is not written to the
+  database. That is the real split: **the socket record names the address; the stored row
+  does not.** Tag-level evidence is therefore available — "the guest tag was refused this
+  name 40 times" is answerable from the log and from `GET /api/v1/queries` — and the
   `client_id` filter on the query listing and on the stats endpoint matches nothing on a live
-  deployment. There is no `client_tag` filter parameter either, so a tag-level question is put to
-  the listed rows: `aegisctl query list --limit 100` and read `client_tag`, or read the same field
-  out of `GET /api/v1/queries`.
+  deployment. There is no `client_tag` filter parameter either, so a tag-level question is put
+  to the listed rows: `aegisctl query list --limit 100` and read `client_tag`, or read the
+  same field out of `GET /api/v1/queries`.

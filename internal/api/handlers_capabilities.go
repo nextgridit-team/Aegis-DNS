@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/nextgridit-team/aegis-dns/internal/app"
+	"github.com/nextgridit-team/aegis-dns/internal/toolinfo"
 )
 
 // capabilityManifest is the machine-readable description of this server's surface
@@ -16,7 +17,7 @@ type capabilityManifest struct {
 	Scopes          []string            `json:"scopes"`
 	ScopeLattice    map[string][]string `json:"scope_lattice"`
 	Routes          []capabilityRoute   `json:"routes"`
-	MCPTools        []capabilityTool    `json:"mcp_tools"`
+	MCPTools        []toolinfo.Tool     `json:"mcp_tools"`
 }
 
 // capabilityRoute is one operation an agent can call over REST.
@@ -26,20 +27,21 @@ type capabilityRoute struct {
 	// Scope is the declared minimum scope. It is empty for a route that requires none.
 	// Public is separate: the bootstrap issue requires admin once a token exists, so
 	// flattening it to "public" would misstate the route an agent calls first.
-	Scope       string `json:"scope"`
-	Public      bool   `json:"public"`
-	Destructive bool   `json:"destructive"`
-	Idempotent  bool   `json:"idempotent"`
-	Summary     string `json:"summary"`
+	Scope string `json:"scope"`
+	// ScopeByShape is present when the required scope depends on the request body. The Scope
+	// field remains the strictest one; this field names every accepted path so a responder is
+	// not told it cannot do the temporary create it can.
+	ScopeByShape []capabilityScopeCase `json:"scope_by_shape,omitempty"`
+	Public       bool                  `json:"public"`
+	Destructive  bool                  `json:"destructive"`
+	Idempotent   bool                  `json:"idempotent"`
+	Summary      string                `json:"summary"`
 }
 
-// capabilityTool is one MCP tool. The MCP server is M4; the field is present and empty so
-// an agent can tell "no tools yet" from "this server does not describe its tools".
-type capabilityTool struct {
-	Name        string `json:"name"`
-	Scope       string `json:"scope"`
-	Destructive bool   `json:"destructive"`
-	Description string `json:"description"`
+// capabilityScopeCase is one body shape and the scope that shape requires.
+type capabilityScopeCase struct {
+	When  string `json:"when"`
+	Scope string `json:"scope"`
 }
 
 // handleCapabilities serves the manifest. It is public: planning a call must not require
@@ -53,17 +55,22 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 func (s *Server) capabilities() capabilityManifest {
 	routes := make([]capabilityRoute, 0, len(s.table))
 	for _, r := range s.table {
+		var byShape []capabilityScopeCase
+		for _, c := range r.ScopeByShape {
+			byShape = append(byShape, capabilityScopeCase{When: c.When, Scope: string(c.Scope)})
+		}
 		routes = append(routes, capabilityRoute{
 			Method: r.Method,
 			Path:   r.Pattern,
 			// The declared minimum scope, never flattened to "public": the bootstrap
 			// issue is reachable without a credential only while none exists, and
 			// Appendix R calls that admin-known-or-bootstrap. Public is its own member.
-			Scope:       string(r.Scope),
-			Public:      r.Public,
-			Destructive: r.Destructive,
-			Idempotent:  r.Idempotent,
-			Summary:     r.Summary,
+			Scope:        string(r.Scope),
+			ScopeByShape: byShape,
+			Public:       r.Public,
+			Destructive:  r.Destructive,
+			Idempotent:   r.Idempotent,
+			Summary:      r.Summary,
 		})
 	}
 	return capabilityManifest{
@@ -77,6 +84,16 @@ func (s *Server) capabilities() capabilityManifest {
 			string(app.ScopeAdmin):   {string(app.ScopeRead), string(app.ScopeRespond), string(app.ScopeAdmin)},
 		},
 		Routes:   routes,
-		MCPTools: []capabilityTool{},
+		MCPTools: s.mcpToolCatalog(),
 	}
+}
+
+// mcpToolCatalog returns the tools the MCP server registers. The composition root supplies
+// the function from the MCP catalogue (mcp.ToolInfos), so this endpoint and the protocol
+// face read one registry; a nil source is an empty list, never a hand-written one.
+func (s *Server) mcpToolCatalog() []toolinfo.Tool {
+	if s.MCPTools == nil {
+		return []toolinfo.Tool{}
+	}
+	return s.MCPTools()
 }

@@ -282,6 +282,12 @@ type Policy struct {
 	CreatedAt   time.Time         `json:"created_at"`
 	CreatedBy   string            `json:"created_by"`
 	ExpiresAt   time.Time         `json:"expires_at,omitempty"`
+	// IncidentID and Reason are the responder's provenance for a temporary policy. They are
+	// returned at the top level, not inside Spec: Spec is the authoring body shared with
+	// permanent policies, while these two are what makes a temporary policy answerable to the
+	// incident that caused it. Omitted for a permanent policy.
+	IncidentID string `json:"incident_id,omitempty"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 // PolicyVersionRef addresses one prior version of a policy for revert.
