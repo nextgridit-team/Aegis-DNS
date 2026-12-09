@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Aegis DNS management API",
-    "version": "1.0.69",
+    "version": "1.0.71",
     "description": "The REST face of the single app.Services layer (ADR-0003, D68(a)). Every route here has exactly one service method behind it, and MCP exposes the same methods."
   },
   "servers": [
@@ -21,7 +21,7 @@
         "name": "Idempotency-Key",
         "in": "header",
         "required": false,
-        "description": "A caller-supplied retry key; a repeat returns the first result (M3.5 criterion 5)",
+        "description": "A caller-supplied retry key; a repeat returns the first result",
         "schema": {
           "type": "string"
         }
@@ -71,7 +71,7 @@
           },
           "hint": {
             "type": "string",
-            "description": "What would make the call succeed (M3.5 criterion 4)"
+            "description": "What would make the call succeed"
           },
           "blocked_by": {
             "type": "array",
@@ -114,7 +114,7 @@
       },
       "Capabilities": {
         "type": "object",
-        "description": "Machine-readable capability manifest (M3.5 criterion 3)",
+        "description": "Machine-readable capability manifest",
         "required": [
           "service",
           "contract_version",
@@ -718,7 +718,7 @@
           },
           "dialect": {
             "type": "string",
-            "description": "Source format: the parser the fetched bytes are read with. Omit to use hosts.",
+            "description": "Source format: the parser the fetched bytes are read with. Omit to use hosts. A spelling an earlier build stored (auto, adblockplus) still syncs, but is not a value a registration may choose.",
             "enum": [
               "hosts",
               "adblock",
@@ -831,7 +831,17 @@
             "type": "string"
           },
           "outcome": {
-            "type": "string"
+            "type": "string",
+            "description": "The verdict for this feed's sync. `ok`: the body was parsed and applied. `unchanged`: the source answered not-modified or the digest matched, so nothing was written. `truncated`: the body arrived incomplete and was refused whole; entries and generation are untouched. `parse_failed`: the body is markup, or contains a line that is not a line of this dialect, so the document was refused whole; entries and generation are untouched. `refused_empty`: no entry was produced and the body did not state that the list is empty; entries are untouched. `fetch_failed`: the source did not answer, or answered with no usable body; entries are untouched. `error`: the sync could not be carried out at all, so there is no per-feed verdict.",
+            "enum": [
+              "ok",
+              "unchanged",
+              "truncated",
+              "parse_failed",
+              "refused_empty",
+              "fetch_failed",
+              "error"
+            ]
           },
           "sync_id": {
             "type": "integer"
@@ -2255,6 +2265,16 @@
               }
             }
           },
+          "500": {
+            "description": "The sync could not form a verdict (the store failed, for instance); the detail is the underlying error and no SyncReport is returned",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "502": {
             "description": "The source failed; nothing was applied",
             "content": {
@@ -2266,7 +2286,7 @@
             }
           },
           "409": {
-            "description": "Idempotency-Key reused with a different request body, or the previous attempt's outcome is unknown; nothing was re-applied",
+            "description": "One of two causes: the feed row is disabled outside the API, so nothing was synced; or the Idempotency-Key was reused with a different request body, or the previous attempt's outcome is unknown, so nothing was re-applied",
             "content": {
               "application/json": {
                 "schema": {

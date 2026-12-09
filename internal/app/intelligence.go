@@ -345,7 +345,10 @@ func (s *intelligenceService) SyncAll(ctx context.Context) (SyncAllReport, error
 			EntryCount: res.EntryCount, DropCount: res.DropCount, Detail: res.Detail,
 		}
 		if err != nil {
-			r.Outcome = "error"
+			// The syncer could not carry the call out — the store could not record or apply
+			// it — so there is no per-feed verdict to report. That is the one condition the
+			// outcome value "error" names, and it is the only place it is produced.
+			r.Outcome = string(ingest.OutcomeError)
 			r.Detail = err.Error()
 			out.Failed++
 		} else if res.Outcome == ingest.OutcomeOK || res.Outcome == ingest.OutcomeUnchanged {

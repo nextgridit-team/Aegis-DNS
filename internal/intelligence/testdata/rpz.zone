@@ -6,3 +6,4 @@ example.com          CNAME .
 *.example.org        CNAME .
 walled.example.com   CNAME walled.example.net.
 passthru.example.org CNAME rpz-passthru.
+local.example.com    300 IN A 10.0.0.9

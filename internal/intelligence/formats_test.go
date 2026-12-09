@@ -52,7 +52,7 @@ func TestFormatsKeepTheAccountingIdentity(t *testing.T) {
 	}{
 		{"hosts", "", "0.0.0.0 a.example.com\nb.example.com\n", 2, func(r io.Reader) Adapter { return NewHosts(r, testSource) }},
 		{"adblock", "testdata/adblock.txt", "", 6, func(r io.Reader) Adapter { return NewAdblock(r, testSource) }},
-		{"rpz", "testdata/rpz.zone", "", 4, func(r io.Reader) Adapter { return NewRPZ(r, testSource) }},
+		{"rpz", "testdata/rpz.zone", "", 5, func(r io.Reader) Adapter { return NewRPZ(r, testSource) }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -93,10 +93,10 @@ func TestAdblockGolden(t *testing.T) {
 	t.Logf("adblock golden: %d entries, drops %s, modifiers %v", strings.Count(got, "\n"), drops, a.UnknownModifiers())
 }
 
-// TestRPZGolden is the same standard for RPZ, and the golden covers all five shapes the adapter
+// TestRPZGolden is the same standard for RPZ, and the golden covers all six shapes the adapter
 // claims: exact, wildcard/subdomains, a walled garden whose CNAME target survives as Sink after
-// the action collapses, a passthru refused as an exception, and zone furniture counted as
-// comments rather than drops.
+// the action collapses, a local-data record collapsing the same way, a passthru refused as an
+// exception, and zone furniture counted as comments rather than drops.
 func TestRPZGolden(t *testing.T) {
 	a := NewRPZ(openFixture(t, "testdata/rpz.zone"), testSource)
 	got, want := renderEntries(t, drainAdapter(t, a)), readGolden(t, "testdata/rpz.golden")
@@ -110,9 +110,9 @@ func TestRPZGolden(t *testing.T) {
 	if drops.At(DropException) != 1 {
 		t.Fatalf("exception drops = %d, want 1 (rpz-passthru)", drops.At(DropException))
 	}
-	if a.Warnings().RedirectCollapsed != 1 {
-		t.Fatalf("redirect collapsed = %d, want 1 — the line the count points at is walled.example.com",
-			a.Warnings().RedirectCollapsed)
+	if a.Warnings().RedirectCollapsed != 2 {
+		t.Fatalf("redirect collapsed = %d, want 2 — the lines the count points at are "+
+			"walled.example.com and local.example.com", a.Warnings().RedirectCollapsed)
 	}
 	t.Logf("rpz golden: %d entries, drops %s, redirects collapsed %d",
 		strings.Count(got, "\n"), drops, a.Warnings().RedirectCollapsed)

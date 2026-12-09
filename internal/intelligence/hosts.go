@@ -37,6 +37,21 @@ var selfEntryNames = map[string]bool{
 // so it is Subdomains. Nothing is widened — an exact host block never becomes a domain
 // block — and the public-suffix test is used only to drop an entry, never to choose a
 // match.
+//
+// The line grammar is strict, and that is what keeps a proxy's error page out of the rule
+// set. A line is a comment, a blank line, a sink address with one or more names, or exactly
+// one bare domain name — a bare list names one domain per line. A line that is none of those
+// is refused as the whole document's failure (parse_failed) rather than scanned for
+// name-shaped tokens: a body reading "502 Bad Gateway" is three words of an error page, not
+// three subdomain blocks, and importing it would delete the rules the feed exists to serve.
+//
+// Two lines are read without becoming entries, and neither is a refusal: a sink with no name
+// (`0.0.0.0` alone) is a truncated mapping, and a name the normaliser rejects — an address, a
+// path or port, a public suffix, a hosts-file self entry — is a name this dialect read and
+// declined. Both are counted drops, because a drop is a decision about a name the dialect
+// read, while a refusal is a statement that the line was never read at all. A line carrying a
+// byte-order mark anywhere after a leading one falls on the refusal side: U+FEFF defines no
+// hosts line, so it refuses the document (see refuseEmbeddedBOM).
 type HostsAdapter struct {
 	sc    *bufio.Scanner
 	src   Source
@@ -79,7 +94,21 @@ func (h *HostsAdapter) Next() (Entry, error) {
 			return Entry{}, io.EOF
 		}
 		h.line++
-		h.parseLine(h.sc.Text())
+		line := stripLeadingBOM(h.sc.Text(), h.line)
+		// A byte-order mark anywhere after the leading one is not a hosts line; it refuses
+		// the document rather than becoming a counted drop.
+		if err := refuseEmbeddedBOM("hosts", h.line, hostsLineShape, line); err != nil {
+			h.done = true
+			h.err = err
+			return Entry{}, err
+		}
+		h.parseLine(line)
+		if h.err != nil {
+			// The line was not a line of this document. Stop here: the entries already
+			// handed out are discarded by the caller, and the document is refused whole.
+			h.done = true
+			return Entry{}, h.err
+		}
 	}
 }
 
@@ -91,8 +120,10 @@ func (h *HostsAdapter) Drops() Drops { return h.drops }
 // be retried, not a set of drops to be reported.
 func (h *HostsAdapter) Err() error { return h.err }
 
-// parseLine turns one line into entries or into counted drops. A line with several names
-// yields one entry per name, because a hosts line blocks each name it lists.
+// parseLine turns one line into entries or into counted drops, or refuses the document. A line
+// with several names yields one entry per name, because a hosts line blocks each name it lists.
+// The refusal is recorded on the adapter's error rather than as a drop: a drop is a decision
+// about a name the dialect read, and an unreadable line is not evidence about any name.
 func (h *HostsAdapter) parseLine(raw string) {
 	line := raw
 	wasComment := false
@@ -114,15 +145,29 @@ func (h *HostsAdapter) parseLine(raw string) {
 	}
 
 	fields := strings.Fields(line)
+	// Markup is not a line of any dialect, whatever token it starts with. The sync layer refuses
+	// a markup body on its first byte, but a caller that reads an adapter directly gets the same
+	// answer here instead of a malformed-line drop.
+	if strings.HasPrefix(line, "<") {
+		h.err = unparsableLine("hosts", h.line, hostsLineShape, raw)
+		return
+	}
 	sink := ""
+	names := fields
 	if _, err := netip.ParseAddr(fields[0]); err == nil {
 		sink = fields[0]
-		fields = fields[1:]
-		if len(fields) == 0 {
+		names = fields[1:]
+		if len(names) == 0 {
 			// A sink and no name is a truncated line, not a block.
 			h.drops.add(DropMalformed)
 			return
 		}
+	} else if len(fields) != 1 {
+		// No sink and more than one field: a bare list names one domain per line, so this
+		// is two or more words where a name belongs. It is not a hosts mapping and not a
+		// bare name, and no token on it is evidence about what the source blocks.
+		h.err = unparsableLine("hosts", h.line, hostsLineShape, raw)
+		return
 	}
 
 	// The shape decides the match: a sinks line names hosts, a bare line names domains.
@@ -130,7 +175,7 @@ func (h *HostsAdapter) parseLine(raw string) {
 	if sink != "" {
 		match = MatchExact
 	}
-	for _, field := range fields {
+	for _, field := range names {
 		pattern, reason := normalize(field)
 		if reason != 0 {
 			h.drops.add(reason)

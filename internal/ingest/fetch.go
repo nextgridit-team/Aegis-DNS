@@ -27,6 +27,11 @@ var ErrTooLarge = errors.New("ingest: source exceeds the size cap")
 // told us nothing at all (criterion 4).
 var ErrEmptyBody = errors.New("ingest: response body is empty")
 
+// ErrTruncated is a response body shorter than the response declared, or a transfer that
+// stopped before its framing said the body was complete. The bytes that arrived may parse,
+// but they are a fragment, and a fragment must never be allowed to replace a feed.
+var ErrTruncated = errors.New("ingest: response body is truncated")
+
 // maxRedirects is the redirect budget. A source that redirects more than this is a
 // misconfiguration or a loop; either way the answer is the same.
 const maxRedirects = 5
@@ -130,6 +135,13 @@ func (f *Fetcher) Fetch(ctx context.Context, url string, cond Conditions) (Respo
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, f.maxBytes+1))
 	if err != nil {
+		// A declared length the stream did not reach, or a chunked transfer whose framing
+		// ended early, surfaces here as an unexpected EOF: the transport owns the comparison
+		// between a declared Content-Length and the bytes it received, and it reports a body
+		// that stops short of it exactly this way. Both mean the same thing: a fragment.
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			return out, fmt.Errorf("ingest: read %s: %w (transfer ended before the body was complete)", url, ErrTruncated)
+		}
 		return out, fmt.Errorf("ingest: read %s: %w", url, err)
 	}
 	if int64(len(body)) > f.maxBytes {
