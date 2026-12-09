@@ -285,3 +285,312 @@ carries both. A failed pass deletes nothing — the deletion and its anchor are 
 so a store that cannot write the anchor also cannot remove the entries it would have orphaned.
 That is the property to check first when a pass keeps failing: the store is not writable, and the
 reason is in the event, not in the table.
+
+## Restoring into a clean instance
+
+A backup is one file and it is smaller than the deployment it came from: it holds the policies, the
+credentials, the audit chain, the feed definitions and the recorded queries, and it holds nothing
+else. The published generation is a set of files in the snapshot directory, and the token pepper is
+a flag. A restore that forgets either produces an instance that starts, answers, and answers
+*wrongly*, so the procedure below carries all three and then checks the answers.
+
+What follows was measured with the published management and resolver images of the same release:
+`ghcr.io/nextgridit-team/aegis-dns-management@sha256:46902920ff530546f3af825ac81a1969ae4d02e3b4afc5cce5b77f1483e08af2`
+and `ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:3e8e83324a32f443280684222e6e7736f32ea62a28b661a259407fb150cb792f`
+(the images tagged `sha-9572872800afeb4d42049276e721fe0d9d36893f`). The copy and the restore were run
+by that image's own `aegisctl`, and the daemon was that image, started with `--user "$(id -u):$(id -g)"`
+over a mounted state directory.
+
+### Take the copy
+
+`store backup` uses `VACUUM INTO`, so it runs against the live database without stopping
+`aegisd`, and the copy it writes is consistent as of the moment it ran. The build in this tree
+creates the copy `0600` regardless of the process umask: it carries every credential digest and the
+whole audit chain. The published image used for the rehearsal below predates that change and wrote
+the copy `0644`, so check the mode on a release before you rely on it.
+
+    aegisctl store backup --db /var/lib/aegis/aegis.db --to /srv/backup/aegis-2026-12-09.db
+
+    {"db":"/var/lib/aegis/aegis.db","backup":"/srv/backup/aegis-2026-12-09.db","bytes":180224}
+
+Check the copy before you need it. The verdict is the answer and the exit status follows it, so
+`store check && store restore` stops at the check when the copy is bad:
+
+    $ aegisctl store check --db /srv/backup/aegis-2026-12-09.db
+    {"db":"/srv/backup/aegis-2026-12-09.db","integrity":"ok","tokens":3,"policies":3,"queries":0,"audit":9}
+
+`integrity` is SQLite's own `PRAGMA integrity_check`, not a row count: `"ok"` means every page and
+index in the copy agrees with the schema. `tokens`, `policies`, `queries` and `audit` are the counts
+a reader can compare against the deployment the copy came from. The copy in the rehearsal came from
+a store that had been upgraded from schema 8 to 9, and it carried three credentials, three policies
+and a nine-entry audit chain.
+
+### Put it back
+
+The target is a directory that holds nothing. `store restore` writes the database through a
+temporary file and a rename, and it creates the file `0600`; the directory should be `0700` and
+owned by the user `aegisd` runs as.
+
+    install -d -m 0700 /var/lib/aegis-new /var/lib/aegis-new/snap
+    aegisctl store restore --db /var/lib/aegis-new/aegis.db \
+      --from /srv/backup/aegis-2026-12-09.db
+
+    {"db":"/var/lib/aegis-new/aegis.db","integrity":"ok","tokens":3,"policies":3,"queries":0,"audit":9}
+
+    $ ls -l /var/lib/aegis-new
+    -rw------- 1 aegis aegis 180224 Dec  9 02:24 aegis.db
+    drwx------ 2 aegis aegis   4096 Dec  9 02:24 snap
+
+Then carry the generation, which is not in the store:
+
+    cp -a /var/lib/aegis/snap/. /var/lib/aegis-new/snap/
+    ls /var/lib/aegis-new/snap
+    snapshot-00000000000000000001.json        snapshot-00000000000000000001.sources.json
+    snapshot-00000000000000000002.json        snapshot-00000000000000000002.sources.json
+    snapshot-00000000000000000003.json        snapshot-00000000000000000003.sources.json
+
+Start the new instance with the same `-token-pepper` as the old one. Credentials are stored as
+peppered digests, so a different pepper authenticates nothing and every request answers `401` —
+the tokens are in the copy, the secret that makes them valid is a flag.
+
+    aegisd -addr 127.0.0.1:8080 -db /var/lib/aegis-new/aegis.db \
+      -snapshot-dir /var/lib/aegis-new/snap -token-pepper '…' -resolver-config /etc/aegis/resolver.json
+
+### What proves the restore worked
+
+Six checks, each one a fact the new instance answers about the old one. They were run against a
+real source instance (three credentials, three policies, a nine-entry audit chain, a published
+generation of three rules) and the output below is from that run, abridged where a body is long.
+
+**1. The credentials issued before the copy still work.** A credential minted on the source before
+the copy, used against the new instance:
+
+    GET /api/v1/policies with the source-issued admin token -> HTTP 200
+    GET /api/v1/status  with the source-issued admin token -> HTTP 200
+    GET /api/v1/policies with no token                       -> HTTP 401
+
+**2. The audit chain verifies, over the same entries and to the same head.** Compare `from`, `to`
+and `entries` with what the source reported; they must be identical, because a restore copies the
+chain rather than rebuilding it:
+
+    {"from":"aud_206e9647902a7a83247bc4fe21cb42b9","to":"aud_396618dd46593c7418ded3c052783042",
+     "entries":9,"intact":true,"checked_at":"2026-12-09T07:40:20Z",
+     "start":{"kind":"genesis","anchors":0}}
+
+**3. The policy list is byte-identical.** `GET /api/v1/policies?limit=100` on both instances,
+compared with `cmp`: `byte-identical (1670 bytes)`. The ordering and the JSON encoding are the same
+because it is the same rows read by the same code.
+
+**4. The published generation is the same one.** Read `generation`, `rules` and `content_hash` from
+`GET /api/v1/publish` on both. With the snapshot directory carried over:
+`{"generation":3,"rules":3,"content_hash":"6f8df44e…"}` on both. Without it the new instance reports
+generation 0 and no rules, and it will serve every name — step 5's first line is what that looks like.
+
+**5. The same names get the same answers, over both transports.**
+
+    blocked.synthetic.test        udp NXDOMAIN            tcp NXDOMAIN
+    phish.synthetic.test          udp NXDOMAIN            tcp NXDOMAIN
+    after.synthetic.test          udp NXDOMAIN            tcp NXDOMAIN
+    control.synthetic.test        udp NOERROR 192.0.2.7   tcp NOERROR 192.0.2.7
+
+Before the snapshot directory was copied in, the same instance answered `NOERROR 192.0.2.7` for
+`blocked.synthetic.test` over both transports: a restored store with an empty snapshot directory has
+no rules, and a resolver that forwards everything looks healthy from the outside. That is the
+failure this procedure is written to make visible.
+
+**6. Retention resumes.** A window set on the new instance prunes the entries it inherited and
+writes a fresh anchor; `status.retention` and a verify afterwards report it:
+
+    {"policy":{"query_window":10000000000,"audit_window":10000000000,"sweep_interval":3000000000,
+               "batch_size":1000,"audit_pruned":true},
+     "audit_oldest_at":"2026-12-09T07:40:38.133681564Z","audit_anchors":1,
+     "last_prune":[{"target":"audit_log","cutoff":"2026-12-09T07:40:38.133681564Z",
+                    "pruned_at":"2026-12-09T07:40:48.133947Z","rows_deleted":9,
+                    "oldest_retained_at":"2026-12-09T07:40:38.133681564Z","more":false,
+                    "duration_ms":0,"outcome":"pruned"}]}
+
+    {"from":"aud_882c76f2c77c26712c356b53bf9fd592","to":"aud_882c76f2c77c26712c356b53bf9fd592",
+     "entries":1,"intact":true,"checked_at":"2026-12-09T07:40:48Z",
+     "start":{"kind":"anchor","seq":9,"hash":"8f270c58…","pruned_at":"2026-12-09T07:40:48Z",
+              "rows":9,"anchors":1}}
+
+`entries: 1` is the token minted after the restore; everything before it is behind the anchor. The
+clean instance read only its own directory: the source store was stopped before it started, and the
+source directory was never opened by the new instance.
+
+### What a restore does not carry
+
+- **The snapshot directory.** The generation files, and therefore the rules the resolver loads. A
+  deployment whose snapshot directory is not copied serves whatever its empty directory
+  compiles: nothing.
+- **Anything that is a flag rather than a row.** The token pepper, both retention windows, the
+  interval and the batch size, the approval TTL, the resolver config and the listen addresses. The
+  copy is the store; start-up is the deployment.
+- **The build.** A copy from a newer schema is refused by a build that carries the check — see the
+  next section — and a copy restored into a different release will be migrated forward on its first
+  start.
+- **What was already pruned.** A window is a deletion. The copy contains the rows the source had
+  when `VACUUM INTO` ran, and nothing that a previous pass removed.
+
+### When the copy is bad
+
+`store check` reports a verdict and exits `5` when it is not `"ok"`. A copy that cannot be opened at
+all is refused with the SQLite reason, naming the file:
+
+    aegisctl store check --db /srv/backup/truncated.db
+    {"code":"store_failed","detail":"storage: ping /srv/backup/truncated.db: database disk image is malformed (11)","ok":false}
+    aegisctl: storage: ping /srv/backup/truncated.db: database disk image is malformed (11)
+    exit=5
+
+A copy whose pages are damaged but which SQLite still opens gets a verdict and the exit status:
+
+    {"db":"/srv/backup/torn.db","integrity":"*** in database main ***\nTree 6 page 6: btreeInitPage() returns error code 11\nTree 5 page 5 cell 0: Extends off end of page","tokens":3,"policies":2,"queries":0,"audit":9}
+    aegisctl: store check: /srv/backup/torn.db is not a usable store: *** in database main *** …
+    exit=5
+
+`store restore` runs the same check before it touches anything, and a refusal leaves the target
+exactly as it was — same bytes, same size, same mtime, no `.restore` file beside it:
+
+    aegisctl store restore --db /var/lib/aegis/aegis.db --from /srv/backup/torn.db
+    {"code":"store_failed","detail":"storage: restore: /srv/backup/torn.db failed its integrity check: *** in database main *** …","ok":false}
+    exit=5
+
+    $ sha256sum /var/lib/aegis/aegis.db   # before and after
+    00460089c6030100eb05842161bcb6ccf430149a6cf51ec4a71457862834accc
+    bytes unchanged
+
+An empty file is refused too, with the reason that separates it from a damaged one — it opens, and
+then has no tables: `storage: count tokens: SQL logic error: no such table: tokens (1)`.
+
+## Upgrading from an earlier release
+
+An upgrade here is: stop the old management plane, start the new one against the same database and
+the same snapshot directory. The new build migrates the schema on start, before it serves anything,
+and migration is forward-only — there is no down path, and the rollback is the copy you took before
+you started.
+
+What follows was measured with two published releases, on both planes:
+
+| plane | old release | new release |
+| --- | --- | --- |
+| management | `sha-fc4352f8514956e5f95c0d07f8951646c1c9cad0` = `@sha256:0a1650f15eee24924afa4b769fc0aba98dae23985647597a549dd522d7c4d08d` | `sha-9572872800afeb4d42049276e721fe0d9d36893f` = `@sha256:46902920ff530546f3af825ac81a1969ae4d02e3b4afc5cce5b77f1483e08af2` |
+| resolver | `sha-fc4352f8514956e5f95c0d07f8951646c1c9cad0` = `@sha256:55dd7217f709532764a769f33db1f070512f7a4991a33d3e9966fff2f38c1ecf` | `sha-9572872800afeb4d42049276e721fe0d9d36893f` = `@sha256:3e8e83324a32f443280684222e6e7736f32ea62a28b661a259407fb150cb792f` |
+
+The old management image is schema head 8; the new one is head 9, which adds the retention tables.
+That is the only schema step in this rehearsal. The store was written by the old release, opened
+unchanged by the new one, and no other release was involved.
+
+The images run as an unprivileged user, so a mounted state directory has to be writable by it. The
+rehearsal ran each container with `--user "$(id -u):$(id -g)"`, which is the same shape as a state
+directory owned by the account the deployment runs as.
+
+### Write the store with the old release
+
+    docker run -d --name aegis-old --network host --user "$(id -u):$(id -g)" \
+      -v /srv/upgrade:/state \
+      ghcr.io/nextgridit-team/aegis-dns-management@sha256:0a1650f15eee24924afa4b769fc0aba98dae23985647597a549dd522d7c4d08d \
+      -addr 127.0.0.1:8080 -db /state/aegis.db -snapshot-dir /state/snap \
+      -token-pepper '…' -resolver-config "" -query-log-socket "" -verify-socket ""
+
+Author real state — a policy approved by a second admin, a temporary policy carrying an
+`incident_id`, a read credential, a publish — and record what the old release says about it:
+
+    $ POST /api/v1/publish
+    {"generation":2,"rules":2,"content_hash":"c8cbeb40d10a35e20d52b2882e09ef1070f9df7d2e91a5b4ef012d238e5fc89d","unchanged":true}
+    $ GET /api/v1/audit/verify
+    {"from":"aud_206e9647902a7a83247bc4fe21cb42b9","to":"aud_016a528e04ce77d4364d42fd5027bbdd","entries":7,"intact":true,"checked_at":"2026-12-09T07:39:45Z"}
+    $ sqlite3 /srv/upgrade/aegis.db 'SELECT MAX(version_id) FROM goose_db_version'
+    8
+
+    blocked.synthetic.test  udp NXDOMAIN / tcp NXDOMAIN
+    phish.synthetic.test    udp NXDOMAIN / tcp NXDOMAIN
+    control.synthetic.test  udp NOERROR  / tcp NOERROR
+
+The resolver plane was the old resolver image, started over the same snapshot directory with a
+config that forwards an unblocked name to a local stub: the two `NXDOMAIN` names came from the
+generation and the `NOERROR 192.0.2.7` name from the stub.
+
+### Start the new release against the same store
+
+Stop the old management plane only. The resolver can keep running: it reads the snapshot directory,
+which the upgrade does not touch, and it answers from the generation it already has.
+
+    docker stop aegis-old
+    sqlite3 /srv/upgrade/aegis.db 'SELECT MAX(version_id) FROM goose_db_version'
+    8
+
+The new release logs each migration it applies and the version it reached, before it opens a
+listener:
+
+    {"msg":"OK   00009_retention.sql (25.13ms)"}
+    {"msg":"goose: successfully migrated database to version: 9"}
+
+Then, on the new instance:
+
+    GET /api/v1/policies -> HTTP 200            # the read credential issued by the old release
+    GET /api/v1/status   -> HTTP 200            # the admin credential issued by the old release
+    GET /api/v1/policies -> HTTP 401            # no token
+
+    {"from":"aud_206e9647902a7a83247bc4fe21cb42b9","to":"aud_016a528e04ce77d4364d42fd5027bbdd",
+     "entries":7,"intact":true,"checked_at":"2026-12-09T07:39:47Z",
+     "start":{"kind":"genesis","anchors":0}}
+
+Same `from`, same `to`, `intact: true`: the migration added tables and did not rewrite the chain.
+The policy list was byte-identical before and after (1118 bytes). The old release's publish read
+carries only `generation`, `rules`, `content_hash` and `unchanged`; the new one adds `written_at`
+and `compiler`, and the three facts they share are unchanged:
+
+    {"generation":2,"rules":2,"content_hash":"c8cbeb40…"}
+
+The new resolver image, over the same snapshot directory, gave the same answers as the old one:
+
+    blocked.synthetic.test  udp NXDOMAIN / tcp NXDOMAIN
+    phish.synthetic.test    udp NXDOMAIN / tcp NXDOMAIN
+    control.synthetic.test  udp NOERROR 192.0.2.7 / tcp NOERROR 192.0.2.7
+
+A policy authored on the new release moved the deployment forward and was enforced: publishing it
+produced generation 3 with three rules, and the new resolver answered the new name while the names
+written by the old release stayed blocked:
+
+    {"generation":3,"rules":3,"content_hash":"6f8df44e…"}
+    after.synthetic.test    udp NXDOMAIN / tcp NXDOMAIN      # written after the upgrade
+    blocked.synthetic.test  udp NXDOMAIN / tcp NXDOMAIN      # written by the old release, still enforced
+    control.synthetic.test  udp NOERROR 192.0.2.7 / tcp NOERROR 192.0.2.7
+
+### A store from a newer release is refused
+
+The reverse direction is not an upgrade. If a store's recorded schema version is higher than the
+build's head, a build that carries the check refuses to start and names both numbers, before it
+opens a listener and before it writes anything. This measurement used the build from this tree,
+because no published release carries the check yet — and the difference is worth seeing.
+
+The published new-release image, given a store whose recorded version is 10, does not refuse it:
+
+    {"msg":"goose: no migrations to run. current version: 10"}
+    {"msg":"aegisd serving","addr":"127.0.0.1:19091","db":"/state/aegis.db"}
+
+That is the failure the check replaces: the migration library reports success and the process
+serves a schema whose rows it does not understand. The build from this tree, against the same
+store:
+
+    $ sqlite3 /srv/newer/aegis.db "SELECT MAX(version_id) FROM goose_db_version WHERE is_applied=1;"
+    10
+    $ aegisd -addr 127.0.0.1:0 -db /srv/newer/aegis.db -snapshot-dir /srv/newer/snap …
+    aegisd: storage: migrate: the database is at schema version 10 and this build's head is 9; the store was written by a newer release — start that release, or restore a backup taken before the upgrade
+    exit=1
+
+The store is untouched by that refusal: the same rows, the same recorded version, the same sha256,
+and no migration applied. It is worth testing on the copy rather than discovering it on the
+deployment.
+
+### What an upgrade does not do
+
+- **It does not roll back.** Migrations are forward-only. To go back to the earlier release, restore
+  the copy taken before the upgrade and start the earlier build against it.
+- **It does not migrate the snapshot directory or the flags.** The generation files and the pepper
+  are carried by the operator, not by the schema.
+- **It does not verify your copy for you.** Take the backup and check it before you stop the old
+  release; the window between "the old one is down" and "the new one is up" is not when you want to
+  find out that the copy is rotated.
+- **It does not touch the audit chain.** Rows are added; no entry is rewritten. A verify that
+  reported `intact: true` before the upgrade reports the same head after it.

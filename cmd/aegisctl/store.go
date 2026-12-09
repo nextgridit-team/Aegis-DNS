@@ -46,10 +46,18 @@ func cmdStore(ctx context.Context, args []string, out, errOut io.Writer) int {
 		if err != nil {
 			return storeFail(out, errOut, err)
 		}
-		return storeEmit(out, errOut, struct {
+		emitted := storeEmit(out, errOut, struct {
 			DB string `json:"db"`
 			storage.Integrity
 		}{DB: *dbPath, Integrity: facts})
+		// The verdict is the answer, and it has to be in the exit status too: a script that
+		// writes `aegisctl store check && aegisctl store restore` must stop here, not at the
+		// restore. The report is emitted either way so the operator can read what was wrong.
+		if facts.Verdict != "ok" {
+			_, _ = fmt.Fprintf(errOut, "aegisctl: store check: %s is not a usable store: %s\n", *dbPath, facts.Verdict)
+			return exitFailed
+		}
+		return emitted
 	case "backup":
 		fs := newFS("store backup", errOut)
 		dbPath := fs.String("db", "", "path to the state file (required)")

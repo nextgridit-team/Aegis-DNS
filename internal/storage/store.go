@@ -14,7 +14,10 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -120,6 +123,12 @@ func (s *Store) Close() error { return s.db.Close() }
 
 // Migrate brings the schema up to head. Running it twice is a no-op: goose records what
 // has been applied, so a start-up call is safe on every boot.
+//
+// A database written by a newer release is refused before goose is asked to run. goose's
+// `Up` reports `no migrations to run. current version: 10` for a version it does not know and
+// returns success, so this build would serve — and write — a store whose shape it does not
+// understand. The refusal names both versions, because the fix is to start the release that
+// wrote the store or to restore a copy taken before it was upgraded.
 func (s *Store) Migrate(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -127,11 +136,73 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err := goose.SetDialect("sqlite3"); err != nil {
 		return fmt.Errorf("storage: migrate: %w", err)
 	}
+	head, err := headVersion()
+	if err != nil {
+		return fmt.Errorf("storage: migrate: %w", err)
+	}
+	current, err := schemaVersion(ctx, s.db)
+	if err != nil {
+		return fmt.Errorf("storage: migrate: %w", err)
+	}
+	if current > head {
+		return fmt.Errorf("storage: migrate: the database is at schema version %d and this build's head is %d; "+
+			"the store was written by a newer release — start that release, or restore a backup taken before the upgrade",
+			current, head)
+	}
 	if err := goose.UpContext(ctx, s.db, "migrations"); err != nil {
 		return fmt.Errorf("storage: migrate: %w", err)
 	}
 	s.ready = true
 	return nil
+}
+
+// headVersion is the highest migration this binary carries, read from the embedded files
+// rather than written down twice: a constant beside the files drifts the first time a
+// migration is added without it.
+func headVersion() (int64, error) {
+	entries, err := fs.ReadDir(migrations, "migrations")
+	if err != nil {
+		return 0, fmt.Errorf("read embedded migrations: %w", err)
+	}
+	var head int64
+	for _, e := range entries {
+		name := e.Name()
+		i := strings.IndexByte(name, '_')
+		if i <= 0 {
+			continue
+		}
+		v, err := strconv.ParseInt(name[:i], 10, 64)
+		if err != nil {
+			continue
+		}
+		if v > head {
+			head = v
+		}
+	}
+	if head == 0 {
+		return 0, errors.New("no embedded migrations found")
+	}
+	return head, nil
+}
+
+// schemaVersion is the highest applied goose version, or 0 when the version table does not
+// exist yet — a store this build is about to create. It reads sqlite_master first because
+// goose's own GetDBVersion creates the version table as a side effect of asking.
+func schemaVersion(ctx context.Context, db *sql.DB) (int64, error) {
+	var present int
+	if err := db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'goose_db_version'`).Scan(&present); err != nil {
+		return 0, fmt.Errorf("read schema version: %w", err)
+	}
+	if present == 0 {
+		return 0, nil
+	}
+	var version int64
+	if err := db.QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(version_id), 0) FROM goose_db_version WHERE is_applied = 1`).Scan(&version); err != nil {
+		return 0, fmt.Errorf("read schema version: %w", err)
+	}
+	return version, nil
 }
 
 // DB exposes the handle for tests and for diagnostics. Callers outside this package have

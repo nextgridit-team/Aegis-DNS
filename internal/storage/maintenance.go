@@ -45,7 +45,8 @@ func (s *Store) Checkpoint(ctx context.Context) error {
 // would copy the main file while a committed transaction was still in the log.
 //
 // It refuses an existing path: a backup that silently overwrote the previous one is a recovery
-// with one fewer copy than the operator believes they have.
+// with one fewer copy than the operator believes they have. The copy is created 0600, and a
+// copy that cannot be made 0600 is removed rather than left behind.
 func (s *Store) BackupTo(ctx context.Context, path string) (int64, error) {
 	if path == "" {
 		return 0, errors.New("storage: backup: no destination path")
@@ -67,6 +68,15 @@ func (s *Store) BackupTo(ctx context.Context, path string) (int64, error) {
 		return 0, err
 	}
 	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, path); err != nil {
+		return 0, fmt.Errorf("storage: backup to %s: %w", path, err)
+	}
+	// The copy holds every credential digest, the audit chain and the policy set, so it is
+	// written 0600 before it is reported. VACUUM INTO creates the file with the process
+	// umask (0644 in the shipped image), and a backup only the owner should read must not
+	// depend on the operator's umask being right. If the mode cannot be set the copy is
+	// removed rather than left behind as a file nobody was told about.
+	if err := os.Chmod(path, 0o600); err != nil {
+		_ = os.Remove(path)
 		return 0, fmt.Errorf("storage: backup to %s: %w", path, err)
 	}
 	fi, err := os.Stat(path)
