@@ -159,6 +159,16 @@ func (s *Server) resolve(ctx context.Context, r *mdns.Msg, proto Protocol, clien
 		resp.SetEdns0(size, opt.Do())
 	}
 
+	// A datagram larger than the client's receive buffer is not an answer: the stub
+	// either drops it or the IP layer fragments it, and no retry follows. RFC 1035
+	// §4.2.1 says such a response must come back truncated instead, so the client
+	// asks again over TCP. The cut happens here, on a copy — the answer the cache
+	// stored above is the complete one, so TCP and larger-buffer clients still get
+	// every record.
+	if proto == ProtoUDP {
+		resp = truncateForClient(resp, s.udpPayloadCeiling(r))
+	}
+
 	ev.Rcode = resp.Rcode
 	ev.Truncated = resp.Truncated
 	ev.Elapsed = time.Since(start)
