@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -64,8 +65,60 @@ func loadOpenAPI(t *testing.T) openAPIDoc {
 // parser, so nothing failed.
 func rejectDuplicateKeys(t *testing.T, name string, raw []byte) {
 	t.Helper()
+	if err := duplicateKeyError(name, raw); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// duplicateKeyError is the loaders' check as a value, so a test can observe the refusal instead
+// of having to fail in order to see it.
+func duplicateKeyError(name string, raw []byte) error {
 	if err := jsonkeys.Reject(raw); err != nil {
-		t.Fatalf("%s: %v", name, err)
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	return nil
+}
+
+// TestTheDocumentLoadersRefuseARepeatedKey: both loaders hand the bytes they were given to the
+// duplicate-key check before decoding them, so a document carrying a repeated key is refused
+// rather than compared through a decode that keeps the last copy. Proved by removal: with the
+// check gone this test passes a document whose second `description` would win.
+func TestTheDocumentLoadersRefuseARepeatedKey(t *testing.T) {
+	const repeated = `{"paths":{"/x":{"get":{"description":"first","description":"second"}}}}`
+	err := duplicateKeyError("a document", []byte(repeated))
+	if err == nil {
+		t.Fatal("a document with two description keys on one operation was accepted")
+	}
+	for _, want := range []string{"a document", `"description"`, "appears twice"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("refusal %q does not name %q", err.Error(), want)
+		}
+	}
+
+	// The same check must pass the documents this tree ships.
+	raw, err := os.ReadFile("../../docs/openapi.json")
+	if err != nil {
+		t.Fatalf("read docs/openapi.json: %v", err)
+	}
+	if err := duplicateKeyError("docs/openapi.json", raw); err != nil {
+		t.Fatalf("the shipped document is refused: %v", err)
+	}
+
+	// And the parity fixture is read through the same rule.
+	before, err := readParityAuditVersion("../../docs/public-contract/parity-audit.json")
+	if err != nil {
+		t.Fatalf("the shipped parity fixture is refused: %v", err)
+	}
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "parity-audit.json")
+	if err := os.WriteFile(bad, []byte(`{"contract_version":"1.0.0","contract_version":"9.9.9"}`), 0o600); err != nil {
+		t.Fatalf("write the duplicate-bearing fixture: %v", err)
+	}
+	if got, err := readParityAuditVersion(bad); err == nil {
+		t.Fatalf("readParityAuditVersion accepted a repeated key and returned %q", got)
+	}
+	if before == "" {
+		t.Fatal("the shipped parity fixture carries no contract_version")
 	}
 }
 

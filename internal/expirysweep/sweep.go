@@ -64,9 +64,11 @@ type Payload struct {
 	PolicyID  string    `json:"policy_id"`
 	Name      string    `json:"name"`
 	ExpiresAt time.Time `json:"expires_at"`
-	// Generation is the generation the policy's enforcement stamp last recorded — the value a
-	// policy test writes. It is not the live rule table: a policy that was never tested
-	// reports 0 even when its rules landed and are being applied.
+	// Generation is the generation the policy's enforcement stamp last recorded: a publish
+	// writes it to every active policy, a policy test to the one it exercised. It is not the
+	// live rule table: a policy no stamp has reached reports 0 even when its rules landed and
+	// are being applied, which is what an approved policy reports while it sits outside the
+	// active set.
 	Generation uint64 `json:"generation"`
 	// IncidentID is the incident the temporary policy answered, when it named one.
 	IncidentID string `json:"incident_id,omitempty"`
