@@ -77,6 +77,7 @@ func newHarnessClients(t *testing.T, clock func() time.Time, clients config.Clie
 	deps := app.Deps{
 		Feeds: store, Policies: store, Audit: store, Queries: store,
 		Tokens: store, System: store, Publisher: comp, Auth: manager,
+		Syncer:      ingest.NewSyncer(store, ingest.NewFetcher("test"), ingest.NewHostsAdapter, now),
 		Idempotency: store,
 		Approvals:   store,
 		Retention:   store,

@@ -553,6 +553,10 @@ func fromStoreError(err error, what, id string) error {
 			"are fetched; a third-party feed may not be imported without a recorded licence, terms "+
 			"URL and acknowledging operator", lic.FeedName, lic.URL, lic.Missing()))
 	}
+	var taken *storage.FeedNameTakenError
+	if errors.As(err, &taken) {
+		return Conflict("feed name " + strconv.Quote(taken.Name) + " is already registered")
+	}
 	if errors.Is(err, storage.ErrNoFeed) {
 		return NotFound(what, id)
 	}

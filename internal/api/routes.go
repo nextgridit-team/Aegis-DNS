@@ -32,7 +32,7 @@ type route struct {
 // ContractVersion is the baseline of the contract document that this surface implements. The
 // capability manifest reports it and the OpenAPI contract test asserts the document carries
 // the same value, so a stale spec fails the gate instead of misleading an agent.
-const ContractVersion = "1.0.68"
+const ContractVersion = "1.0.69"
 
 // routes is the surface every face calls. M4 adds no route here: it maps these service
 // methods onto MCP tools, and the capability manifest lists both sides.

@@ -12,16 +12,19 @@ import (
 // problem is the RFC 9457 body. Code carries the stable service code so an agent switches on
 // a token rather than an English string; detail is for a human reading the log.
 type problem struct {
-	Type      string `json:"type"`
-	Title     string `json:"title"`
-	Status    int    `json:"status"`
-	Detail    string `json:"detail,omitempty"`
-	Instance  string `json:"instance,omitempty"`
-	Code      string `json:"code"`
-	Field     string `json:"field,omitempty"`
-	Need      string `json:"need,omitempty"`
-	Hint      string `json:"hint,omitempty"`
-	RequestID string `json:"request_id,omitempty"`
+	Type     string `json:"type"`
+	Title    string `json:"title"`
+	Status   int    `json:"status"`
+	Detail   string `json:"detail,omitempty"`
+	Instance string `json:"instance,omitempty"`
+	Code     string `json:"code"`
+	Field    string `json:"field,omitempty"`
+	Need     string `json:"need,omitempty"`
+	Hint     string `json:"hint,omitempty"`
+	// BlockedBy names the stored policies that caused a refusal when the caller can act on
+	// them, with the rules each would restore. It is absent on errors that name no object.
+	BlockedBy []app.PolicyBlocker `json:"blocked_by,omitempty"`
+	RequestID string              `json:"request_id,omitempty"`
 }
 
 // statusOf maps a service error code to a status. This function is the only place in the
@@ -39,7 +42,7 @@ func statusOf(code string) int {
 		return http.StatusNotFound
 	case app.CodeBadRequest:
 		return http.StatusBadRequest
-	case app.CodeConflict:
+	case app.CodeConflict, app.CodeRevertBlockedByPolicy:
 		return http.StatusConflict
 	case app.CodeBusy, app.CodeUnavailable:
 		return http.StatusServiceUnavailable
@@ -69,6 +72,7 @@ func writeProblem(w http.ResponseWriter, r *http.Request, err error) {
 		p.Field = ae.Field
 		p.Need = ae.Need
 		p.Hint = ae.Hint
+		p.BlockedBy = ae.Blockers
 	} else {
 		p.Code = app.CodeInternal
 		p.Status = http.StatusInternalServerError

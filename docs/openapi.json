@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Aegis DNS management API",
-    "version": "1.0.68",
+    "version": "1.0.69",
     "description": "The REST face of the single app.Services layer (ADR-0003, D68(a)). Every route here has exactly one service method behind it, and MCP exposes the same methods."
   },
   "servers": [
@@ -72,6 +72,40 @@
           "hint": {
             "type": "string",
             "description": "What would make the call succeed (M3.5 criterion 4)"
+          },
+          "blocked_by": {
+            "type": "array",
+            "description": "Sources a refusal names, with the rules each would restore; present on revert_blocked_by_policy. A source is a policy or a feed.",
+            "items": {
+              "type": "object",
+              "required": [
+                "kind",
+                "id",
+                "name",
+                "rules"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "policy",
+                    "feed"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "rules": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BlockedRule"
+                  }
+                }
+              }
+            }
           },
           "request_id": {
             "type": "string"
@@ -1354,6 +1388,60 @@
           }
         }
       },
+      "BlockedRule": {
+        "type": "object",
+        "description": "One rule a blocking source would re-assert, with every field that participates in the rule's identity. All fields are always printed, including zero values, so two different rules can never serialise the same and a refusal always shows the difference that made it refuse.",
+        "required": [
+          "pattern",
+          "match",
+          "action",
+          "category",
+          "clients",
+          "priority",
+          "not_before",
+          "not_after"
+        ],
+        "properties": {
+          "pattern": {
+            "type": "string"
+          },
+          "match": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string",
+            "description": "Classification recorded with the rule. Part of the rule's canonical encoding, so a rule that differs only here is a different rule."
+          },
+          "clients": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Client scope; an empty array means unscoped and is printed rather than omitted."
+          },
+          "priority": {
+            "type": "integer",
+            "description": "Priority, printed even when 0. Zero is the default, so omitting it made two different rules serialise identically."
+          },
+          "not_before": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "not_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
       "ChainStart": {
         "type": "object",
         "description": "Where the verified chain began. 'genesis' means the check read the chain from its first row; 'anchor' means a prune removed the head and the check verified the surviving rows against the newest prune anchor; 'range' means a bounded check that makes no claim about the chain's head.",
@@ -1916,6 +2004,7 @@
           },
           "409": {
             "description": "A feed with that name is already registered, or an Idempotency-Key was reused with a different request body, or the previous attempt's outcome is unknown; nothing was re-applied",
+
             "content": {
               "application/json": {
                 "schema": {
@@ -2367,7 +2456,7 @@
             }
           },
           "409": {
-            "description": "Idempotency-Key reused with a different request body, or the previous attempt's outcome is unknown; nothing was re-applied",
+            "description": "Idempotency-Key reused with a different request body, or the previous attempt's outcome is unknown; nothing was re-applied. Also returned with code revert_blocked_by_policy when an active source (a policy or a feed) would re-assert a rule the target generation lacks — a source shadowed by another active source, or one whose rule the target already carries, does not block. The body's blocked_by names each blocking source, its kind and every field of every rule it would re-assert (zero values included), and the revert publishes nothing",
             "content": {
               "application/json": {
                 "schema": {

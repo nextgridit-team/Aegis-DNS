@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -139,19 +141,24 @@ func TestPublicContractMatchesOpenAPI(t *testing.T) {
 		t.Errorf("%s %s %s: %s", m.Direction, m.Method, m.Path, m.Reason)
 	}
 
-	// The contract document's EXTRA STATUS column is carried by the fixture; every route that
-	// declares 409 there must declare it in the published spec too.
-	for _, r := range fc.Routes {
-		if !r.Conflict409 {
-			continue
+	// The route table's EXTRA STATUS column is carried by the fixture, and it marks the
+	// name-conflict class: every route the table marks must declare 409 in the published spec.
+	// The direction is one-way on purpose: a 409 the table leaves blank is a cause the column
+	// does not carry (an idempotency conflict is documented in the schema and nowhere in the
+	// table), so the check asks only that no mark goes undeclared.
+	specHas409 := make(map[string]bool, len(doc.Paths))
+	for path, ops := range doc.Paths {
+		for method, op := range ops {
+			m := upperMethod(method)
+			if m == "" {
+				continue
+			}
+			_, has := op.Responses["409"]
+			specHas409[m+" "+path] = has
 		}
-		op, ok := doc.Paths[r.Path][strings.ToLower(r.Method)]
-		if !ok {
-			continue // path/method parity is reported above
-		}
-		if _, ok := op.Responses["409"]; !ok {
-			t.Errorf("fixture declares 409 on %s %s but docs/openapi.json does not", r.Method, r.Path)
-		}
+	}
+	for _, m := range compareConflictStatuses(fc.Routes, specHas409) {
+		t.Errorf("%s %s %s: %s", m.Direction, m.Method, m.Path, m.Reason)
 	}
 
 	// Each exemption must actually be declared by the spec, or it is hiding a spec gap.
@@ -162,6 +169,167 @@ func TestPublicContractMatchesOpenAPI(t *testing.T) {
 	for key := range exempt {
 		if !declaredKeys[key] {
 			t.Errorf("exemption %q is not declared by docs/openapi.json either", key)
+		}
+	}
+}
+
+// wantNameConflict drives one call that offers a name the surface already holds and requires the
+// refusal the EXTRA STATUS column promises: 409, and a detail that names the held name. The
+// detail is checked because a route can return 409 for another cause (a pending approval, a
+// disabled feed); a status alone would let that pass as the name rule.
+func wantNameConflict(t *testing.T, f *fixture, method, path string, body any, held string) {
+	t.Helper()
+	code, resp, _ := f.do(t, method, path, f.tokens["admin"], body)
+	if code != http.StatusConflict {
+		t.Fatalf("%s %s offering the held name %q = %d (%s), want 409", method, path, held, code, truncate(resp))
+	}
+	var problem struct {
+		Detail string `json:"detail"`
+	}
+	if err := json.Unmarshal(resp, &problem); err != nil {
+		t.Fatalf("%s %s refused 409 but the body is not a JSON problem: %v (%s)", method, path, err, truncate(resp))
+	}
+	if !strings.Contains(problem.Detail, strconv.Quote(held)) {
+		t.Fatalf("%s %s refused 409 without naming the held name %q: %s", method, path, held, problem.Detail)
+	}
+}
+
+// conflictNameExercisers reproduce the name conflict for each route the route table marks. Each
+// one sets up a holder over the live surface and then offers the held name a second time, so the
+// mark is backed by behaviour rather than by a schema entry.
+var conflictNameExercisers = map[string]func(t *testing.T, f *fixture){
+	// The fixture seeds a feed named "fixture"; register a second source under that name.
+	"POST /api/v1/feeds": func(t *testing.T, f *fixture) {
+		wantNameConflict(t, f, http.MethodPost, "/api/v1/feeds", feedBody("fixture"), "fixture")
+	},
+	// The fixture seeds an active policy named "fixture"; the active-name rule refuses a second
+	// one whatever rules it carries.
+	"POST /api/v1/policies": func(t *testing.T, f *fixture) {
+		wantNameConflict(t, f, http.MethodPost, "/api/v1/policies", policyBody("fixture"), "fixture")
+	},
+	// Renaming an active policy onto a name another active policy holds is the same rule on the
+	// edit face. The fixture's own policy is the one being renamed, so the holder is new.
+	"PUT /api/v1/policies/{id}": func(t *testing.T, f *fixture) {
+		code, body, _ := f.do(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], policyBody("held-name"))
+		if code != http.StatusCreated {
+			t.Fatalf("seed held-name policy = %d (%s)", code, truncate(body))
+		}
+		var holder struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(body, &holder); err != nil {
+			t.Fatalf("decode held-name policy: %v", err)
+		}
+		f.activate(t, holder.ID)
+		wantNameConflict(t, f, http.MethodPut, "/api/v1/policies/"+f.policy, policyBody("held-name"), "held-name")
+	},
+	// A revert restores a version's name, so a name another active policy has taken since is
+	// refused on the way back in.
+	"POST /api/v1/policies/{id}/revert": func(t *testing.T, f *fixture) {
+		code, body, _ := f.do(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], policyBody("revert-old"))
+		if code != http.StatusCreated {
+			t.Fatalf("seed revert policy = %d (%s)", code, truncate(body))
+		}
+		var seeded struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(body, &seeded); err != nil {
+			t.Fatalf("decode revert policy: %v", err)
+		}
+		f.activate(t, seeded.ID)
+		if code, body, _ = f.do(t, http.MethodPut, "/api/v1/policies/"+seeded.ID, f.tokens["admin"], policyBody("revert-new")); code != http.StatusOK {
+			t.Fatalf("rename revert policy = %d (%s)", code, truncate(body))
+		}
+		if code, body, _ = f.do(t, http.MethodPost, "/api/v1/policies", f.tokens["admin"], policyBody("revert-old")); code != http.StatusCreated {
+			t.Fatalf("seed revert holder = %d (%s)", code, truncate(body))
+		}
+		var holder struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(body, &holder); err != nil {
+			t.Fatalf("decode revert holder: %v", err)
+		}
+		f.activate(t, holder.ID)
+		wantNameConflict(t, f, http.MethodPost, "/api/v1/policies/"+seeded.ID+"/revert",
+			map[string]any{"version": 1}, "revert-old")
+	},
+	// Approval is the other way a pending policy reaches active, and internal/app/approvals.go
+	// re-runs the same active-name predicate before it activates (so the gate cannot be used to
+	// bypass the rule). Two pending requests may share a name - neither is active yet - so the
+	// shortest sequence is: request the name twice, activate the first, then decide the second.
+	// The requester must not be the decider (decide refuses self-approval with a 400 before it
+	// reaches the name predicate), so both requests are made by a second admin and decided by
+	// the fixture's bootstrap admin, which is why wantNameConflict fits unchanged here.
+	"POST /api/v1/approvals/{id}/decide": func(t *testing.T, f *fixture) {
+		requester := issueAdmin(t, f, "decide-requester")
+		create := func() (string, string) {
+			code, body, _ := f.do(t, http.MethodPost, "/api/v1/policies", requester, policyBody("decide-held"))
+			if code != http.StatusCreated {
+				t.Fatalf("seed decide policy = %d (%s)", code, truncate(body))
+			}
+			var pol struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(body, &pol); err != nil {
+				t.Fatalf("decode decide policy: %v", err)
+			}
+			return pol.ID, pendingApprovalFor(t, f, pol.ID)
+		}
+		holderID, _ := create()
+		_, pendingID := create()
+		f.activate(t, holderID)
+		wantNameConflict(t, f, http.MethodPost, "/api/v1/approvals/"+pendingID+"/decide",
+			map[string]any{"approve": true}, "decide-held")
+	},
+}
+
+// markedWithoutNameRule names routes the table marks whose 409 is a different cause. They are
+// listed rather than skipped, so a future mark cannot quietly join them, and the list is checked
+// against the fixture: an entry that is no longer marked is stale.
+//
+// It is empty, and the emptiness is a result rather than a default: it held the approval-decide
+// route on the belief that its 409 was only "already decided", an independent review drove the
+// route and found the same held-name refusal the policy routes produce, and the mark came back
+// with an exerciser below. A route whose only 409 causes are of another kind belongs here, with
+// the reason written down; a route with one held-name cause belongs in the exercisers.
+var markedWithoutNameRule = map[string]string{}
+
+// TestConflictMarksRefuseDuplicateNames is the behavioural half of the conflict check. The EXTRA
+// STATUS column marks the name-conflict class: the 409 an operator clears by choosing another
+// name - so a marked route must produce that refusal when the name it accepts is already held.
+// Without this, the mark and the schema could agree on a status neither of them produces.
+func TestConflictMarksRefuseDuplicateNames(t *testing.T) {
+	fc := loadPublicContract(t)
+	marked := make(map[string]bool, len(fc.Routes))
+	for _, r := range fc.Routes {
+		if r.Conflict409 {
+			marked[r.Method+" "+r.Path] = true
+		}
+	}
+
+	for key := range marked {
+		if _, other := markedWithoutNameRule[key]; other {
+			continue
+		}
+		exercise, ok := conflictNameExercisers[key]
+		if !ok {
+			t.Errorf("%s is marked conflict_409 in the route table, but no exerciser here drives its name rule: add one, or name the cause in markedWithoutNameRule with the reason the mark is not a name hold", key)
+			continue
+		}
+		t.Run(key, func(t *testing.T) { exercise(t, newFixture(t)) })
+	}
+
+	for key, reason := range markedWithoutNameRule {
+		if !marked[key] {
+			t.Errorf("markedWithoutNameRule lists %s (%s), but the route table does not mark it", key, reason)
+		}
+		if strings.TrimSpace(reason) == "" {
+			t.Errorf("%s is listed without a reason", key)
+		}
+	}
+	for key := range conflictNameExercisers {
+		if !marked[key] {
+			t.Errorf("conflictNameExercisers drives %s, but the route table no longer marks it: the exerciser guards a mark that is gone", key)
 		}
 	}
 }

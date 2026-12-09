@@ -52,6 +52,7 @@ var storageNamesInServiceLayer = []string{
 	"ErrNoSuchPolicyVersion",
 	"ErrNoSuchToken",
 	"Feed",
+	"FeedNameTakenError",
 	"Format",
 	"IdempotentComplete",
 	"IdempotentRecord",

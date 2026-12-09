@@ -55,6 +55,17 @@ type NewFeed struct {
 	RefreshEvery time.Duration
 }
 
+// FeedNameTakenError refuses a feed whose name the feeds table already holds. A feed's name is
+// its operator-facing key: entries, syncs and refusals all name it, so two feeds cannot share
+// one, and the refusal names the held name instead of reporting a storage failure.
+type FeedNameTakenError struct {
+	Name string
+}
+
+func (e *FeedNameTakenError) Error() string {
+	return fmt.Sprintf("storage: feed name %q is already registered", e.Name)
+}
+
 // LicenseError refuses a feed whose third-party content has no recorded licence. It names
 // the field that is missing so the operator has one thing to supply, not a message to
 // interpret.
@@ -198,6 +209,12 @@ func (s *Store) CreateFeed(ctx context.Context, n NewFeed) (Feed, error) {
 		n.Name, string(n.Format), n.URL, n.License, n.TermsURL, n.AckBy, ackAt,
 		n.Class, int64(n.RefreshEvery/time.Second), formatTime(now), formatTime(now))
 	if err != nil {
+		// The name is the one column with a unique index; a second feed cannot take a name
+		// the table already holds. Report that as what it is, so the API can refuse the
+		// duplicate with the conflict an operator resolves by choosing another name.
+		if strings.Contains(err.Error(), "UNIQUE constraint failed: feeds.name") {
+			return Feed{}, &FeedNameTakenError{Name: n.Name}
+		}
 		return Feed{}, fmt.Errorf("storage: create feed %q: %w", n.Name, err)
 	}
 	if inserted, err := res.RowsAffected(); err != nil {
