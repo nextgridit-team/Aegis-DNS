@@ -3808,7 +3808,7 @@
       "post": {
         "operationId": "testPolicy",
         "summary": "Probe the live rule table for this policy and report the observed answer",
-        "description": "Evaluates the policy's patterns with the same resolver the data plane uses. A scoped policy is probed for each client tag its client_ids resolve to, unless ?client_tag names one; an unscoped policy is probed once. A table that cannot take a client tag refuses a tag-scoped probe rather than answering it unscoped.",
+        "description": "Evaluates the policy's patterns with the same resolver the data plane uses. A policy scoped by client_ids is probed for each tag those resolve to, then for each tag a rule declares for itself, unless ?client_tag names one; a policy and rules naming no tag anywhere are probed once, unscoped. The result names the tag it probed. A table that cannot take a client tag refuses a tag-scoped probe rather than answering it unscoped.",
         "tags": [
           "policies"
         ],
@@ -3858,7 +3858,7 @@
             "name": "client_tag",
             "in": "query",
             "required": false,
-            "description": "Probe as this client tag. Omit to probe every tag the policy's client_ids resolve to, or the unscoped question when it names none.",
+            "description": "Probe as this client tag. Omit to probe every tag the policy's client_ids resolve to, then each tag a rule declares for itself; the unscoped question is asked only when neither names a tag.",
             "schema": {
               "type": "string"
             }

@@ -339,7 +339,7 @@ removes it with the admin credential, which is an operator action the drill does
 Two credentials can reach this route, and the difference is the body: with a `ttl` the request is
 the respond-scope path - the handler branches on that field alone, and the temporary path then
 requires an `incident_id` - and it mints a policy that expires on its own
-(`CreateTemporary`, `internal/app/policies.go:348`); without a `ttl` it is the admin path. The
+(`CreateTemporary`, `internal/app/policies.go:387`); without a `ttl` it is the admin path. The
 drill uses the first, under the `respond` credential, which is why the block carries `by=drill-respond`
 and needs no approval.
 
@@ -360,6 +360,44 @@ else. A `FAIL` line here means the management
 plane could not get that observation — the name resolves, but nothing confirmed the block from
 the resolver's own table. **Reversal:** none; the test route is `read`.
 
+### The scope boundary — one group blocked, the neighbour untouched
+
+A temporary block can be aimed at one client group rather than at everyone. The scope can be written
+in either of two places: `client_ids` on the policy body, or `clients` inside each rule. Both are
+read, and they compose by intersection — a policy-level scope applies to every rule it carries, and
+a rule's own `clients` narrows that rule further. Three of those combinations are refused at create,
+before anything is stored: a `client_ids` entry no binding declares, a rule that shares no tag with
+the policy's own scope, and a rule naming a tag no binding produces. The first answers
+`invalid_argument (client_ids)` and names the ids the deployment really binds; the other two answer
+`invalid_argument (rules[0].clients)`, the third quoting the tag and listing the tags the deployment
+really binds. All three matter for the same reason: each would be a rule that can
+never fire, and a stored policy the compiler will not read stops every later publish, not just this
+one. Tags themselves come from the resolver's own client bindings; the management plane does not
+invent them, so a tag it cannot find in them is a typo rather than a policy.
+
+Both sides of the boundary have to be watched, or the block looks wider than it is. With a resolver
+whose client list binds one source to `staff` and another to `guest`, and one rule carrying
+`clients: ["staff"]`:
+
+```
+probe src=<staff source> udp name=<scoped name>  status=NXDOMAIN  answer=none
+probe src=<staff source> tcp name=<scoped name>  status=NXDOMAIN  answer=none
+probe src=<guest source> udp name=<scoped name>  status=NOERROR   answer=<upstream answer>
+probe src=<guest source> tcp name=<scoped name>  status=NOERROR   answer=<upstream answer>
+```
+
+Expected: the affected group's name is refused on both transports and the unaffected group's is
+answered on both, at the same moment. A block that refuses both is a block whose scope did not
+apply; one that refuses neither is a block whose tag matches no source. **Reversal:** the TTL, as for
+an unscoped block — the affected group resolves again after the dropping publication, and the
+unaffected group's answers never changed.
+
+Verification follows the same scope. The test route probes each tag a rule is scoped to, so a
+rule-scoped temporary block verifies rather than reporting `allow` for a source it never covered;
+the response names the tag it probed (`detail` reads `client tag <tag>`) and reports the rcode the
+resolver returned for that tag. Treat a `verified_blocking` with no tag in its detail on a scoped
+rule as a verification that did not answer the question you asked.
+
 ### c3 — expiry is real and announced once
 
 ```
@@ -372,7 +410,7 @@ the resolver's own table. **Reversal:** none; the test route is `read`.
 `probes` and `wall_after_expiry` are per-run: measured `21`–`23` probes and `133`–`358` ms across
 twenty runs. Both are artifacts of two intervals in the drill rather than properties of the
 product: `probes` counts how many probes its 100 ms loop sent in the window
-(`cmd/aegisctl/drill_phases.go:1143` increments the count, `:1144` sends the query, `:1154` sleeps
+(`cmd/aegisctl/drill_phases.go:1147` increments the count, `:1148` sends the query, `:1158` sleeps
 100 ms between attempts), which is why 21–23 probes take 2.14–2.36 s, and `wall_after_expiry`
 measures from the expiry instant to the probe that saw the generation restored. Two intervals set
 it, neither of them a deployment's: the drill ticks the expiry sweep every 250 ms (`-expiry-interval

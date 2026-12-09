@@ -534,7 +534,7 @@ func Catalog() []*tool {
 			Service:     "Policies.TestPolicy",
 			Schema: object(map[string]any{
 				"id":         str("Policy id."),
-				"client_tag": str("Optional client tag to probe as. Omit to probe every tag the policy's client_ids resolve to, or the unscoped question when it names none."),
+				"client_tag": str("Optional client tag to probe as. Omit to probe every tag the policy's client_ids resolve to, then each tag a rule declares for itself; the unscoped question is asked only when neither names a tag."),
 			}, "id"),
 			Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
 				var in struct {

@@ -150,9 +150,10 @@ func TestMCPResponderAppliesScopedExpiringRuleAndCannotRevert(t *testing.T) {
 	//    admin      - bootstrap, issues credentials, performs the generation rollback;
 	//    operator   - read+respond+admin, the on-call agent that applies the temporary rule;
 	//    responder  - read+respond only, which is what the product's responder role is.
-	// Temporary policy creation is gated at admin on both faces (Appendix R, and the tool's
-	// declared scope), so an agent that holds only `respond` cannot apply one — that refusal is
-	// asserted below rather than assumed.
+	// A body with a `ttl` is the respond-scope path on both faces, so the operator's expiring rule
+	// below needs only read+respond; a body without one is the permanent create, which needs admin
+	// and waits for a second principal's approval. The refused create below is the permanent shape,
+	// which is the one this credential cannot reach.
 	boot := call(t, "POST", mgmtBase+"/api/v1/auth/tokens", "", map[string]any{
 		"agent_id": "acceptance-admin", "scopes": []string{"read", "respond", "admin"},
 	})
