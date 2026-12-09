@@ -26,11 +26,21 @@ type capabilityRoute struct {
 	// Scope is the declared minimum scope. It is empty for a route that requires none.
 	// Public is separate: the bootstrap issue requires admin once a token exists, so
 	// flattening it to "public" would misstate the route an agent calls first.
-	Scope       string `json:"scope"`
-	Public      bool   `json:"public"`
-	Destructive bool   `json:"destructive"`
-	Idempotent  bool   `json:"idempotent"`
-	Summary     string `json:"summary"`
+	Scope string `json:"scope"`
+	// ScopeByShape is present when the required scope depends on the request body. The Scope
+	// field remains the strictest one; this field names every accepted path so a responder is
+	// not told it cannot do the temporary create it can.
+	ScopeByShape []capabilityScopeCase `json:"scope_by_shape,omitempty"`
+	Public       bool                  `json:"public"`
+	Destructive  bool                  `json:"destructive"`
+	Idempotent   bool                  `json:"idempotent"`
+	Summary      string                `json:"summary"`
+}
+
+// capabilityScopeCase is one body shape and the scope that shape requires.
+type capabilityScopeCase struct {
+	When  string `json:"when"`
+	Scope string `json:"scope"`
 }
 
 // capabilityTool is one MCP tool. The MCP server is M4; the field is present and empty so
@@ -53,17 +63,22 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 func (s *Server) capabilities() capabilityManifest {
 	routes := make([]capabilityRoute, 0, len(s.table))
 	for _, r := range s.table {
+		var byShape []capabilityScopeCase
+		for _, c := range r.ScopeByShape {
+			byShape = append(byShape, capabilityScopeCase{When: c.When, Scope: string(c.Scope)})
+		}
 		routes = append(routes, capabilityRoute{
 			Method: r.Method,
 			Path:   r.Pattern,
 			// The declared minimum scope, never flattened to "public": the bootstrap
 			// issue is reachable without a credential only while none exists, and
 			// Appendix R calls that admin-known-or-bootstrap. Public is its own member.
-			Scope:       string(r.Scope),
-			Public:      r.Public,
-			Destructive: r.Destructive,
-			Idempotent:  r.Idempotent,
-			Summary:     r.Summary,
+			Scope:        string(r.Scope),
+			ScopeByShape: byShape,
+			Public:       r.Public,
+			Destructive:  r.Destructive,
+			Idempotent:   r.Idempotent,
+			Summary:      r.Summary,
 		})
 	}
 	return capabilityManifest{

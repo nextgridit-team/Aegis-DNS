@@ -45,6 +45,12 @@ type tool struct {
 	// has no scope requirement of its own: only auth.issue_token (whose service method
 	// decides between the bootstrap path and admin) and the two health reads.
 	Scope app.Scope
+	// AlternateScope, when set, is a second scope that also reaches this tool. It exists for
+	// the one operation whose required scope depends on the body: creating a policy needs
+	// admin for a permanent one and respond for a temporary one (ttl + incident_id), and the
+	// service layer enforces exactly that. Flattening the tool to admin alone would withhold
+	// from a responder an operation it can perform.
+	AlternateScope app.Scope
 	// Mutating marks a tool that changes state. The service layer writes the audit entry;
 	// this flag is what the test uses to prove that, for every one of them, a refused call
 	// still lands in the chain.
@@ -430,9 +436,11 @@ func Catalog() []*tool {
 		},
 		{
 			Name: "policies.create", Title: "Create a policy",
-			Description: "Create a policy. Without a ttl it is permanent; with a ttl it is temporary, requires an incident_id in practice, and expires when the TTL is reached. The REST route POST /api/v1/policies takes the same fields and makes the same choice, so an agent and a UI create the same object. It becomes effective at the next rules.publish; creating it does not publish.",
-			Scope:       app.ScopeAdmin, Mutating: true,
-			Service: "Policies.CreatePolicy",
+			Description:    "Create a policy. A permanent policy needs an admin credential and becomes effective at the next rules.publish. A temporary policy (supply ttl and incident_id) needs only a respond credential, is capped by the deployment's maximum temporary TTL, and expires on its own. The REST route POST /api/v1/policies takes the same fields and makes the same choice, so an agent and a UI create the same object. Creating a policy does not publish it.",
+			Scope:          app.ScopeAdmin,
+			AlternateScope: app.ScopeRespond,
+			Mutating:       true,
+			Service:        "Policies.CreatePolicy",
 			Schema: object(map[string]any{
 				"name":        str("Policy name, unique among active policies."),
 				"description": str("Why this policy exists."),
@@ -525,16 +533,18 @@ func Catalog() []*tool {
 			Scope:       app.ScopeRead,
 			Service:     "Policies.TestPolicy",
 			Schema: object(map[string]any{
-				"id": str("Policy id."),
+				"id":         str("Policy id."),
+				"client_tag": str("Optional client tag to probe as. Omit to probe every tag the policy's client_ids resolve to, or the unscoped question when it names none."),
 			}, "id"),
 			Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
 				var in struct {
-					ID string `json:"id"`
+					ID        string `json:"id"`
+					ClientTag string `json:"client_tag"`
 				}
 				if err := args(raw, &in); err != nil {
 					return nil, err
 				}
-				return s.Policies.TestPolicy(ctx, in.ID)
+				return s.Policies.TestPolicy(ctx, in.ID, in.ClientTag)
 			},
 		},
 		{

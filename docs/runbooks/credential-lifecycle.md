@@ -123,6 +123,12 @@ and `decided_at`, and gains `decided_by` and `reason` once it is decided; a pend
 `{"approvals":[…]}` plus `next` only when more rows follow the page — a page that is full and also
 last carries `approvals` alone, so one pending approval under `limit=10` is `approvals` and nothing
 else. `next` is the `id` of the page's last row; send it back as `cursor` for the following rows.
+
+A temporary policy reports `state` as `expired` from the moment its `expires_at` deadline passes,
+and the resolver stops applying it at the same moment; both are read from the same deadline, so
+`state` is the field to trust and `expires_at` is the fact behind it. Do not read a policy as
+active merely because no sweeper has rewritten its row: the state is derived when you read it, and
+an `active` value with a deadline in the past is not something this build produces.
 The order is by `id`, and ids are random, so page order is not creation order — do not read the
 listing as a chronology. The decide response body is the decided approval. (The audit listing pages
 by a different rule; the audit block below names it.)*
@@ -350,6 +356,14 @@ every credential afterwards.
 The audit chain (`GET /api/v1/audit`, `GET /api/v1/audit/verify` → `"intact":true`) records every
 *mutating* attempt and every *authorization* refusal: who, which token id, which transport, which
 address the socket reported, the outcome, and the link to the previous row.
+
+The address is what the process observed, and only that. A REST or Streamable-HTTP call records the
+peer address from the accepted connection; `X-Forwarded-For`, `X-Real-IP` and `X-Client-Tag` are
+caller claims and are never substituted for it. An MCP call over stdio has no peer, so its rows
+carry `remote_addr: "stdio"`; a row written by system work with no peer omits the field entirely
+rather than writing a placeholder address. Removing a once-defaulted loopback address from that
+path is what makes a `172.17.0.1` MCP caller record `172.17.0.1` instead of a loopback address the
+process invented, and a stdio session record the label `stdio` instead of an address.
 
 It does **not** record authentication failures. An expired or revoked credential is refused with a
 precise message and leaves no row behind:

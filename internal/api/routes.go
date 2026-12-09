@@ -14,6 +14,12 @@ type route struct {
 	Method  string
 	Pattern string // ServeMux pattern below /api/v1/, e.g. "/feeds/{id}"
 	Scope   app.Scope
+	// ScopeByShape names the scope each body shape needs when they differ from Scope. It is
+	// used by the one route whose rule is shape-dependent: a permanent policy needs admin, a
+	// temporary one (ttl + incident_id) needs respond. Scope stays the stricter value so a
+	// reader that only looks at it is never told a credential is enough when it is not; this
+	// field tells the whole rule rather than hiding the weaker path.
+	ScopeByShape []scopeCase
 	// Public routes are reachable without a credential: the liveness/readiness probes, the
 	// capability manifest an agent plans against before it has a token, and the one-time
 	// bootstrap issue. They still authenticate a credential when one is sent.
@@ -29,10 +35,16 @@ type route struct {
 	Handler    http.HandlerFunc
 }
 
+// scopeCase is one body shape and the scope that shape requires.
+type scopeCase struct {
+	When  string
+	Scope app.Scope
+}
+
 // ContractVersion is the baseline of the contract document that this surface implements. The
 // capability manifest reports it and the OpenAPI contract test asserts the document carries
 // the same value, so a stale spec fails the gate instead of misleading an agent.
-const ContractVersion = "1.0.67"
+const ContractVersion = "1.0.68"
 
 // routes is the surface every face calls. M4 adds no route here: it maps these service
 // methods onto MCP tools, and the capability manifest lists both sides.
@@ -87,7 +99,11 @@ func routes(s *Server) []route {
 		{Method: "GET", Pattern: "/api/v1/policies", Scope: app.ScopeRead,
 			Summary: "List policies", Handler: s.handleListPolicies},
 		{Method: "POST", Pattern: "/api/v1/policies", Scope: app.ScopeAdmin, Destructive: true, Idempotent: true,
-			Summary: "Create a policy; a ttl makes it temporary", Handler: s.handleCreatePolicy},
+			ScopeByShape: []scopeCase{
+				{When: "permanent policy (no ttl)", Scope: app.ScopeAdmin},
+				{When: "temporary policy (ttl with incident_id)", Scope: app.ScopeRespond},
+			},
+			Summary: "Create a policy; a ttl makes it temporary (respond), otherwise it is permanent (admin)", Handler: s.handleCreatePolicy},
 		{Method: "POST", Pattern: "/api/v1/policies/preview", Scope: app.ScopeRead,
 			Summary: "Preview a candidate policy's impact, without side effects", Handler: s.handlePreviewPolicy},
 		{Method: "GET", Pattern: "/api/v1/policies/{id}", Scope: app.ScopeRead,

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/nextgridit-team/aegis-dns/internal/events"
+	"github.com/nextgridit-team/aegis-dns/internal/ingest"
 )
 
 // EventsService is the read side of the event bus. Delivery is a transport's job; what an
@@ -49,6 +50,54 @@ type EventPage struct {
 }
 
 type eventsService struct{ base }
+
+// PolicyPublishedEvent is the payload of policy.published.
+type PolicyPublishedEvent struct {
+	Generation  uint64 `json:"generation"`
+	Rules       int    `json:"rules"`
+	ContentHash string `json:"content_hash,omitempty"`
+	// Cause says what produced the publication: "publish", "revert", "delete" or "expiry".
+	Cause string `json:"cause"`
+}
+
+// PolicyRevertedEvent is the payload of policy.reverted.
+type PolicyRevertedEvent struct {
+	FromGeneration uint64 `json:"from_generation"`
+	ToGeneration   uint64 `json:"to_generation"`
+	Rules          int    `json:"rules"`
+}
+
+// PolicyDeletedEvent is the payload of policy.deleted.
+type PolicyDeletedEvent struct {
+	PolicyID   string `json:"policy_id"`
+	Name       string `json:"name"`
+	Generation uint64 `json:"generation"`
+}
+
+// publishEvent puts one fact on the bus. A process without a bus has nothing to deliver to and
+// the event is skipped: the bus is a delivery surface, not the record of the change, and the
+// audit entry written beside it is that record. The error is returned so a caller that cares
+// can log it; callers here publish after the change has landed and do not fail the operation on
+// a delivery problem.
+func (b base) publishEvent(typ string, payload any) error {
+	if b.deps.Bus == nil {
+		return nil
+	}
+	_, err := b.deps.Bus.Publish(typ, payload)
+	return err
+}
+
+// publishCompiled puts policy.published on the stream for a compile that actually moved the
+// data plane. A busy or failed publisher wrote nothing, and an unchanged compile landed no new
+// generation, so neither is an event. cause says which act produced it.
+func (b base) publishCompiled(res ingest.CompileResult, cause string) {
+	if res.Refusal() != nil || res.Unchanged {
+		return
+	}
+	_ = b.publishEvent(events.TypePolicyPublished, PolicyPublishedEvent{
+		Generation: res.Generation, Rules: res.Rules, ContentHash: string(res.ContentHash), Cause: cause,
+	})
+}
 
 // ListEvents reads the retained window after the caller's cursor.
 func (s *eventsService) ListEvents(ctx context.Context, f EventFilter) (EventPage, error) {

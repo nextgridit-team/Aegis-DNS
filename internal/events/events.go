@@ -43,6 +43,26 @@ const (
 	// The row it describes still reads `active`: expiry is a read filter, not a lifecycle
 	// transition, and `state` has exactly one writer (SetPolicyState).
 	TypePolicyExpired = "policy.expired"
+
+	// TypePolicyPublished is emitted once per generation that lands in the data plane: an
+	// admin publish, a ruleset revert, or the republish a delete or expiry produces. Payload
+	// is app.PolicyPublishedEvent: the generation, its rule count and content hash, and what
+	// caused it. Creating or updating a policy row is not itself an event — the rules do not
+	// reach a resolver until a generation carries them.
+	TypePolicyPublished = "policy.published"
+
+	// TypePolicyReverted is emitted when an admin reverts the rule set to an earlier
+	// generation, after the new generation has landed. Payload is app.PolicyRevertedEvent:
+	// the generation reverted from, the generation now serving, and its rule count. A revert
+	// is a publish with a named cause, but it is reported as its own type because "the rules
+	// went backwards" is the fact an operator needs to see without diffing two generations.
+	TypePolicyReverted = "policy.reverted"
+
+	// TypePolicyDeleted is emitted when a policy is removed from enforcement: the row was
+	// revoked and the compile that followed took effect. Payload is app.PolicyDeletedEvent:
+	// the policy id and name and the generation that no longer carries its rules. A delete
+	// whose republish was refused did not change enforcement, so it emits nothing.
+	TypePolicyDeleted = "policy.deleted"
 )
 
 // Event is one published fact.

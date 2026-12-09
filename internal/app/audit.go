@@ -66,7 +66,7 @@ func (b base) record(ctx context.Context, p Principal, o op, outcome, reason str
 		ActorID:    p.AgentID,
 		ActorKind:  kind,
 		TokenID:    p.TokenID,
-		RemoteAddr: p.RemoteIP.String(),
+		RemoteAddr: auditRemoteAddr(p),
 		Transport:  transport,
 		Scope:      string(o.need),
 		Route:      call.Route,
@@ -78,6 +78,20 @@ func (b base) record(ctx context.Context, p Principal, o op, outcome, reason str
 		Reason:     reason,
 	}
 	return b.deps.Audit.AppendAudit(ctx, e)
+}
+
+// auditRemoteAddr is what the audit entry may say about the peer. A valid address is the one
+// the transport observed. A stdio session has no peer at all, so it carries the explicit label
+// "stdio" rather than an address nobody saw. Everything else (system work with no request
+// behind it) has nothing to record, and the field is omitted.
+func auditRemoteAddr(p Principal) string {
+	if p.RemoteIP.IsValid() {
+		return p.RemoteIP.String()
+	}
+	if p.Transport == "mcp-stdio" {
+		return "stdio"
+	}
+	return ""
 }
 
 // auditResult appends an entry after a mutating call. A failure to write the audit entry is

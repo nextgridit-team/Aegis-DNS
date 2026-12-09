@@ -103,8 +103,10 @@ func TestTemporaryExpiryDropsRules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	if got.State != policy.PolicyActive {
-		t.Fatalf("stored state after expiry = %s, want active (no sweep rewrites it)", got.State)
+	// The row is not rewritten by a sweep, but the state an operator reads is derived from the
+	// same deadline the resolver filters on, so it reports what enforcement does.
+	if got.State != policy.PolicyExpired {
+		t.Fatalf("reported state after expiry = %s, want expired", got.State)
 	}
 }
 

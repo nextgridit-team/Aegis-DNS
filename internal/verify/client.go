@@ -157,6 +157,13 @@ func (c *Client) Dropped() uint64 { return c.dropped.Load() }
 
 // Verify asks the live rule table to probe each pattern against expected.
 func (c *Client) Verify(ctx context.Context, patterns []string, expected policy.Action) ([]dns.Verification, error) {
+	return c.VerifyFor(ctx, patterns, expected, "")
+}
+
+// VerifyFor asks the question the data plane would answer for a source carrying clientTag. An
+// empty tag is the unscoped question Verify asks. The tag travels in the request (and its
+// digest), so the resolver evaluates with the same MatchInput a query from that source gets.
+func (c *Client) VerifyFor(ctx context.Context, patterns []string, expected policy.Action, clientTag string) ([]dns.Verification, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -165,7 +172,7 @@ func (c *Client) Verify(ctx context.Context, patterns []string, expected policy.
 		deadline = d
 	}
 	id := fmt.Sprintf("%x-%d", time.Now().UnixNano(), c.seq.Add(1))
-	req := Request{ID: id, Deadline: deadline, Patterns: patterns, Expected: actionToken(expected)}
+	req := Request{ID: id, Deadline: deadline, Patterns: patterns, Expected: actionToken(expected), ClientTag: clientTag}
 	buf, err := encodeRequest(&req)
 	if err != nil {
 		c.failed.Add(1)

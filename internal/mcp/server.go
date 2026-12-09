@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -33,10 +34,6 @@ type Options struct {
 	// or a file by the caller. It is the only way a stdio session is authenticated: there
 	// is no per-request header on a pipe.
 	StdioToken string
-	// RemoteIP is reported as the caller's address for stdio sessions. In-process stdio has
-	// no peer address; loopback is the honest answer and it is what the bootstrap path
-	// checks.
-	RemoteIP string
 }
 
 // Server is one MCP face over the shared service layer.
@@ -61,9 +58,6 @@ func New(s *app.Services, opts Options) *Server {
 	}
 	if opts.Version == "" {
 		opts.Version = Version
-	}
-	if opts.RemoteIP == "" {
-		opts.RemoteIP = "127.0.0.1"
 	}
 	srv := &Server{
 		services: s, opts: opts, log: opts.Log,
@@ -151,7 +145,22 @@ func (s *Server) HTTPHandler() http.Handler {
 			// The listener is where the daemon was told to listen; DNS-rebinding
 			// protection is the daemon's concern, and it is enabled by default here.
 		})
-	return s.requireBearer(h)
+	return s.requireBearer(s.observePeer(h))
+}
+
+// observePeer records the address the HTTP listener actually saw. The SDK does not expose a
+// peer address on RequestExtra, so the transport layer is the only place it can be captured:
+// without this, an audit row for an HTTP session has no address the process observed, and the
+// only remaining default would be one this process invented. A request whose RemoteAddr cannot
+// be parsed leaves the context without an address; the audit entry then omits the field rather
+// than claiming a peer.
+func (s *Server) observePeer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ip, err := parsePeer(r.RemoteAddr); err == nil {
+			r = r.WithContext(app.WithRemoteIP(r.Context(), ip))
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // requireBearer refuses a request with no credential, or one the platform does not recognise,
@@ -250,7 +259,7 @@ func (s *Server) principal(ctx context.Context, extra *sdk.RequestExtra) (app.Pr
 func transportFacts(ctx context.Context, transport, route, ip string) context.Context {
 	ctx = app.WithTransport(ctx, transport)
 	ctx = app.WithCall(ctx, app.CallInfo{Route: "mcp/" + route, Method: "mcp"})
-	if addr, err := parseIP(ip); err == nil {
+	if addr, err := parsePeer(ip); err == nil {
 		ctx = app.WithRemoteIP(ctx, addr)
 	}
 	return ctx
@@ -269,7 +278,7 @@ func transportName(extra *sdk.RequestExtra) string {
 // entry for a call names the MCP face rather than the default.
 func (s *Server) identity(ctx context.Context, route string, extra *sdk.RequestExtra) (context.Context, app.Principal, error) {
 	transport := transportName(extra)
-	cctx := transportFacts(ctx, transport, route, remoteIP(extra, s.opts.RemoteIP))
+	cctx := transportFacts(ctx, transport, route, "")
 	p, ok, err := s.principal(cctx, extra)
 	if err != nil {
 		return cctx, p, err
@@ -313,7 +322,7 @@ func (s *Server) filterTools(next sdk.MethodHandler) sdk.MethodHandler {
 			}
 			// A caller with no credential is offered only the tools that declare no scope:
 			// the bootstrap issue and the health reads.
-			if t.Scope == "" || (ok && p.HasScope(t.Scope)) {
+			if t.Scope == "" || (ok && (p.HasScope(t.Scope) || (t.AlternateScope != "" && p.HasScope(t.AlternateScope)))) {
 				kept = append(kept, st)
 			}
 		}
@@ -616,16 +625,13 @@ func bearerOf(h http.Header) string {
 
 func boolPtr(b bool) *bool { return &b }
 
-func remoteIP(extra *sdk.RequestExtra, fallback string) string {
-	if extra != nil && extra.Header != nil {
-		if xff := extra.Header.Get("X-Forwarded-For"); xff != "" {
-			return strings.TrimSpace(strings.Split(xff, ",")[0])
-		}
+// parsePeer turns the address the listener observed into the netip.Addr an audit entry
+// records. It takes only what RemoteAddr carried: a forwarded header is a claim by the caller,
+// not a peer this process saw, and is never substituted here.
+func parsePeer(remoteAddr string) (netip.Addr, error) {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(remoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(remoteAddr)
 	}
-	return fallback
-}
-
-// parseIP turns a peer address into the netip.Addr an audit entry records.
-func parseIP(s string) (netip.Addr, error) {
-	return netip.ParseAddr(strings.TrimSpace(s))
+	return netip.ParseAddr(host)
 }

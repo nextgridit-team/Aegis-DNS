@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Aegis DNS management API",
-    "version": "1.0.67",
+    "version": "1.0.68",
     "description": "The REST face of the single app.Services layer (ADR-0003, D68(a)). Every route here has exactly one service method behind it, and MCP exposes the same methods."
   },
   "servers": [
@@ -2341,7 +2341,8 @@
             "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
-        "summary": "Create a policy",
+        "summary": "Create a policy; a ttl makes it temporary (respond), otherwise it is permanent (admin)",
+        "description": "A body with ttl and incident_id creates a temporary policy and needs the respond scope. A body without ttl creates a permanent policy and needs admin. The created policy reaches resolvers at the next publish, not on this call.",
         "tags": [
           "policies"
         ],
@@ -2367,7 +2368,7 @@
             }
           },
           "403": {
-            "description": "The credential lacks the admin scope",
+            "description": "A permanent create needs admin; a temporary create (ttl with incident_id) needs respond",
             "content": {
               "application/json": {
                 "schema": {
@@ -3239,7 +3240,7 @@
       "get": {
         "operationId": "streamEvents",
         "summary": "Stream events (SSE); resume with Last-Event-ID or ?since",
-        "description": "Server-Sent Events. The first frame is `aegis.stream` (no id) reporting truncated/latest/dropped and whether the caller is following. Each event carries `id: <sequence>` so a reconnect can send Last-Event-ID. ?follow=0 returns the retained backlog and closes.",
+        "description": "Server-Sent Events. The first frame is `aegis.stream` (no id) reporting truncated/latest/dropped and whether the caller is following. Each event carries `id: <sequence>` so a reconnect can send Last-Event-ID. ?follow=0 returns the retained backlog and closes. Event types are `feed.stale` (a feed has not synced recently), `policy.expired` (a temporary policy's deadline passed), `policy.published` (a new generation reached the data plane; payload names the generation, rule count, content hash and cause), `policy.reverted` (the rule set was reverted to an earlier generation) and `policy.deleted` (a policy was removed from enforcement and the following compile landed).",
         "tags": [
           "events"
         ],
@@ -3550,6 +3551,7 @@
       "post": {
         "operationId": "testPolicy",
         "summary": "Probe the live rule table for this policy and report the observed answer",
+        "description": "Evaluates the policy's patterns with the same resolver the data plane uses. A scoped policy is probed for each client tag its client_ids resolve to, unless ?client_tag names one; an unscoped policy is probed once. A table that cannot take a client tag refuses a tag-scoped probe rather than answering it unscoped.",
         "tags": [
           "policies"
         ],
@@ -3591,6 +3593,15 @@
             "in": "path",
             "required": true,
             "description": "policy id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "client_tag",
+            "in": "query",
+            "required": false,
+            "description": "Probe as this client tag. Omit to probe every tag the policy's client_ids resolve to, or the unscoped question when it names none.",
             "schema": {
               "type": "string"
             }
