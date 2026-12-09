@@ -143,9 +143,11 @@ So read `state` for the policy's lifecycle, and read the **publication** for enf
 frame that ends it is `policy.published` with `cause: "expiry"`: it carries the generation that
 dropped the rules. `policy.expired` is not that frame. It is announced before the republication
 is attempted, and its `generation` is the generation the policy's own enforcement stamp last
-recorded — the number a policy test writes — not the table that is live and not the table it is
-leaving. A policy created and approved but never tested reports `0` there, even though the
-publication carrying its rules landed and those rules are still being applied. Measured on the
+recorded — a publish writes it to the policies that are active when it runs, a policy test to the
+one it exercised — not the table that is live and not the table it is leaving. A policy that no
+publish has stamped reports `0` there, even though the publication carrying its rules landed and
+those rules are being applied: the create and approve paths write zero, and a publish stamps only
+what is already active when it runs. Measured on the
 same build with `-expiry-interval 2s` and no policy test: `policy.published {generation: 1,
 rules: 1, cause: "apply"}` landed at creation, the name still answered `NXDOMAIN` at 1.04 s past
 the deadline while `policy.expired` reported `generation: 0`, and by 2.04 s the name answered
