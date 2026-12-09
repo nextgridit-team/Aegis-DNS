@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -85,6 +86,22 @@ func run() error {
 		verifyTTL = flag.Duration("verify-timeout", verify.DefaultTimeout,
 			"how long one policy probe may wait for the resolver's answer")
 	)
+	// The client-tag universe. A policy rule may be scoped to a client tag, and the compiler
+	// refuses a rule scoped to a tag no clients[] binding can yield — it could never fire, so it
+	// would be stored and never enforced. The
+	// resolver learns its tags from its own config's clients[]; this process has no resolver
+	// config, so the same set is declared here. Two declarations that drift apart are exactly
+	// what that refusal reports, which is why the flag is required for scoped policy to work
+	// rather than a default that would accept any tag.
+	var tags []string
+	flag.Func("client-tag",
+		"client tag a resolver clients[] binding can produce; repeat once per tag a policy may be scoped to.",
+		func(v string) error {
+			if t := strings.TrimSpace(v); t != "" {
+				tags = append(tags, t)
+			}
+			return nil
+		})
 	flag.Parse()
 	if *snapDir == "" {
 		return fmt.Errorf("-snapshot-dir is required")
@@ -122,7 +139,7 @@ func run() error {
 	}
 
 	now := func() time.Time { return time.Now().UTC() }
-	comp := ingest.NewCompiler(store, *snapDir, *compiler, nil, now)
+	comp := ingest.NewCompiler(store, *snapDir, *compiler, tags, now)
 	fetcher := ingest.NewFetcher(*compiler)
 	syncer := ingest.NewSyncer(store, fetcher, adapterFor, now)
 	manager := auth.NewManager(store, *pepper, now)
@@ -178,23 +195,27 @@ func run() error {
 	}
 
 	deps := app.Deps{
-		Feeds:              store,
-		Policies:           store,
-		Audit:              store,
-		Queries:            store,
-		Tokens:             store,
-		System:             store,
-		Publisher:          comp,
-		Syncer:             syncer,
-		Auth:               manager,
-		Bus:                bus,
-		Idempotency:        store,
-		Approvals:          store,
-		MaxPageSize:        *maxPage,
-		MaxTempTTL:         *maxTemp,
-		ApprovalTTL:        *approvalTTL,
-		Now:                now,
-		CompilerVersion:    *compiler,
+		Feeds:           store,
+		Policies:        store,
+		Audit:           store,
+		Queries:         store,
+		Tokens:          store,
+		System:          store,
+		Publisher:       comp,
+		Syncer:          syncer,
+		Auth:            manager,
+		Bus:             bus,
+		Idempotency:     store,
+		Approvals:       store,
+		MaxPageSize:     *maxPage,
+		MaxTempTTL:      *maxTemp,
+		ApprovalTTL:     *approvalTTL,
+		Now:             now,
+		CompilerVersion: *compiler,
+		// The same universe the compiler validates against: a preview compiles the candidate
+		// in memory, so an agent planning a scoped change would otherwise be refused the
+		// preview that the create itself permits.
+		ClientTags:         tags,
 		BootstrapLocalOnly: *localBoot,
 		QueryLogDropped:    queryLogDropped,
 		VerifyCounters:     verifyCounters,
