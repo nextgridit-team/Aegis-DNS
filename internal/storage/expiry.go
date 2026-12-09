@@ -20,10 +20,11 @@ type ExpiredPolicy struct {
 	ID        string
 	Name      string
 	ExpiresAt time.Time
-	// Generation is the generation this policy's enforcement state was last stamped with —
-	// the rule table that was serving it when its deadline passed. policy.expired carries it
-	// so an operator can correlate the expiry with the generation that stopped carrying the
-	// rule; 0 means the policy was never observed in a landed generation.
+	// Generation is the generation this policy's enforcement state was last stamped with — the
+	// value a policy test writes, not the live rule table. policy.expired carries it so an
+	// operator can correlate the expiry with the enforcement the policy was last observed to
+	// have; 0 means no probe ever stamped it, which is the ordinary case for a policy that was
+	// only created and approved even though its rules landed and were applied.
 	Generation uint64
 	// IncidentID is the incident the temporary policy answered, empty for a policy created
 	// without one. policy.expired carries it so the end of an incident block is attributable
