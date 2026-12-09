@@ -448,6 +448,13 @@ A copy whose pages are damaged but which SQLite still opens gets a verdict and t
     aegisctl: store check: /srv/backup/torn.db is not a usable store: *** in database main *** …
     exit=5
 
+A file SQLite cannot open at all is refused one step earlier, and that message names the layer
+twice, because the restore wraps the store's own error:
+
+    aegisctl store restore --db /var/lib/aegis/aegis.db --from /srv/backup/garbage.db
+    aegisctl: storage: restore: storage: ping /srv/backup/garbage.db: file is not a database (26)
+    exit=5
+
 `store restore` runs the same check before it touches anything, and a refusal leaves the target
 exactly as it was — same bytes, same size, same mtime, no `.restore` file beside it:
 
@@ -536,11 +543,15 @@ Then, on the new instance:
      "start":{"kind":"genesis","anchors":0}}
 
 Same `from`, same `to`, `intact: true`: the migration added tables and did not rewrite the chain.
-The policy list was byte-identical before and after (1118 bytes). The old release's publish read
-carries only `generation`, `rules`, `content_hash` and `unchanged`; the new one adds `written_at`
-and `compiler`, and the three facts they share are unchanged:
+The policy list was byte-identical before and after (1118 bytes). The publish read has the same
+field set in both releases — `engine`, `enforcement` and `enforcement_states` are there even on a
+store with nothing published, `written_at` and `compiler` appear once a generation exists, and
+`stale_feeds` appears in both only while an enabled feed is overdue. The new release adds exactly
+one key, a `retention` object, and it is present even on an empty store. `unchanged` is not a field
+of this read at all; it belongs to the publish call's own response, quoted above. The three facts
+both releases report are unchanged:
 
-    {"generation":2,"rules":2,"content_hash":"c8cbeb40…"}
+    {"generation":2,"rules":2,"content_hash":"c8cbeb40…", …}
 
 The new resolver image, over the same snapshot directory, gave the same answers as the old one:
 
