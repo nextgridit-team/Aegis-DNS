@@ -160,3 +160,67 @@ func TestRouteScopesString(t *testing.T) {
 		})
 	}
 }
+
+// TestCacheViewNamesTheSelectedUpstreams is the other half of the split-horizon cache
+// test in internal/dns: the key the server partitions on must be the upstream set the
+// route table actually selects, addresses included. Two tags on the same zone are two
+// views; one tag asking twice is one view; a reload that repoints an upstream is a
+// third, because the cached answer belongs to the old server.
+func TestCacheViewNamesTheSelectedUpstreams(t *testing.T) {
+	cfg := config.Config{
+		Upstreams: []config.Upstream{
+			{Name: "A", Address: "127.0.0.1:5301", PoolSize: 1, Enabled: true},
+			{Name: "B", Address: "127.0.0.1:5302", PoolSize: 1, Enabled: true},
+		},
+		Routes: []config.Route{
+			{ID: "staff", Clients: []string{"staff"}, Zones: []string{"corp.test"}, Upstreams: []string{"A"}},
+			{ID: "guest", Clients: []string{"guest"}, Zones: []string{"corp.test"}, Upstreams: []string{"B"}},
+			{ID: "default", Upstreams: []string{"B"}},
+		},
+	}
+	r, err := newRouter(cfg)
+	if err != nil {
+		t.Fatalf("newRouter: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+
+	q := question("www.corp.test.", mdns.TypeA)
+	staff, guest := r.CacheView(q, "staff"), r.CacheView(q, "guest")
+	if staff == guest {
+		t.Fatalf("both views cache under %q; a split-horizon answer would cross", staff)
+	}
+	if staff != "A=127.0.0.1:5301" {
+		t.Fatalf("staff view = %q", staff)
+	}
+	if again := r.CacheView(q, "staff"); again != staff {
+		t.Fatalf("the same view named two keys: %q then %q", staff, again)
+	}
+
+	// A reload that points A at another server is a new view, even though route and tag
+	// are unchanged: the old entry answers from a server the operator has replaced.
+	cfg.Upstreams[0].Address = "127.0.0.1:5303"
+	if err := r.Rebuild(cfg); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	if moved := r.CacheView(q, "staff"); moved == staff {
+		t.Fatalf("the repointed upstream kept the old view key %q", moved)
+	}
+
+	// A tagged question the table does not cover has no upstream view at all; it must
+	// not fall back to the unscoped view and let its SERVFAIL be cached for everyone.
+	scoped := config.Config{
+		Upstreams: cfg.Upstreams,
+		Routes: []config.Route{
+			{ID: "staff", Clients: []string{"staff"}, Zones: []string{"corp.test"}, Upstreams: []string{"A"}},
+		},
+	}
+	sr, err := newRouter(scoped)
+	if err != nil {
+		t.Fatalf("newRouter(scoped): %v", err)
+	}
+	defer func() { _ = sr.Close() }()
+	uncovered := sr.CacheView(question("elsewhere.test.", mdns.TypeA), "staff")
+	if uncovered != "no-route" {
+		t.Fatalf("an uncovered tagged question named view %q, want no-route", uncovered)
+	}
+}

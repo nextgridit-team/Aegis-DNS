@@ -269,21 +269,9 @@ the reason:
     aegisd: retention: the audit window 1m0s must be at least the query window 720h0m0s (-retention-audit-window): the audit log records the queries whose retention it outlives
 
 **Reversal:** `docker compose down` stops the passes, and the next start without the variables
-returns to the shipped windows. Rows a prune already removed are gone from the table and from
-every surface that reads it — a window is a deletion, not a filter — so take a copy of the
-database before lowering a window on a deployment whose history matters.
-
-Gone from the table is not the same as gone from the disk. A prune deletes rows; it does not
-rewrite the files that held them. The names it removed can still be read from `aegis.db-wal`
-until a checkpoint resets the write-ahead log, and from freed pages in `aegis.db` until something
-reuses them. If the point of the window is that a name must not be recoverable from the volume, a
-window alone does not achieve it, and neither does a purge: `aegisctl store purge-credentials --db
-PATH` empties the credential table and checkpoints, but a checkpoint folds the log into the same
-file rather than rewriting it, so the database it leaves behind still holds the removed pages. The
-command that produces a file without them is `aegisctl store backup --db PATH --to FILE`: it
-checkpoints and then writes the copy with `VACUUM INTO`, so the copy carries none of the rows the
-table no longer has, and the copy is what you keep. Any reader who can open the original volume — a
-backup, a snapshot, an operator with `docker cp` — can read what the table no longer returns.
+returns to the shipped windows. Rows a prune already removed are gone — a window is a deletion,
+not a filter — so take a copy of the database before lowering a window on a deployment whose
+history matters.
 
 ## When a pass reports a failure
 
@@ -580,31 +568,59 @@ written by the old release stayed blocked:
     blocked.synthetic.test  udp NXDOMAIN / tcp NXDOMAIN      # written by the old release, still enforced
     control.synthetic.test  udp NOERROR 192.0.2.7 / tcp NOERROR 192.0.2.7
 
-### A store from a newer release is refused
+### A downgrade is not an upgrade, and nothing guards it
 
-The reverse direction is not an upgrade. If a store's recorded schema version is higher than the
-build's head, a build that carries the check refuses to start and names both numbers, before it
-opens a listener and before it writes anything. This measurement used the build from this tree,
-because no published release carries the check yet — and the difference is worth seeing.
+The reverse direction is not an upgrade. If a store's recorded schema version is higher than the build's head, a build
+that carries the check refuses to start and names both numbers, before it opens a listener and before it writes
+anything:
 
-The published new-release image, given a store whose recorded version is 10, does not refuse it:
+```
+$ sqlite3 /srv/upgrade/aegis.db "SELECT MAX(version_id) FROM goose_db_version WHERE is_applied=1;"
+10
+$ docker run --rm --network host --user "$(id -u):$(id -g)" -v /srv/upgrade:/state \
+    ghcr.io/nextgridit-team/aegis-dns-management@sha256:f7059e6045c00df1a14de435b49cb210e652c02d852c6a5fe25117cbd91417dd \
+    -addr 127.0.0.1:8080 -db /state/aegis.db -snapshot-dir /state/snap \
+    -token-pepper '…' -resolver-config "" -query-log-socket "" -verify-socket ""
+aegisd: storage: migrate: the database is at schema version 10 and this build's head is 9; the store was written by a newer release — start that release, or restore a backup taken before the upgrade
+exit=1
+```
 
-    {"msg":"goose: no migrations to run. current version: 10"}
-    {"msg":"aegisd serving","addr":"127.0.0.1:19091","db":"/state/aegis.db"}
+That check is in the newer binary, so it protects a forward step and does nothing for a downgrade. Measured against the
+same store with recorded version 10, an earlier release starts on it and reports itself healthy:
 
-That is the failure the check replaces: the migration library reports success and the process
-serves a schema whose rows it does not understand. The build from this tree, against the same
-store:
+```
+$ docker run -d --network host --name aegis-old --user "$(id -u):$(id -g)" -v /srv/upgrade:/state \
+    ghcr.io/nextgridit-team/aegis-dns-management@sha256:0a1650f15eee24924afa4b769fc0aba98dae23985647597a549dd522d7c4d08d \
+    -addr 127.0.0.1:8080 -db /state/aegis.db -snapshot-dir /state/snap \
+    -token-pepper '…' -resolver-config "" -query-log-socket "" -verify-socket ""
+$ docker logs aegis-old 2>&1 | grep -o '"msg":"goose[^"]*"'
+"msg":"goose: no migrations to run. current version: 10"
+$ curl -s http://127.0.0.1:8080/readyz
+{"status":"ready","checks":{"generation_loadable":"ok: generation 1","store_migrated":"ok: schema 10","token_issuable":"ok"}}
+```
 
-    $ sqlite3 /srv/newer/aegis.db "SELECT MAX(version_id) FROM goose_db_version WHERE is_applied=1;"
-    10
-    $ aegisd -addr 127.0.0.1:0 -db /srv/newer/aegis.db -snapshot-dir /srv/newer/snap …
-    aegisd: storage: migrate: the database is at schema version 10 and this build's head is 9; the store was written by a newer release — start that release, or restore a backup taken before the upgrade
-    exit=1
+`schema 10` in that readiness check is the store's recorded version, not the build's head: the older build reports what
+it finds and has nothing to compare it against, so `/readyz` is not a downgrade detector. The release the table above
+calls the new one behaves the same way on a store at 10 if it predates the check — `"msg":"goose: no migrations to run.
+current version: 10"`, then `aegisd serving`, then `/readyz` ready. Two things follow, and both matter when a rollback
+looks tempting:
 
-The store is untouched by that refusal: the same rows, the same recorded version, the same sha256,
-and no migration applied. It is worth testing on the copy rather than discovering it on the
-deployment.
+- **Starting the earlier build is not a rollback.** It serves a store written by a later release, with rows and columns
+  it does not know about. The build that can refuse the mismatch is the one you left.
+- **The copy is the rollback.** Take it before the upgrade, check it, and restore from it — `aegisctl store backup`
+  writes it `0600`, `aegisctl store check` exits non-zero on a copy it cannot vouch for, and
+  [Restoring into a clean instance](#restoring-into-a-clean-instance) is the restore procedure. Only then start the
+  earlier release, against the restored store rather than the one the upgrade wrote.
+
+The store is untouched by the newer build's refusal: the same rows, the same recorded version, and the same sha256 on
+either side of it.
+
+```
+$ sha256sum /srv/upgrade/aegis.db   # run before and after the refusal
+edcebae5c9dfeb3e0babd794b681007285e892338939abd0194d34cfc6cc49e9  /srv/upgrade/aegis.db
+```
+
+It is worth testing on the copy rather than discovering it on the deployment.
 
 ### What an upgrade does not do
 

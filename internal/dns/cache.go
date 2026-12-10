@@ -11,11 +11,29 @@ import (
 // cacheKey is the answer-cache identity of a question. The DO bit is part of it
 // because a DNSSEC-OK query can receive records a non-DO query must not be served
 // from cache.
+//
+// view is the upstream set the question's route selected (see ViewSelector). The
+// cache is one map for the whole process, so without it two clients routed to
+// different upstreams — the split-horizon case: an internal server for one subnet,
+// the public resolver for another — share one entry, and whichever asked first
+// answers for both until the TTL runs out. The identity a decision is made on is the
+// client's, so the cached answer has to be identified the same way.
 type cacheKey struct {
 	name   string
 	qtype  uint16
 	qclass uint16
 	do     bool
+	view   string
+}
+
+// ViewSelector is implemented by an Exchanger that can name, without exchanging
+// anything, the upstream set it would use for a question and client tag. The
+// resolver's router implements it; an Exchanger that does not route by tag leaves the
+// cache unpartitioned, which is correct when every client reaches one view.
+//
+// The empty string is a legitimate answer meaning "this exchanger has one view".
+type ViewSelector interface {
+	CacheView(req *mdns.Msg, tag string) string
 }
 
 // cacheEntry is one cached response: the answer section, the rcode, and the instant

@@ -1,0 +1,189 @@
+# Release notes
+
+Aegis DNS has no version number yet, and this file does not invent one. There is no git tag and no
+GitHub release, and the `version` label on a published image is the literal string `latest`. Every
+entry below is therefore dated, and names the build that first carried it: a `sha-<full-commit>`
+tag, or `this tree` for a change no published image carries yet.
+
+```
+$ git tag | wc -l
+0
+$ curl -s https://api.github.com/repos/nextgridit-team/Aegis-DNS/releases
+[
+
+]
+$ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' \
+    ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
+latest
+```
+
+These notes describe development builds. What a `sha-` tag names is a commit, not a release: the
+images are rebuilt from every tested change on `main`, `latest` moves with them, and nothing in the
+artifact says which of them is supported. Pin a deployment by digest, and read the `revision` label
+on what you are running before comparing it with an entry below.
+
+## What a build carries
+
+| what | value in this tree | how to read it |
+| --- | --- | --- |
+| REST and MCP contract | `1.0.72` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| store schema | head `9` | `ls internal/storage/migrations \| tail -1` prints `00009_retention.sql`; a running instance reports `"store_migrated":"ok: schema 9"` |
+| image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
+
+```
+$ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
+1.0.72
+$ ls internal/storage/migrations | tail -1
+00009_retention.sql
+$ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
+    ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
+53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
+```
+
+## 2026-12-09 — answers are cached per route view (this tree; in no published image)
+
+**Before:** one answer cache served every client view. Two views of the same name — a route sending
+`corp.internal` clients to an internal upstream, another sending them elsewhere — shared one entry,
+so the second view to ask inside `cache.max_ttl` got the first view's answer. At the shipped default
+`cache.max_ttl` the resolver reports (`"cache_max_ttl":"1h0m0s"` in its `serving` line), that is an
+hour of one view's answer served to another.
+
+**Now:** the cache entry is keyed by the route view that produced it — the upstream set the route
+selected for that client — so each view's cached answer is its own, and a reload that repoints a name
+produces a new key rather than serving the old upstream's answer.
+
+This change is not in the published image: it is in this tree only. The check below reads the
+published commit and finds none of it there.
+
+```
+$ git show 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad:cmd/aegis-dns/route.go | grep -c CacheView
+0
+$ git show 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad:internal/dns/cache.go | grep -c 'view '
+0
+$ go test -count=1 -run TestCacheDoesNotCrossClientViews ./internal/dns -v
+=== RUN   TestCacheDoesNotCrossClientViews
+--- PASS: TestCacheDoesNotCrossClientViews (0.00s)
+PASS
+ok  	github.com/nextgridit-team/aegis-dns/internal/dns
+$ go test -count=1 -run TestCacheViewNamesTheSelectedUpstreams ./cmd/aegis-dns -v
+=== RUN   TestCacheViewNamesTheSelectedUpstreams
+--- PASS: TestCacheViewNamesTheSelectedUpstreams (0.00s)
+PASS
+ok  	github.com/nextgridit-team/aegis-dns/cmd/aegis-dns
+```
+
+The two tests are the whole demonstration: the first asks one name from two views and checks each
+view's answer comes back, the second checks the cache key names the upstreams the route selected.
+
+## 2026-12-09 — `sha-53b876e…` and later: a store from a newer release is refused
+
+**Before:** the migration library reported success on a store whose recorded schema was ahead of the
+build, and the process went on to serve rows it did not understand.
+
+**Now:** `aegisd` refuses such a store before it opens a listener, names both versions and the way
+out, and exits 1.
+
+```
+$ sqlite3 /srv/aegis/aegis.db "SELECT MAX(version_id) FROM goose_db_version;"
+10
+$ docker run --rm --network host --user "$(id -u):$(id -g)" -v /srv/aegis:/state \
+    ghcr.io/nextgridit-team/aegis-dns-management@sha256:f7059e6045c00df1a14de435b49cb210e652c02d852c6a5fe25117cbd91417dd \
+    -addr 127.0.0.1:8080 -db /state/aegis.db -snapshot-dir /state/snap \
+    -token-pepper '…' -resolver-config "" -query-log-socket "" -verify-socket ""
+aegisd: storage: migrate: the database is at schema version 10 and this build's head is 9; the store was written by a newer release — start that release, or restore a backup taken before the upgrade
+exit=1
+```
+
+The check reads the store's own recorded version, so it protects a **forward** step only: a build
+that predates the check has nothing to refuse it, which is why the rollback route is the copy taken
+before the upgrade. `docs/runbooks/retention.md`, "Upgrading from an earlier release", carries the
+full procedure and what a downgrade does and does not get.
+
+To reproduce the refusal without waiting for a later release, take a copy of a store, bump the
+recorded version, and start this build against the copy:
+
+```
+$ aegisctl store backup --db /srv/aegis/aegis.db --to /srv/aegis/copy.db
+$ sqlite3 /srv/aegis/copy.db "UPDATE goose_db_version SET version_id=10 WHERE version_id=9;"
+```
+
+## 2026-12-09 — `sha-53b876e…` and later: the store gains retention tables (schema 9)
+
+Schema head 9 adds the two tables a retention pass writes — the durable anchors a pruned audit chain
+is verified from, and the record of each pass — and a `retention` object to `GET /api/v1/status`.
+The step is applied by `aegisd` on start, before it serves, and needs no separate command.
+
+```
+$ docker run -d --name aegis --network host --user "$(id -u):$(id -g)" -v /srv/aegis:/state \
+    ghcr.io/nextgridit-team/aegis-dns-management@sha256:f7059e6045c00df1a14de435b49cb210e652c02d852c6a5fe25117cbd91417dd \
+    -addr 127.0.0.1:8080 -db /state/aegis.db -snapshot-dir /state/snap \
+    -token-pepper '…' -resolver-config "" -query-log-socket "" -verify-socket ""
+$ docker logs aegis 2>&1 | grep -E '"msg":"(OK   00009|goose: successfully)'
+{"time":"2026-12-10T20:31:39.352194414Z","level":"INFO","msg":"OK   00009_retention.sql (5.6ms)"}
+{"time":"2026-12-10T20:31:39.352201818Z","level":"INFO","msg":"goose: successfully migrated database to version: 9"}
+$ curl -s http://127.0.0.1:8080/readyz
+{"status":"ready","checks":{"generation_loadable":"ok: generation 1","store_migrated":"ok: schema 9","token_issuable":"ok"}}
+$ curl -s -H "Authorization: Bearer ***" http://127.0.0.1:8080/api/v1/status \
+    | python3 -c 'import json,sys;print(json.dumps(json.load(sys.stdin)["retention"]["policy"]))'
+{"query_window": 2592000000000000, "audit_window": 0, "sweep_interval": 300000000000, "batch_size": 1000, "audit_pruned": false}
+$ docker rm -f aegis
+```
+
+`audit_window: 0` is the default and it means "never prune the audit log"; a window is a deletion,
+so set it deliberately. `docs/runbooks/retention.md` is the operator runbook for both windows.
+
+## 2026-12-09 — `sha-53b876e…` and later: a backup is written private, and a bad copy fails the check
+
+Two defects in the backup path, both of which failed silently:
+
+**The copy inherited the process umask.** A copy carries every credential digest and the whole audit
+chain; at the common `022` umask it landed `0644`. It is now created `0600` regardless of umask.
+
+```
+$ aegisctl store backup --db /srv/aegis/aegis.db --to /srv/aegis/pre-upgrade.db
+{"db":"/srv/aegis/aegis.db","backup":"/srv/aegis/pre-upgrade.db","bytes":180224}
+$ stat -c '%A %s %n' /srv/aegis/pre-upgrade.db
+-rw------- 180224 /srv/aegis/pre-upgrade.db
+```
+
+**`store check` exited 0 on a copy it had just called unusable.** The documented idiom
+`aegisctl store check && aegisctl store restore` therefore continued past a bad copy and restored
+from it. A verdict that is not `ok` now exits 5.
+
+```
+$ aegisctl store check --db /srv/aegis/pre-upgrade.db
+{"db":"/srv/aegis/pre-upgrade.db","integrity":"ok","tokens":1,"policies":0,"queries":0,"audit":2}
+$ aegisctl store check --db /srv/aegis/torn.db
+{"code":"store_failed","detail":"storage: ping /srv/aegis/torn.db: database disk image is malformed (11)","ok":false}
+aegisctl: storage: ping /srv/aegis/torn.db: database disk image is malformed (11)
+exit=5
+```
+
+## 2026-12-09 — `sha-53b876e…` and later: a policy scoped to a rule no client binding produces is refused at create
+
+**Before:** a create whose rules named a client scope the compiler could not honour was stored, and
+every publish after it failed to compile — one accepted request wedged the whole policy plane.
+
+**Now:** the create is refused before the write, and the refusal names the scope.
+
+```
+$ go test -count=1 -run 'TestADisjointRuleScopeIsRefusedBeforeTheWrite|TestAnUnknownRuleTagIsRefusedBeforeTheWrite' ./internal/app -v
+=== RUN   TestADisjointRuleScopeIsRefusedBeforeTheWrite
+--- PASS: TestADisjointRuleScopeIsRefusedBeforeTheWrite (0.14s)
+=== RUN   TestAnUnknownRuleTagIsRefusedBeforeTheWrite
+--- PASS: TestAnUnknownRuleTagIsRefusedBeforeTheWrite (0.15s)
+PASS
+ok  	github.com/nextgridit-team/aegis-dns/internal/app	0.293s
+```
+
+The client-scope boundary this enforces — a rule can only be scoped to a tag the resolver's
+`clients[]` actually produces — is described in `docs/runbooks/agent-incident-response.md`.
+
+## How this file is kept
+
+An entry is added when a change alters something an operator can observe from outside the process:
+a start-up refusal, a log line, an API object, a file mode, an exit status, an answer. Changes to
+internal tooling and to prose appear here only where they change a message an operator reads. Each
+entry carries the command that shows the behaviour and the output that command produced on the tree
+it was written from; where a figure will differ on another host (a byte count, a duration) the entry
+says so instead of presenting it as a constant.

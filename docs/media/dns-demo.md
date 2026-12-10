@@ -9,7 +9,7 @@ The 20-second walkthrough narrated by Lenore reproduces terminal output captured
 | 10–15 s | Repeat the permitted query over TCP. | `NOERROR` and the same A record. |
 | 15–20 s | Repeat the blocked query over TCP. | `NXDOMAIN`. |
 
-[Run the same checks locally](../../README.md#try-the-resolver).
+[Run the same checks locally](../../README.md#quick-start).
 
 ## Spoken narration
 
