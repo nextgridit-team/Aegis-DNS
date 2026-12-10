@@ -195,6 +195,12 @@ func stripOPT(extra []mdns.RR) []mdns.RR {
 // result. A cache hit is not an upstream answer, so Upstream stays empty.
 func (s *Server) answer(ctx context.Context, req, resp *mdns.Msg, ev *QueryEvent, in policy.MatchInput) {
 	key := cacheKey{name: in.QName, qtype: in.QType, qclass: in.QClass, do: in.DO}
+	// The view is part of the key: a name routed to the internal server for one client
+	// and to the public resolver for another has two correct answers, and an entry
+	// stored under the name alone would hand whichever arrived first to both.
+	if vs, ok := s.ex.(ViewSelector); ok {
+		key.view = vs.CacheView(req, in.ClientTag)
+	}
 
 	// The cache pointer is swapped on reload (D25(a)), so it is read once per query.
 	cache := s.cache.Load()

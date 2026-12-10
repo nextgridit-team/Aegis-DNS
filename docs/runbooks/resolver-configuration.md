@@ -302,6 +302,44 @@ either process. Restarting `aegisd` does not interrupt resolution — it is not 
 Restarting the resolver costs up to `drain_timeout` of in-flight queries and empties the cache. After either, confirm from
 the `serving` line that the generation is the one you expect.
 
+## Publishing the resolver on another port
+
+The resolver listens on 53 inside its container, from the `listeners` in `resolver.json`; the published port is the host
+side of the mapping. In `docker-compose.yml` that is all `AEGIS_DNS_PORT` does — it fills in the host half of
+`"${AEGIS_DNS_PORT:-53}:53/udp"` — and it is never passed into the container.
+
+Passing it in is refused. Every `AEGIS_`-prefixed variable is treated as an override of a config field, and a variable
+that names no such field fails start-up rather than being ignored, so the container stops before it answers anything:
+
+```
+$ docker run --rm -e AEGIS_DNS_PORT=5353 \
+    ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966 \
+    -config /etc/aegis/resolver.json
+aegis-dns: config: invalid AEGIS_DNS_PORT "5353": names no overridable field in the schema
+exit=1
+```
+
+The port belongs to the publish side, so move it there and leave the container's environment alone:
+
+```
+$ docker run -d --name aegis -p 127.0.0.1:25353:53/udp -p 127.0.0.1:25353:53/tcp \
+    ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966 \
+    -config /etc/aegis/resolver.json
+$ docker logs aegis 2>&1 | grep -o '"msg":"serving".*"listeners":"[^"]*"'
+"msg":"serving","instance":"65aa48b0667a","generation":0,"ready":true,"published":true,"listeners":"[[::]:53 [::]:53]"
+$ dig +short @127.0.0.1 -p 25353 example.com A
+104.20.23.154
+172.66.147.243
+```
+
+The listener is still 53 in both lines; what changed is the port the host answers on. The instance id, the order of
+those two addresses and the addresses themselves belong to that one capture of a public zone.
+
+The container-side port is not an environment variable at all: it is the `listeners` list in `resolver.json`, and the
+shipped file binds 53. Changing it there means the mapping's container half has to follow — `-p 5353:5353` for a file
+that listens on 5353 — and the read-only state mount, the `NET_BIND_SERVICE` capability and the compose file's own
+`53` half all assume the shipped value.
+
 ## Known limitations of this release
 
 **Large answers arrive complete only over TCP.** A UDP answer that does not fit is cut before it goes on the wire: the

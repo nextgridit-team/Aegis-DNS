@@ -16,6 +16,8 @@ your output disagree, this tree is the authority.
 
 GitHub Actions builds the resolver and management images from tested changes on `main`. Use matching `sha-<full-commit>` tags to deploy a pair. The `latest` tags follow passing main builds. With the deployment configuration and credentials prepared, set `AEGIS_IMAGE_PREFIX=ghcr.io/nextgridit-team/` and `AEGIS_TAG=sha-<full-commit>`, then run `docker compose pull` and `docker compose up -d --no-build`. The local demo below builds its own isolated fixture.
 
+To move the resolver off 53 on the host, set `AEGIS_DNS_PORT` for `docker compose`, which uses it for the host half of the port mapping, and keep it out of the container's environment: there the resolver refuses it at start-up. [Publishing the resolver on another port](docs/runbooks/resolver-configuration.md#publishing-the-resolver-on-another-port) has both commands and their output.
+
 ## Quick start
 
 You need Docker with Compose and `dig`. The example binds `127.0.0.1`, so it cannot answer queries
@@ -94,9 +96,15 @@ second principal; the audit chain over the window verifies intact; a reversal re
 
 Not proven, and not implied: no latency or throughput claim (nothing here is benchmarked), no
 independent security review, no load test beyond the synthetic fixtures, no multi-node or HA
-behaviour, no upgrade path from an earlier dataset, and no real-upstream behaviour beyond the stub
-the example ships. Treat this as a working demonstration of the enforcement and audit design, not
-as a production sign-off.
+behaviour, and no real-upstream behaviour beyond the stub the example ships. Treat this as a working
+demonstration of the enforcement and audit design, not as a production sign-off.
+
+An upgrade is a procedure rather than a promise, and it is shipped: the management plane applies the
+schema step when it starts against an existing database on the same volume, refuses a store written
+by a newer release instead of serving it, and the only rollback is the copy taken before the upgrade.
+Take the copy first — `aegisctl store backup` — then follow
+[Upgrading from an earlier release](docs/runbooks/retention.md#upgrading-from-an-earlier-release).
+What a newer release adds to an existing store is in [RELEASE-NOTES.md](RELEASE-NOTES.md).
 
 ## Watch the walkthrough
 

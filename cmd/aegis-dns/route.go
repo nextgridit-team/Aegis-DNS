@@ -39,12 +39,13 @@ var errNoRoute = errors.New("dns: no route covers this client tag and name")
 type router struct {
 	mu     sync.RWMutex
 	pools  map[string]*dns.Pool
-	order  []string       // every enabled upstream, in configured order
-	routes []config.Route // first match wins, tag scope first
+	addrs  map[string]string // upstream name -> host:port, for the cache view key
+	order  []string          // every enabled upstream, in configured order
+	routes []config.Route    // first match wins, tag scope first
 }
 
 func newRouter(cfg config.Config) (*router, error) {
-	r := &router{pools: map[string]*dns.Pool{}, routes: cfg.Routes}
+	r := &router{pools: map[string]*dns.Pool{}, addrs: map[string]string{}, routes: cfg.Routes}
 	for _, u := range cfg.Upstreams {
 		if !u.Enabled {
 			continue
@@ -54,6 +55,7 @@ func newRouter(cfg config.Config) (*router, error) {
 			return nil, fmt.Errorf("upstream %q: %w", u.Name, err)
 		}
 		r.pools[u.Name] = pool
+		r.addrs[u.Name] = u.Address
 		r.order = append(r.order, u.Name)
 	}
 	if len(r.order) == 0 {
@@ -71,9 +73,37 @@ func (r *router) Rebuild(cfg config.Config) error {
 		return err
 	}
 	r.mu.Lock()
-	r.pools, r.order, r.routes = next.pools, next.order, next.routes
+	r.pools, r.addrs, r.order, r.routes = next.pools, next.addrs, next.order, next.routes
 	r.mu.Unlock()
 	return nil
+}
+
+// CacheView implements dns.ViewSelector: it names the upstream set this question and
+// client tag would reach, so the answer cache can keep one entry per view rather than
+// one per name. It answers from the same route table Exchange uses, so the two cannot
+// disagree about which view a cached answer belongs to.
+//
+// The addresses, not the upstream names, are in the key: a reload that repoints a name
+// at a different server is a different view, and an entry cached against the old
+// address must not be served under it.
+func (r *router) CacheView(req *mdns.Msg, tag string) string {
+	r.mu.RLock()
+	order, routes, addrs := r.order, r.routes, r.addrs
+	r.mu.RUnlock()
+	upstreams, covered := candidates(routes, order, req, tag)
+	if !covered {
+		return "no-route"
+	}
+	var b strings.Builder
+	for i, name := range upstreams {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(name)
+		b.WriteByte('=')
+		b.WriteString(addrs[name])
+	}
+	return b.String()
 }
 
 func (r *router) Exchange(ctx context.Context, req *mdns.Msg, proto dns.Protocol, tag string) (*mdns.Msg, string, error) {
