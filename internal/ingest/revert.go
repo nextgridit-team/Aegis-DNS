@@ -179,16 +179,52 @@ func (c *Compiler) RulesAt(ctx context.Context, generation uint64) ([]policy.Rul
 	return file.Set.Rules, nil
 }
 
-// LatestGeneration reports the highest generation present in the snapshot directory.
+// LatestGeneration reports the highest generation present in the snapshot directory that can
+// still be read.
+//
+// The newest file is not automatically the live generation: a publisher that is interrupted
+// between create and write leaves a truncated candidate, and the resolver refuses it while
+// continuing to serve the generation before it. Reporting the refused candidate - or worse,
+// failing with its decode error - would take the status endpoint down at the moment an
+// operator needs it to say what is still being enforced. So a candidate that does not decode
+// is skipped and the newest readable one is reported; the caller still gets the decode error
+// of the newest candidate when nothing in the directory decodes.
 func (c *Compiler) LatestGeneration(ctx context.Context) (GenerationInfo, error) {
-	gen, err := nextGeneration(c.dir)
+	entries, err := os.ReadDir(c.dir)
 	if err != nil {
-		return GenerationInfo{}, err
+		if os.IsNotExist(err) {
+			return GenerationInfo{}, nil
+		}
+		return GenerationInfo{}, fmt.Errorf("ingest: read snapshot dir: %w", err)
 	}
-	if gen == 0 {
+	gens := make([]uint64, 0, len(entries))
+	for _, e := range entries {
+		m := snapshotName.FindStringSubmatch(e.Name())
+		if m == nil {
+			continue
+		}
+		n, err := strconv.ParseUint(m[1], 10, 64)
+		if err != nil {
+			continue
+		}
+		gens = append(gens, n)
+	}
+	if len(gens) == 0 {
 		return GenerationInfo{}, nil
 	}
-	return c.Generation(ctx, gen)
+	sort.Slice(gens, func(i, j int) bool { return gens[i] > gens[j] })
+
+	var newestErr error
+	for _, gen := range gens {
+		info, err := c.Generation(ctx, gen)
+		if err == nil {
+			return info, nil
+		}
+		if newestErr == nil {
+			newestErr = err
+		}
+	}
+	return GenerationInfo{}, newestErr
 }
 
 // SnapshotDir reports the directory this compiler publishes into, so the API can render it

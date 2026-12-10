@@ -269,9 +269,21 @@ the reason:
     aegisd: retention: the audit window 1m0s must be at least the query window 720h0m0s (-retention-audit-window): the audit log records the queries whose retention it outlives
 
 **Reversal:** `docker compose down` stops the passes, and the next start without the variables
-returns to the shipped windows. Rows a prune already removed are gone — a window is a deletion,
-not a filter — so take a copy of the database before lowering a window on a deployment whose
-history matters.
+returns to the shipped windows. Rows a prune already removed are gone from the table and from
+every surface that reads it — a window is a deletion, not a filter — so take a copy of the
+database before lowering a window on a deployment whose history matters.
+
+Gone from the table is not the same as gone from the disk. A prune deletes rows; it does not
+rewrite the files that held them. The names it removed can still be read from `aegis.db-wal`
+until a checkpoint resets the write-ahead log, and from freed pages in `aegis.db` until something
+reuses them. If the point of the window is that a name must not be recoverable from the volume, a
+window alone does not achieve it, and neither does a purge: `aegisctl store purge-credentials --db
+PATH` empties the credential table and checkpoints, but a checkpoint folds the log into the same
+file rather than rewriting it, so the database it leaves behind still holds the removed pages. The
+command that produces a file without them is `aegisctl store backup --db PATH --to FILE`: it
+checkpoints and then writes the copy with `VACUUM INTO`, so the copy carries none of the rows the
+table no longer has, and the copy is what you keep. Any reader who can open the original volume — a
+backup, a snapshot, an operator with `docker cp` — can read what the table no longer returns.
 
 ## When a pass reports a failure
 
