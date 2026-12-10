@@ -152,6 +152,11 @@ func run() error {
 
 	logClientIdentity(logger, cfg, engine, st)
 
+	// The heartbeat is the only live report of the data plane's counters: shed and dropped
+	// numbers otherwise appear once, on the line written when the process exits.
+	go heartbeat(ctx, func() time.Duration { return rtc.current().Limits.HeartbeatInterval },
+		func(c context.Context) dataCounters { return collectCounters(c, engine, servers) }, logger)
+
 	runErr := supervise(ctx, rtc, engine, rt, servers, box, gate, logger)
 	logVerification(logger, verifier, cfg.DNS.VerifySocket)
 	return runErr
@@ -252,6 +257,68 @@ func (r *runtime) swap(c config.Config) {
 // the swap see the same generation.
 type reloadGate struct{ mu sync.Mutex }
 
+// dataCounters is what the data plane reports about itself. The heartbeat and the stop
+// line carry the same fields, so a reader of either sees one shape.
+//
+// Every bound in limits maps to one of these numbers, which is the point: a bound whose
+// counter appears only on the line written when the process exits cannot be watched while
+// the process is still shedding.
+type dataCounters struct {
+	inflight     int
+	shed         uint64
+	tcpRetries   uint64
+	unbound      uint64
+	routeMisses  uint64
+	eventDropped uint64
+}
+
+// collectCounters reads the live numbers. In-flight comes from the listeners because the
+// engine does not own the semaphore; everything else comes from the engine's status, so
+// the heartbeat and the management plane cannot disagree about them.
+func collectCounters(ctx context.Context, engine *dns.Engine, servers []*dns.Server) dataCounters {
+	var c dataCounters
+	for _, srv := range servers {
+		c.inflight += srv.Inflight()
+		c.shed += srv.Shed()
+		c.tcpRetries += srv.TCPRetries()
+		c.unbound += srv.Unbound()
+		c.routeMisses += srv.RouteMisses()
+	}
+	if st, err := engine.Status(ctx); err == nil {
+		c.eventDropped = st.DroppedEvents
+	}
+	return c
+}
+
+// log writes the counters under one message, followed by any extra fields.
+func (c dataCounters) log(logger *slog.Logger, msg string, extra ...any) {
+	args := []any{"inflight", c.inflight, "inflight_shed", c.shed, "tcp_retries", c.tcpRetries,
+		"unbound_queries", c.unbound, "route_misses", c.routeMisses, "event_dropped", c.eventDropped}
+	logger.Info(msg, append(args, extra...)...)
+}
+
+// heartbeat publishes those counters once per limits.heartbeat_interval. The interval is
+// read on every beat, so a SIGHUP that changes it takes effect without a restart.
+//
+// It is the live half of the answer to "is this host shedding queries?": the stop line
+// says the same thing once, at the only moment an operator is no longer watching.
+func heartbeat(ctx context.Context, interval func() time.Duration, sample func(context.Context) dataCounters, logger *slog.Logger) {
+	for {
+		d := interval()
+		if d <= 0 {
+			d = time.Second
+		}
+		t := time.NewTimer(d)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+			sample(ctx).log(logger, "heartbeat")
+		}
+	}
+}
+
 // supervise owns the signal loop: SIGTERM/SIGINT drain within limits.drain_timeout and
 // return cleanly; SIGHUP re-reads the config file.
 func supervise(ctx context.Context, rt *runtime, engine *dns.Engine, r *router, servers []*dns.Server, box *tickbox, gate *reloadGate, logger *slog.Logger) error {
@@ -282,21 +349,10 @@ func supervise(ctx context.Context, rt *runtime, engine *dns.Engine, r *router, 
 					"drain_timeout", cfg.Limits.DrainTimeout.String())
 				return errDrainOverrun
 			}
-			var shed, retries, unbound, misses uint64
-			for _, srv := range servers {
-				shed += srv.Shed()
-				retries += srv.TCPRetries()
-				unbound += srv.Unbound()
-				misses += srv.RouteMisses()
-			}
 			// event_dropped is reported on every stop (D51): a sink that drops is allowed,
-			// a sink that drops silently is not.
-			eventDropped := uint64(0)
-			if st, err := engine.Status(context.Background()); err == nil {
-				eventDropped = st.DroppedEvents
-			}
-			logger.Info("stopped", "inflight_shed", shed, "tcp_retries", retries,
-				"unbound_queries", unbound, "route_misses", misses, "event_dropped", eventDropped)
+			// a sink that drops silently is not. The heartbeat carries the same numbers
+			// while the process is still running.
+			collectCounters(context.Background(), engine, servers).log(logger, "stopped")
 			return nil
 
 		case <-hup:
