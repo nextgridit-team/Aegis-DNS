@@ -26,13 +26,13 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.74` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| REST and MCP contract | `1.0.76` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
 | store schema | head `9` | `ls internal/storage/migrations \| tail -1` prints `00009_retention.sql`; a running instance reports `"store_migrated":"ok: schema 9"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.74
+1.0.76
 $ ls internal/storage/migrations | tail -1
 00009_retention.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
@@ -40,6 +40,34 @@ $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.imag
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
 
+## 2026-12-22 — which clients contacted a domain (this tree; in no published image)
+
+**Before:** the query log answered how much traffic a window held (`GET /api/v1/stats`) and what
+one query was (`GET /api/v1/queries/{id}`), but the question an operator asks when a name looks
+suspicious — *which of my clients is talking to it?* — had no endpoint: the answer had to be
+assembled by pulling raw query pages and grouping them by hand.
+
+**Now:** `GET /api/v1/domains/{domain}/clients` answers it in one read. The domain is matched
+exactly by default; `?subdomains=true` widens it to subdomains at label boundaries
+(`a.example.com` counts for `example.com`, `notexample.com` does not). The answer lists each
+client's query count, allowed/blocked split, first and last contact in the window (default 15m,
+clamped to `[1m, 24h]`), most recent activity first, capped at 200 clients with a `truncated`
+flag. The same read is the MCP tool `queries.domain_clients`. A domain with no traffic is an
+empty list, not a 404; a domain that cannot be a domain is a 422 naming the field.
+
+```
+$ git show 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad:internal/api/routes.go | grep -c 'domains/{domain}/clients'
+0
+$ go test -count=1 -run TestDomainClients ./internal/api ./internal/app ./internal/mcp
+ok  	github.com/nextgridit-team/aegis-dns/internal/api\t4.275s
+ok  	github.com/nextgridit-team/aegis-dns/internal/app\t5.957s
+ok  	github.com/nextgridit-team/aegis-dns/internal/mcp\t1.923s
+```
+
+The three suites are the demonstration: the app suite proves the aggregation (label boundary,
+window clamp, 200-client cap, truncation flag, normalization), the api suite pins the wire shape
+over the real router, and the mcp suite proves the tool returns the service's answer rather than
+recomputing it.
 ## 2026-12-22 — monitor-mode policies stop blocking (this tree; in no published image)
 
 **Before:** a monitor-mode policy blocked the names its rules matched. Nothing between

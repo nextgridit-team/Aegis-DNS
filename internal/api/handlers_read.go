@@ -103,6 +103,39 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, stats)
 }
 
+// handleDomainClients is GET /api/v1/domains/{domain}/clients: which clients contacted the
+// domain inside the window, newest activity first. The aggregation lives in
+// app.QueryService.DomainClients, so this handler decodes the path parameter and the two
+// query parameters and encodes the answer and does nothing else — MCP reads the same method,
+// so the two faces cannot disagree.
+//
+// The domain is normalized and validated in the service layer, so a path parameter this
+// handler never inspects cannot smuggle a second spelling into the answer. An unknown query
+// parameter is ignored here as on every other route (a query string is a bag of hints);
+// `subdomains` is true only when spelled true, and any other spelling counts as false. A
+// syntactically impossible domain is a 422 naming the field, not a 404: the domain is a
+// filter, not a resource, and "no traffic" is a 200 with an empty list.
+func (s *Server) handleDomainClients(w http.ResponseWriter, r *http.Request) {
+	f := app.DomainClientsFilter{Domain: r.PathValue("domain")}
+	if v := r.URL.Query().Get("subdomains"); v == "true" {
+		f.Subdomains = true
+	}
+	if v := r.URL.Query().Get("window"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			writeProblem(w, r, app.Invalid("window", "must be a Go duration such as 15m or 1h"))
+			return
+		}
+		f.Window = d
+	}
+	answer, err := s.Services.Queries.DomainClients(r.Context(), f)
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, answer)
+}
+
 func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 	f := audit.Filter{
 		ActorID:    r.URL.Query().Get("actor_id"),

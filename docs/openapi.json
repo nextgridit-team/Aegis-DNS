@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Aegis DNS management API",
-    "version": "1.0.74",
+    "version": "1.0.76",
     "description": "The REST face of the single app.Services layer (ADR-0003, D68(a)). Every route here has exactly one service method behind it, and MCP exposes the same methods."
   },
   "servers": [
@@ -1422,7 +1422,87 @@
           }
         }
       },
-      "ObservedAnswer": {
+      "DomainClient": {
+      "type": "object",
+      "required": [
+        "client_id",
+        "client_tag",
+        "first_seen",
+        "last_seen",
+        "queries",
+        "allowed",
+        "blocked"
+      ],
+      "properties": {
+        "client_id": {
+          "type": "string",
+          "description": "The client that issued the queries, as the query log recorded it. Queries from sources no binding matched all carry the empty client_id, so they answer as one client under that empty id."
+        },
+        "client_tag": {
+          "type": "string",
+          "description": "The tag on this client's most recent query for the domain in the window - a binding renamed mid-incident answers with the name it presented last. Empty when the log recorded none."
+        },
+        "first_seen": {
+          "type": "string",
+          "format": "date-time",
+          "description": "The client's first query for the domain inside the window."
+        },
+        "last_seen": {
+          "type": "string",
+          "format": "date-time",
+          "description": "The client's most recent query for the domain inside the window."
+        },
+        "queries": {
+          "type": "integer",
+          "description": "Queries this client issued for the domain in the window, allowed and blocked together."
+        },
+        "allowed": {
+          "type": "integer",
+          "description": "Queries answered without a blocking verdict."
+        },
+        "blocked": {
+          "type": "integer",
+          "description": "Queries answered with a blocking verdict: block, nxdomain or refused."
+        }
+      }
+    },
+    "DomainClients": {
+      "type": "object",
+      "required": [
+        "domain",
+        "include_subdomains",
+        "window_seconds",
+        "truncated",
+        "clients"
+      ],
+      "properties": {
+        "domain": {
+          "type": "string",
+          "description": "The domain the answer is for, lowercased and without a trailing dot, as it was matched."
+        },
+        "include_subdomains": {
+          "type": "boolean",
+          "description": "Whether the match was widened to subdomains at label boundaries."
+        },
+        "window_seconds": {
+          "type": "integer",
+          "description": "The window actually used, after defaulting (15m) and clamping to [1m, 24h]."
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "True when more clients contacted the domain than the answer carries; the answer holds the 200 most recently active."
+        },
+        "clients": {
+          "type": "array",
+          "maxItems": 200,
+          "description": "Clients that contacted the domain, most recent activity first, then client id ascending.",
+          "items": {
+            "$ref": "#/components/schemas/DomainClient"
+          }
+        }
+      }
+    },
+    "ObservedAnswer": {
         "type": "object",
         "required": [
           "rcode"
@@ -3888,6 +3968,81 @@
             "in": "query",
             "required": false,
             "description": "Probe as this client tag. Omit to probe every tag the policy's client_ids resolve to, then each tag a rule declares for itself; the unscoped question is asked only when neither names a tag.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/domains/{domain}/clients": {
+      "get": {
+        "operationId": "getDomainClients",
+        "summary": "List the clients that contacted a domain in a window, newest activity first",
+        "tags": [
+          "queries"
+        ],
+        "responses": {
+          "200": {
+            "description": "Per-client activity for the domain, most recent contact first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DomainClients"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid domain or window",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "domain",
+            "in": "path",
+            "required": true,
+            "description": "The domain to answer for, matched exactly (case- and trailing-dot-insensitive).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "subdomains",
+            "in": "query",
+            "required": false,
+            "description": "Widen the match to subdomains at label boundaries: a.example.com counts for example.com; notexample.com does not. True only when spelled true; any other spelling counts as false.",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "window",
+            "in": "query",
+            "required": false,
+            "description": "Window shorthand such as 15m or 1h. Defaults to 15m, clamped to [1m, 24h].",
             "schema": {
               "type": "string"
             }
