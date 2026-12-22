@@ -17,9 +17,9 @@ package detection
 // nobody can register under. The finding is about the client, so its domain is empty.
 
 import (
-	"cmp"
 	"errors"
 	"hash/maphash"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -250,23 +250,13 @@ func (d *DGA) failed(r Record, label, domain string) (Candidate, bool) {
 
 // dgaMeasure is what one client's history adds up to inside the window.
 type dgaMeasure struct {
-	failed, existing int
-	unlikely         []failedName
-	any              []failedName
-	first            int64
+	failed, unlikely, existing int
+	unlikelyBits               float64
+	first                      int64
 }
 
 func (m dgaMeasure) failedPercent() float64 {
 	return 100 * float64(m.failed) / float64(m.failed+m.existing)
-}
-
-// meanBits is the evidence per unlikely name.
-func (m dgaMeasure) meanBits() float64 {
-	sum := 0.0
-	for _, n := range m.unlikely {
-		sum += float64(n.bits)
-	}
-	return sum / float64(len(m.unlikely))
 }
 
 // measure totals the names that still count and compares them with the thresholds.
@@ -275,7 +265,7 @@ func (d *DGA) measure(r Record, h *nameHistory) (Candidate, bool) {
 		return Candidate{}, false
 	}
 	m := d.total(r, h)
-	unlikely := len(m.unlikely) >= d.cfg.MinNames
+	unlikely := m.unlikely >= d.cfg.MinNames
 	run := m.failed >= d.cfg.MinFailed && m.failedPercent() >= float64(d.cfg.MinFailedPercent)
 	if !unlikely && !run {
 		return Candidate{}, false
@@ -292,15 +282,15 @@ func (d *DGA) measure(r Record, h *nameHistory) (Candidate, bool) {
 	if unlikely {
 		c.Severity, c.Confidence = "medium", "medium"
 		c.Evidence = append(c.Evidence,
-			Evidence{Metric: "unlikely_failed_names", Value: float64(len(m.unlikely)), Threshold: float64(d.cfg.MinNames), Comparator: ">=", Examples: newestNames(m.unlikely)},
-			Evidence{Metric: "mean_generated_text_bits", Value: m.meanBits(), Threshold: float64(d.cfg.MinBits), Comparator: ">="})
+			Evidence{Metric: "unlikely_failed_names", Value: float64(m.unlikely), Threshold: float64(d.cfg.MinNames), Comparator: ">=", Examples: d.newestNames(r.At, h, d.cfg.MinBits)},
+			Evidence{Metric: "mean_generated_text_bits", Value: m.unlikelyBits / float64(m.unlikely), Threshold: float64(d.cfg.MinBits), Comparator: ">="})
 	}
 	if run {
 		c.Evidence = append(c.Evidence,
-			Evidence{Metric: "failed_names", Value: float64(m.failed), Threshold: float64(d.cfg.MinFailed), Comparator: ">=", Examples: newestNames(m.any)},
+			Evidence{Metric: "failed_names", Value: float64(m.failed), Threshold: float64(d.cfg.MinFailed), Comparator: ">=", Examples: d.newestNames(r.At, h, math.MinInt)},
 			Evidence{Metric: "failed_percent", Value: m.failedPercent(), Threshold: float64(d.cfg.MinFailedPercent), Comparator: ">="})
 	}
-	if run && len(m.unlikely) >= dgaHighBand*d.cfg.MinNames {
+	if run && m.unlikely >= dgaHighBand*d.cfg.MinNames {
 		c.Severity, c.Confidence = "high", "high"
 	}
 	return c, true
@@ -310,14 +300,14 @@ func (d *DGA) measure(r Record, h *nameHistory) (Candidate, bool) {
 func (d *DGA) total(r Record, h *nameHistory) dgaMeasure {
 	m := dgaMeasure{first: r.At.UnixNano()}
 	for _, n := range h.failed {
-		if since(r.At, n.last) > d.cfg.Window || d.resolvedRecently(r.At, n.domain) {
+		if !d.counts(r.At, n) {
 			continue
 		}
 		m.failed++
-		m.any = append(m.any, n)
 		m.first = min(m.first, n.first)
 		if n.bits >= float32(d.cfg.MinBits) {
-			m.unlikely = append(m.unlikely, n)
+			m.unlikely++
+			m.unlikelyBits += float64(n.bits)
 		}
 	}
 	for _, n := range h.exists {
@@ -328,20 +318,36 @@ func (d *DGA) total(r Record, h *nameHistory) dgaMeasure {
 	return m
 }
 
-// resolvedRecently reports whether anyone in the deployment got an answer for the domain.
-func (d *DGA) resolvedRecently(at time.Time, domain string) bool {
-	last, ok := d.resolved.peek(domain)
-	return ok && since(at, last) <= d.cfg.Window
+// counts reports whether a failed name is inside the window and has not resolved for anyone in
+// the deployment since the window began.
+func (d *DGA) counts(at time.Time, n failedName) bool {
+	if since(at, n.last) > d.cfg.Window {
+		return false
+	}
+	resolved, ok := d.resolved.peek(n.domain)
+	return !ok || since(at, resolved) > d.cfg.Window
 }
 
-// newestNames quotes the most recently asked names, newest first.
-func newestNames(names []failedName) []string {
-	sorted := slices.SortedStableFunc(slices.Values(names), func(a, b failedName) int {
-		return cmp.Compare(b.last, a.last)
-	})
-	var out []string
-	for _, n := range sorted[:min(len(sorted), exampleLabels)] {
-		out = append(out, n.domain)
+// newestNames quotes the names with at least minBits that were asked most recently, newest
+// first.
+func (d *DGA) newestNames(at time.Time, h *nameHistory, minBits int) []string {
+	out := make([]string, 0, exampleLabels)
+	taken := [exampleLabels]int{-1, -1, -1}
+	for len(out) < exampleLabels {
+		best := -1
+		for i, n := range h.failed {
+			if float64(n.bits) < float64(minBits) || slices.Contains(taken[:], i) {
+				continue
+			}
+			if (best < 0 || n.last > h.failed[best].last) && d.counts(at, n) {
+				best = i
+			}
+		}
+		if best < 0 {
+			break
+		}
+		taken[len(out)] = best
+		out = append(out, h.failed[best].domain)
 	}
 	return out
 }

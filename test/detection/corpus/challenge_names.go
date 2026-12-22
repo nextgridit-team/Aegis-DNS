@@ -21,13 +21,10 @@ var plainWords = []string{"garden", "winter", "silver", "market", "window", "tra
 	"doctor", "summer", "animal", "yellow", "forest", "minute", "report", "strong", "future", "circle",
 	"dinner", "mountain", "office", "single", "pencil", "music", "family", "answer", "island", "member"}
 
-// plainName joins n ordinary words under a reserved suffix.
-func plainName(rng *rand.Rand, n int) string {
-	var b strings.Builder
-	for range n {
-		_, _ = b.WriteString(plainWords[rng.Intn(len(plainWords))])
-	}
-	return b.String() + []string{".example.", ".test."}[rng.Intn(2)]
+// plainName joins two ordinary words under a reserved suffix.
+func plainName(rng *rand.Rand) string {
+	first, second := plainWords[rng.Intn(len(plainWords))], plainWords[rng.Intn(len(plainWords))]
+	return first + second + []string{".example.", ".test."}[rng.Intn(2)]
 }
 
 // syllables returns n consonant-vowel pairs.
@@ -43,7 +40,7 @@ func syllables(rng *rand.Rand, n int) string {
 func emitDGAWords(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
 	// Two dictionary words a name, almost none registered, beside ordinary browsing.
 	run := records(spread(rng, start, span, 110, func(i int) query {
-		q := query{name: plainName(rng, 2), qtype: typeA, rcode: rcodeNXDomain}
+		q := query{name: plainName(rng), qtype: typeA, rcode: rcodeNXDomain}
 		if i%25 == 0 {
 			q.rcode = 0
 		}
@@ -82,7 +79,7 @@ func emitDGASyllables(rng *rand.Rand, start time.Time, span time.Duration) []det
 func emitDeadLinks(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
 	// A link checker walking old pages: one domain in four is gone.
 	return records(spread(rng, start, span, 160, func(i int) query {
-		q := query{name: "www." + plainName(rng, 2), qtype: typeA}
+		q := query{name: "www." + plainName(rng), qtype: typeA}
 		if i%4 == 0 {
 			q.rcode = rcodeNXDomain
 		}
@@ -94,7 +91,7 @@ func emitMailSenders(rng *rand.Rand, start time.Time, span time.Duration) []dete
 	// A mail server checking sender domains. A third do not exist, and some of those are
 	// the random names junk mail is sent from.
 	return records(spread(rng, start, span, 150, func(i int) query {
-		q := query{name: plainName(rng, 2), qtype: typeMX}
+		q := query{name: plainName(rng), qtype: typeMX}
 		if i%3 == 0 {
 			q.rcode = rcodeNXDomain
 		}
@@ -108,7 +105,7 @@ func emitMailSenders(rng *rand.Rand, start time.Time, span time.Duration) []dete
 func emitTypingErrors(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
 	// Ordinary browsing with a dozen mistyped names: a letter dropped or doubled.
 	wrong := records(spread(rng, start, span, 12, func(i int) query {
-		name := plainName(rng, 2)
+		name := plainName(rng)
 		at := 1 + rng.Intn(8)
 		if i%2 == 0 {
 			name = name[:at] + name[at+1:]
@@ -131,7 +128,7 @@ func emitSearchSuffix(rng *rand.Rand, start time.Time, span time.Duration) []det
 	// A stub resolver appending its search domain to everything, and a browser probing
 	// for answer rewriting with random single labels.
 	return records(spread(rng, start, span, 120, func(i int) query {
-		name := "www." + plainName(rng, 2) + "branch-office.example."
+		name := "www." + plainName(rng) + "branch-office.example."
 		switch i % 10 {
 		case 0:
 			name = label(rng, 10) + ".branch-office.example."
