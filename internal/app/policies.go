@@ -188,6 +188,7 @@ func (s *policyService) PreviewPolicy(ctx context.Context, spec policy.PolicySpe
 		diffRules = nil
 	}
 	preview := policy.Preview(set, window)
+	preview.ClientCoverage = s.tagCoverage(scope)
 	preview.Diff = policy.DiffRules(current, diffRules)
 	// Storage may have cut the window before the pure preview ever saw it; either cut
 	// makes the counts lower bounds, and the response says so once for both.
@@ -390,7 +391,11 @@ func (s *policyService) CreatePolicy(ctx context.Context, spec policy.PolicySpec
 		return policy.Policy{}, Internal(err.Error())
 	}
 	if pending {
-		return s.requestApproval(ctx, p, created, now)
+		pol, aerr := s.requestApproval(ctx, p, created, now)
+		if aerr == nil {
+			s.attachClientTags(&pol, spec.ClientIDs)
+		}
+		return pol, aerr
 	}
 	// Persist the authoring object first, then ask the engine-facing compiler to publish.
 	// A busy publisher is not a lost policy: the row is stored and the next publish picks it
@@ -407,7 +412,12 @@ func (s *policyService) CreatePolicy(ctx context.Context, spec policy.PolicySpec
 		audit.OutcomeAllowed, ""); err != nil {
 		return policy.Policy{}, err
 	}
-	return toPolicy(created, s.now())
+	out, err := toPolicy(created, s.now())
+	if err != nil {
+		return policy.Policy{}, err
+	}
+	s.attachClientTags(&out, spec.ClientIDs)
+	return out, nil
 }
 
 // CreateTemporary is the respond-scope fast path: the policy expires, and the compiler
@@ -508,6 +518,7 @@ func (s *policyService) CreateTemporary(ctx context.Context, spec policy.TempPol
 	if err != nil {
 		return policy.Policy{}, Internal(err.Error())
 	}
+	s.attachClientTags(&out, spec.ClientIDs)
 	if clamped {
 		out.Enforcement.Detail = "ttl clamped to " + ttl.String()
 	}
@@ -589,7 +600,12 @@ func (s *policyService) UpdatePolicy(ctx context.Context, id string, spec policy
 		audit.OutcomeAllowed, "version "+strconv.FormatInt(updated.Version, 10)); err != nil {
 		return policy.Policy{}, err
 	}
-	return toPolicy(updated, s.now())
+	out, err := toPolicy(updated, s.now())
+	if err != nil {
+		return policy.Policy{}, err
+	}
+	s.attachClientTags(&out, spec.ClientIDs)
+	return out, nil
 }
 
 func (s *policyService) RevertPolicy(ctx context.Context, ref policy.PolicyVersionRef) (policy.Policy, error) {
@@ -1162,6 +1178,55 @@ func (s *policyService) clientScope(ids []string) ([]string, error) {
 		return nil, Invalid("client_ids", err.Error())
 	}
 	return tags, nil
+}
+
+// attachClientTags names on the response the tag each named client id resolves to. The ids
+// were resolved (and every one verified) on the way in, so this cannot fail: it repeats the
+// resolution the compiled rules will enforce, in the order the spec named the clients. The
+// reader of a create or update response sees the identity enforcement runs on — the tag, and
+// the tag-mates it carries — rather than only the ids the request spelled.
+func (s *policyService) attachClientTags(out *policy.Policy, ids []string) {
+	if len(ids) == 0 || out == nil {
+		return
+	}
+	seen := make(map[string]bool, len(ids))
+	refs := make([]policy.ClientTagRef, 0, len(ids))
+	for _, id := range ids {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		tag, ok := s.deps.Clients.TagForID(id)
+		if !ok {
+			// clientScope refused unknown ids before any write, so a miss here means the
+			// vocabulary changed under a running request: leave the entry out rather than
+			// print a tag the resolver no longer carries.
+			continue
+		}
+		refs = append(refs, policy.ClientTagRef{ClientID: id, Tag: tag})
+	}
+	out.ClientTags = refs
+}
+
+// tagCoverage lists, per tag the candidate compiles to, the clients that tag covers from the
+// client vocabulary: the shared-tag membership an approval must be judged against, whether
+// or not those clients queried anything in the replayed window. Tags are sorted (clientScope
+// sorts them); the client list per tag is capped with the true count beside it.
+func (s *policyService) tagCoverage(tags []string) []policy.TagCoverage {
+	if len(tags) == 0 {
+		return nil
+	}
+	out := make([]policy.TagCoverage, 0, len(tags))
+	for _, tag := range tags {
+		ids := s.deps.Clients.IDsForTag(tag)
+		cov := policy.TagCoverage{Tag: tag, ClientCount: len(ids)}
+		if len(ids) > policy.CoverageClientsPerTag {
+			ids = ids[:policy.CoverageClientsPerTag]
+		}
+		cov.Clients = ids
+		out = append(out, cov)
+	}
+	return out
 }
 
 func mustRulesJSON(rules []policy.Rule) string {

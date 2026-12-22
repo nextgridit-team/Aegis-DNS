@@ -291,7 +291,37 @@ type Policy struct {
 	// incident that caused it. Omitted for a permanent policy.
 	IncidentID string `json:"incident_id,omitempty"`
 	Reason     string `json:"reason,omitempty"`
+	// ClientTags names the tag each client the policy names scopes by, so a reader of a
+	// create or update response sees the identity enforcement actually runs on — one entry
+	// per named id, in the order the spec named them. It is filled by the service that
+	// resolved the ids, never stored, and omitted for an unscoped policy, which names no
+	// client and covers them all.
+	ClientTags []ClientTagRef `json:"client_tags,omitempty"`
 }
+
+// ClientTagRef is one row of a policy response's client tag mapping: the client id the
+// policy names and the tag the compiled rule enforces on. The tag is the identity a shared
+// tag carries to every client with it, so this pair is what tells an operator a policy
+// scoped to one client also governs its tag-mates.
+type ClientTagRef struct {
+	ClientID string `json:"client_id"`
+	Tag      string `json:"tag"`
+}
+
+// TagCoverage is one tag of a preview's client coverage: the clients the tag covers. The
+// count is the true membership; the list is capped at CoverageClientsPerTag entries so a
+// tag shared by very many clients cannot make the preview unbounded, and a list shorter
+// than the count says exactly that: more carry the tag than are listed.
+type TagCoverage struct {
+	Tag string `json:"tag"`
+	// ClientCount is how many clients the tag covers, whether or not all are listed.
+	ClientCount int      `json:"client_count"`
+	Clients     []string `json:"clients"`
+}
+
+// CoverageClientsPerTag caps the listed clients per tag in a preview's coverage; the count
+// beside the list is never capped, so the pair states the whole truth at bounded size.
+const CoverageClientsPerTag = 10
 
 // PolicyVersionRef addresses one prior version of a policy for revert.
 type PolicyVersionRef struct {
@@ -320,6 +350,16 @@ type ImpactPreview struct {
 	TopClients       []ClientImpact `json:"top_clients"`
 	SampleMatches    []string       `json:"sample_matches"`
 	CollateralRisk   bool           `json:"collateral_risk"`
+	// ClientCoverage lists, for each tag the candidate's client scope compiles to, every
+	// client that tag covers — not only the clients the policy named, and not only the
+	// clients observed querying in the window: the tag's whole membership, straight from the
+	// client vocabulary, so a policy that names one client of a shared tag cannot be approved
+	// against the belief that it covers one client. TopClients reports who was seen
+	// matching; this reports who would be governed. Filled by the service from the client
+	// list (a pure function of the compiled set cannot see the vocabulary), present only
+	// when the candidate names client_ids — an absent list means the candidate is unscoped
+	// and covers every client.
+	ClientCoverage []TagCoverage `json:"client_coverage,omitempty"`
 	// Diff is what the candidate would change in the rule table. It compares content by
 	// (pattern, match, action) and never by rule id: ids are provenance-bearing (D65), so
 	// an id that moves while the rule stays the same is not a change.
