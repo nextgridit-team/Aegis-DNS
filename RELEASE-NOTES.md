@@ -26,14 +26,12 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.84` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
-| store schema | head `14` | `ls internal/storage/migrations \| tail -1` prints `00014_policy_networks.sql`; a running instance reports `"store_migrated":"ok: schema 14"` |
+| REST and MCP contract | `1.0.86` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` || store schema | head `14` | `ls internal/storage/migrations \| tail -1` prints `00014_policy_networks.sql`; a running instance reports `"store_migrated":"ok: schema 14"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.84
-$ ls internal/storage/migrations | tail -1
+1.0.86$ ls internal/storage/migrations | tail -1
 00014_policy_networks.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
     ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
@@ -62,15 +60,82 @@ becomes — source read the way the wire enum spells it: a policy with an expiry
 responder's temporary one, and nothing in the policies table comes from a feed, so that kind
 matches nothing. REST gains the `source` parameter so both faces accept the same filters, and
 the declared surface now says what both faces accept: `rcode` on queries, `object_type` and
-`object_id` on audit, `client_id` and `source` on policies — contract `1.0.84`.
+`object_id` on audit, `client_id` and `source` on policies — contract `1.0.86`.
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.84
+1.0.86
 $ python3 -c 'import json;print([x["name"] for x in json.load(open("docs/openapi.json"))["paths"]["/api/v1/policies"]["get"]["parameters"]])'
 ['state', 'source', 'client_id', 'enforcement', 'cursor', 'limit']
 ```
 
+## 2026-12-22 — a detector for subdomain breadth (this tree; in no published image)
+
+**Before:** a client walking a list of likely host names under one domain raised nothing.
+
+**Now:** `breadth.parent_labels` is registered and on by default. It raises when one client asks for
+many readable host names under one parent, at least twice as many as any other client. Names other
+clients use, and names the client keeps returning to, do not count. Severity is low, or medium when
+at least half of the names do not exist; it is never high. Three `-detection-breadth-*` flags tune it
+or switch it off. It blocks nothing, and its candidates are counted but not stored yet.
+`docs/runbooks/detection.md` says what ordinary traffic it can still name.
+
+## 2026-12-22 — subdomain entropy tells hash lookups and workload names apart (this tree; in no published image)
+
+**Before:** `entropy.subdomain_labels` named nearly every client that used a hash blocklist or
+resolved many short-lived cluster names, because by label shape alone those are tunnels.
+
+**Now:** labels with one of those two explanations raise only when they fill the whole history, 64
+labels by default instead of 16, at low severity, and the evidence says which explanation applied.
+Hash lookups are recognised by their answers, mostly negative with some positive; workload names by
+their form. Other labels are judged as before, by themselves. The detector's version is now `2`. No
+flag changed. `docs/runbooks/detection.md` says what it can still name.
+
+## 2026-12-22 — a detector for beaconing (this tree; in no published image)
+
+**Before:** a client calling one name on a fixed schedule for hours raised nothing.
+
+**Now:** `beacon.fixed_interval` is registered and on by default. It raises when one client keeps a
+schedule with one name, allowing for jitter and missed beats, and shows the interval, jitter, number
+of intervals and duration. Names several clients use, and services with several regular names, do not
+raise. Severity is low, or medium for a name new to the deployment at an interval that no usual record
+lifetime explains; it is never high. Five `-detection-beacon-*` flags tune it or switch it off. It
+blocks nothing, and its candidates are counted but not stored yet. It looks back 24 hours, so a
+restart now replays up to a day of queries within `-detection-warmup-rows`; before, two hours.
+`docs/runbooks/detection.md` says what ordinary traffic it can still name.
+
+## 2026-12-22 — a detector for DGA-like names (this tree; in no published image)
+
+**Before:** a client asking for hundreds of generated names that do not exist raised nothing.
+
+**Now:** `dga.nxdomain_run` is registered and on by default. It raises when a client asks for many
+unlikely names that do not exist, or, at low severity, when most of a long list of names it asks for
+do not exist, which is how names built from dictionary words show. Names refused by local policy are
+not counted. Six `-detection-dga-*` flags tune it or switch it off. Like the subdomain entropy
+detector it blocks nothing, and its candidates are counted but not stored yet.
+`docs/runbooks/detection.md` says what ordinary traffic it can still name.
+
+## 2026-12-22 — the first behavioural detector: subdomain entropy (this tree; in no published image)
+
+**Before:** the detector runtime passed over the query log with no detector registered.
+
+**Now:** `entropy.subdomain_labels` is registered and on by default. It raises a candidate when
+one client asks for many distinct generated-looking subdomains of one registrable domain inside
+two hours, with the measured values, their thresholds and up to three example labels. Nothing
+stores candidates yet, so today its effect is the `candidates` count, and its bounded state, in
+the `detection` section of the status read. It blocks nothing. Five flags tune it or switch it
+off (`-detection-subdomain-entropy-enabled=false`); a threshold that does not apply stops the
+process at start-up.
+
+On the synthetic corpus it names every encoded tunnel and none of the main look-alikes. On unseen
+shapes it also names mail servers that use a hash blocklist and most clients that resolve many
+short-lived workload names, at `low` severity, and it misses payloads encoded as pronounceable
+text. `docs/runbooks/detection.md` says what to check. Those numbers rank detectors against each
+other; they are not a field detection rate.
+
+The evaluation harness gains a split of unseen shapes, a breakdown per behaviour, and `--seeds`
+to add up many corpora. It also builds new detectors for every split; before, one instance would
+have carried its state from the tuning split into the held-out one.
 ## 2026-12-22 — a labelled corpus scores the detectors that do not exist yet (this tree; in no published image)
 
 **Before:** the detector runtime shipped wired and observable, with no detector registered, and
@@ -121,6 +186,21 @@ $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table
 1.0.81
 $ python3 -c 'import json;p=json.load(open("docs/openapi.json"))["paths"]["/api/v1/stats"]["get"]["parameters"];print([x["name"] for x in p])'
 ['window', 'from', 'to', 'client_id', 'client_tag']
+```
+
+## 2026-12-22 — a scoped policy says who else its tag covers (this tree; in no published image)
+
+**Before:** a policy's `client_ids` resolved to client tags when it was stored, and the compiled rule enforced on the tag — by design, and tested. But nothing said so: the create and update responses repeated only the named `client_ids`, and the impact preview did not list the other clients the tag covers. During an incident, a responder containing one client silently contained every client sharing its tag, and the approval was judged against a narrower scope than the one enforced.
+
+**Now:** the three places an operator judges a scope from show the tag. The create, temporary-create, update and pending-approval responses carry `client_tags`, one row per named client id with the tag its binding maps to. The impact preview carries `client_coverage`: for each tag the candidate compiles to, every client that tag covers — the tag's whole membership from the client vocabulary, not only the clients named and not only the clients observed querying in the window — with the true count beside a capped list (10 per tag; the count is never capped). An absent `client_coverage` means the candidate is unscoped and covers every client. The tool descriptions for `policies.create`, `policies.update` and `policies.preview` state that `client_ids` scope by tag, and the credential runbook says the same where it describes policy scoping.
+
+Enforcement is unchanged: the compiled rule still keys on the tag, and changing that granularity is deliberately out of scope. Both faces serve the same service methods, so REST and MCP return the same fields.
+
+```
+$ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
+1.0.85
+$ python3 -c 'import json;s=json.load(open("docs/openapi.json"))["components"]["schemas"];print("ClientTagRef" in s, "TagCoverage" in s, "client_tags" in s["Policy"]["properties"], "client_coverage" in s["ImpactPreview"]["properties"])'
+True True True True
 ```
 
 ## 2026-12-22 — the detector runtime runs bounded passes over the query log (this tree; in no published image)

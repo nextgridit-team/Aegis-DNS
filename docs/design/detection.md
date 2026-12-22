@@ -4,8 +4,9 @@ This document designs the behavioural detection pillar: where detectors run, wha
 read, what they keep, and what a finding is. It is the shared shape several planned
 detectors are written against; the issues that follow it implement one detector at a time.
 The runtime this document designs — bounded passes over the query log behind a durable
-cursor, with the bounded state and the restart replay — has shipped; the detectors, the
-finding model and the surfaces below have not, and land with the findings work.
+cursor, with the bounded state and the restart replay — has shipped; the
+subdomain entropy, DGA-like name, beaconing and subdomain breadth detectors have shipped too. The other detectors, the finding model and the
+surfaces below have not.
 
 Two boundaries hold the whole design; every section below rests on one of them:
 
@@ -71,7 +72,7 @@ crossed thresholds it can name. Its fields:
 | `severity` | Operator-facing priority: `low`, `medium` or `high` |
 | `confidence` | Evidence strength: `low`, `medium` or `high` — which threshold band the measured values fell into |
 | `status` | Lifecycle: `open`, `acknowledged` or `closed` |
-| `evidence` | Array of `{metric, value, threshold, comparator}` — every measured value with the threshold it crossed |
+| `evidence` | Array of `{metric, value, threshold, comparator}` — every measured value with the threshold it crossed. An entry may add `examples`: at most three labels or names, for a measurement a number alone does not let an operator judge |
 | `coverage` | `complete`, or `partial` when records were dropped inside the window (see below) |
 | `evidence_rows_retained` | `true` while the query log still holds the rows in the finding's window; `false` once retention has pruned past it |
 | `opened_at`, `closed_at`, `close_reason` | Lifecycle timestamps; `close_reason` is `quiet`, `operator` or empty |
@@ -79,7 +80,7 @@ crossed thresholds it can name. Its fields:
 Both `client_id` and `client_tag` come from the query log unchanged. The recorded
 query carries no source address — the resolver resolves an address to a tag when it
 answers and records only the identity — so a finding cannot hold one either. Under
-the six planned detectors every finding carries a client: each of them keeps
+the seven planned detectors every finding carries a client: each of them keeps
 per-client state and skips records with no binding rather than treating "unbound"
 as one giant client, so the empty client fields are reserved for a future detector
 that is not per-client — and that detector must solve the merge the same way,
@@ -354,7 +355,9 @@ step:
   — never a source address, which the query log does not store.
 - **Aggregates, not transcripts.** A finding holds measured values (counts, rates,
   distinct-label totals, interval statistics), not the query rows that produced
-  them. The join back to raw rows is by window and client while the query log
+  them. The one exception is `examples`, at most three subdomains or failed names, because
+  an operator cannot tell a payload from a host naming scheme, or generated names from
+  dead links, by a count. The join back to raw rows is by window and client while the query log
   still holds them, and is reported as gone once it does not.
 - **Bounded lifetime.** The finding window defaults to 30 days and is pruned by the
   same sweep as the query log. A window is a deletion, not a filter; what a prune
@@ -370,11 +373,41 @@ step:
 
 ## Planned detectors and false-positive handling
 
-Six detectors are planned for this pillar. Each names what it measures, its bounded
+Seven detectors are planned for this pillar. Each names what it measures, its bounded
 state, and — the part a behavioural detector lives or dies by — the ordinary
 traffic it could be confused with, and what keeps it quiet there. Defaults aim at a
 low false-positive rate, not maximum sensitivity: a detector that cries wolf is
 switched off, and a silent one can at least be tuned up. Every threshold is a flag.
+
+### Subdomain entropy (`entropy.subdomain_labels`)
+
+Measures, per client and registrable domain: distinct subdomains that read as generated text.
+Raw entropy is not the test, because a long readable label has more of it than a short random
+one. Each label gets a log-likelihood ratio, in bits, between the vowel, consonant and digit
+transitions of words (measured over 23 languages) and characters drawn from an encoding
+alphabet, and an entropy ratio against what random text of its length would have. The
+finding's `domain` is the registrable domain. State: a capped label history per (client,
+domain), and a capped history per domain of which client asked for a label first.
+
+- *Hashed content hosts* are asked for again as answers expire, and by more than one client.
+  A label seen again by the same client a minute later, or by another client, is a host and
+  stops counting. Domains on the public suffix list's private section, where many content
+  hosts live, have no subdomain to score at all.
+- *Reversed addresses, counters and dates* are made of short or all-digit runs, which carry
+  no evidence. No zone is excluded by name.
+- *Internationalized names* are decoded first and scored on what is left in ASCII, and only
+  when they decode to one script, so the prefix cannot disguise a payload.
+- *Hash lookup services* (hash blocklists, file reputation) are told apart by their answers:
+  names of one digest length, mostly answered "no such name" with some positive answers among
+  them. A tunnel's server answers every query alike, and one that sends data back cannot do it
+  in negative answers.
+- *Short-lived workload names* are told apart by form: a readable name with two short generated
+  parts behind it, which leaves about ten bytes a query for a payload.
+
+Labels with either explanation raise only when they fill the whole history, at low severity,
+and the evidence names the context. Labels without one are judged by themselves first, so
+ordinary names around a payload do not hide it. Neither form is proof, so severity never
+reaches high here; the tunnel detector combines this signal with others.
 
 ### Tunnel indicators (`tunnel.label_shape`)
 
@@ -402,57 +435,72 @@ False positives it could fire on, and the handling:
 ### DGA-like names (`dga.nxdomain_run`)
 
 Measures, per client: the run of distinct, random-looking, non-existent names
-(NXDOMAIN answers) queried in a window, with entropy scored on the label.
+(NXDOMAIN answers) queried in a window, scored on the registered label with the same
+length-aware measure as subdomain entropy. A second, weaker shape needs no unlikely
+names: many failed names that are also most of what the client asks for, which is how
+names built from dictionary words show. It stays at low severity.
 The finding's `domain` is empty — the run spans many unrelated names, and no one
 parent can stand for it — so the merge key collapses it to one finding per client: a
 run of a thousand distinct names is one finding with a high occurrence count, not a
-thousand rows. State: a fixed bucket ring of counts per client, plus a capped name
-set for distinctness.
+thousand rows. State: per client, a capped history of failed registrable domains and one of
+existing ones, and a capped deployment-wide map of domains that recently resolved.
 
 - *Address-bar and search-engine mistyping* produces sporadic NXDOMAINs, not runs
   of distinct random labels; the detector requires a sustained run above a
   minimum rate.
 - *Captive-portal and connectivity probes* use fixed names on fixed intervals;
   fixed names score low on distinctness and never form a run.
-- *Dictionary words and short labels* score low by construction — entropy is
-  computed per label with length in the denominator, so `cat` cannot look random.
+- *Dictionary words and short labels* score low by construction — evidence adds up along
+  the label, so `cat` cannot look random.
+- *Names local policy refused* read as NXDOMAIN to the client, but the recorded action says
+  who answered; only allowed queries count.
+- *Appended search suffixes and dead services* are one registrable domain, counted once.
+  Reverse lookups and private-use suffixes are not registered names and are skipped.
 - A domain that resolves successfully for *anyone* in the window is not counted
   in the run: a name the deployment's own traffic proves to exist is not a
   DGA candidate.
 
 ### Beaconing (`beacon.fixed_interval`)
 
-Measures, per client and name: the spread of inter-arrival intervals, requiring
-many consecutive periods with low relative variance. The finding's `domain` is the
-exact name. State: a bounded list of the
-most recent inter-arrival times per (client, name).
+Measures, per client and name: how closely recent intervals keep to their median, or to two
+or three times it when a beat was missed, over many intervals and a minimum duration. The
+finding's `domain` is the exact name. State: a capped list of recent contact times per
+(client, name), and capped notes of when a name was first seen, which clients use it, and
+which names of one registrable domain a client uses regularly.
 
-- *Operating-system and application keepalives* (connectivity checks, telemetry
-  agents, mail pollers) are exactly periodic. Handled by combination rather than
-  by interval alone: a fixed interval to a name that is also **new or unusual for
-  that client** raises a finding; a fixed interval to a name the client has
-  queried for weeks is reported only as enrichment, at low severity, because
-  periodic-and-established is the shape of ordinary keepalive traffic.
-- *Scheduler jitter* in legitimate clients is usually higher than C2 jitter; the
-  variance threshold is set to a band the telemetry-style intervals fall inside
-  and the merged-occurrence count still has to clear a minimum number of periods.
-- *Sleep/wake patterns* cluster intervals rather than spacing them evenly; the
-  detector requires consecutive intervals, and a gap resets the run.
+- *Operating-system and application keepalives* (connectivity checks, telemetry agents, time
+  sync) are exactly periodic. They are told apart by who else asks: a name several clients
+  use does not raise, and a name two clients use raises only when it is **new** to the
+  deployment. For one client, a new name raises at medium severity and an established one at
+  low.
+- *Services and open pages* refresh several names of one domain together. Two or more regular
+  names under one registrable domain do not raise.
+- *Record lifetimes*: behind its own cache a busy client asks again when the record expires,
+  so the lifetime sets the interval. The query log does not hold lifetimes, and the detector
+  asks for no new collection; an interval at or just above a usual lifetime is marked in the
+  evidence and stays at low severity.
+- *Sleep/wake patterns*: a gap far beyond the usual interval starts the history again.
+- *A single device of its make* has a beacon's timing and is raised at low or medium severity.
+  Nothing in the query log separates the two.
 
 ### Subdomain breadth (`breadth.parent_labels`)
 
-Measures, per client and parent domain: distinct labels queried beneath the
-parent in a window, against the parent's own baseline across the deployment.
-The finding's `domain` is the parent domain. State: capped label sets per parent,
-with saturation reporting.
+Measures, per client and parent domain: distinct readable host names asked for directly
+beneath the parent in a window, against the broadest other client under the same parent. The
+finding's `domain` is the parent domain. State: a capped set of names per (client, parent),
+and per parent a capped history of which client asked for a name first and the breadth of the
+broadest few clients.
 
-- *Wildcard-DNS services* (tenant subdomains on shared platforms, object stores,
-  git forges) legitimately carry enormous label breadth. The deployment-wide
-  baseline is the whole defence: breadth that is ordinary for the parent, because
-  every client shows it, is that platform's shape; the finding is a client whose
-  breadth under a parent exceeds the deployment's own norm for that parent.
-- *Certificate and monitoring tooling* that walks many names does so briefly;
-  the window requires sustained breadth, not one sweep.
+- *Shared platforms and company hosts*: a name another client asks for does not count, and
+  neither does one the client returns to twice. A client must be twice as broad as any other,
+  so a platform where everyone meets many names does not raise.
+- *Numbered hosts* (tile servers, shards, farms) are one name once the number is removed. A
+  walk over numbers is missed for the same reason.
+- *Generated labels* belong to subdomain entropy: a set whose text reads as generated on
+  average does not raise here.
+- *Monitoring, inventory and audit tooling* that sweeps readable names once, and a person who
+  opens many tenants of one platform, can still raise. Nothing in the query log separates one
+  sweep from a walk, so severity stays low unless most of the names do not exist.
 
 ### Query frequency (`frequency.client_rate`)
 

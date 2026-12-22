@@ -143,3 +143,29 @@ func writeResolverConfig(t *testing.T, clients []map[string]any) string {
 	}
 	return path
 }
+
+// TestStartupRefusesADetectorThresholdThatDoesNotApply covers the flag, the environment form,
+// and a disabled detector: a bad threshold stops the process before the store is opened.
+func TestStartupRefusesADetectorThresholdThatDoesNotApply(t *testing.T) {
+	code, output := runAegisd(t, "-detection-subdomain-entropy-min-labels", "0", "-detection-subdomain-entropy-enabled=false")
+	if code == 0 || !strings.Contains(output, "subdomain entropy labels") {
+		t.Fatalf("exit %d, output %q; want a refusal naming the threshold", code, output)
+	}
+	code, output = runAegisd(t, "-detection-dga-min-failed-percent", "101")
+	if code == 0 || !strings.Contains(output, "dga failed percent") {
+		t.Fatalf("exit %d, output %q; want a refusal naming the percentage", code, output)
+	}
+	code, output = runAegisd(t, "-detection-beacon-min-samples", "5")
+	if code == 0 || !strings.Contains(output, "beacon samples") {
+		t.Fatalf("exit %d, output %q; want a refusal naming the samples", code, output)
+	}
+	code, output = runAegisd(t, "-detection-breadth-min-labels", "4")
+	if code == 0 || !strings.Contains(output, "breadth labels") {
+		t.Fatalf("exit %d, output %q; want a refusal naming the labels", code, output)
+	}
+	t.Setenv("AEGIS_DETECTION_SUBDOMAIN_ENTROPY_WINDOW", "0s")
+	code, output = runAegisd(t)
+	if code == 0 || !strings.Contains(output, "subdomain entropy window") {
+		t.Fatalf("exit %d, output %q; want a refusal naming the window", code, output)
+	}
+}

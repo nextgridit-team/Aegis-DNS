@@ -10,35 +10,20 @@
 // found that client once, and a score that counted candidates would reward
 // verbosity instead of detection.
 //
-// The two splits are scored with fresh detector instances, because a
-// detector keeps state: scoring the held-out set through a detector that had
-// already consumed the tuning set would measure the concatenation, not the
-// split. Callers pass one instance set per Score call; the command calls
-// Detectors once per split for exactly this reason.
+// Every split is scored with fresh detector instances, because a detector
+// keeps state: scoring the held-out set through a detector that had already
+// consumed the tuning set would measure the concatenation, not the split.
+// RunAll therefore takes the registry function, not a slice of instances,
+// and calls it once per split.
 package eval
 
 import (
+	"sort"
 	"time"
 
 	"github.com/nextgridit-team/aegis-dns/internal/detection"
 	"github.com/nextgridit-team/aegis-dns/test/detection/corpus"
 )
-
-// Detectors returns fresh instances of the detectors under evaluation, one
-// call per split. It returns none today: the harness ships ahead of its
-// first tenant, so the runtime in main registers no detectors yet. A
-// detector's change adds its instance here — that addition is what opts a
-// detector into measurement, and it happens in the same change that adds
-// the detector, so a detector can never silently drift from the corpus it
-// was tuned on.
-//
-// Instances returned here must be freshly constructed, never shared: the
-// scorer relies on a clean instance per split. A detector that cannot be
-// constructed statelessly should construct its config here and return one
-// instance per call.
-func Detectors() []detection.Detector {
-	return nil
-}
 
 // Score is one detector's result on one split.
 type Score struct {
@@ -68,6 +53,18 @@ type Score struct {
 	// a report can say which benign look-alike fooled the detector.
 	TruePositiveClients  []string `json:"true_positive_clients"`
 	FalsePositiveClients []string `json:"false_positive_clients"`
+	// Behaviours breaks the same hits down by the behaviour that generated the
+	// client, sorted by name. A detector built for one behaviour is expected to
+	// leave the others alone, and a split-wide recall cannot show that.
+	Behaviours []BehaviourScore `json:"behaviours"`
+}
+
+// BehaviourScore is how many of one behaviour's clients a detector named.
+type BehaviourScore struct {
+	Name    string `json:"name"`
+	Attack  bool   `json:"attack"`
+	Named   int    `json:"named"`
+	Clients int    `json:"clients"`
 }
 
 // Run scores one detector over one split. batchSize is how many records each
@@ -96,7 +93,28 @@ func Run(c *corpus.Corpus, split corpus.Split, d detection.Detector, batchSize i
 	}
 	s.Precision = ratio(s.TruePositives, s.TruePositives+s.FalsePositives)
 	s.Recall = ratio(s.TruePositives, s.TruePositives+s.FalseNegatives)
+	s.Behaviours = byBehaviour(c.Split(split), append(append([]string{}, s.TruePositiveClients...), s.FalsePositiveClients...))
 	return s
+}
+
+// byBehaviour counts the named clients of each behaviour in one split.
+func byBehaviour(clients []corpus.Client, named []string) []BehaviourScore {
+	index := map[string]int{}
+	out := []BehaviourScore{}
+	for _, cl := range clients {
+		i, ok := index[cl.Behaviour]
+		if !ok {
+			i = len(out)
+			index[cl.Behaviour] = i
+			out = append(out, BehaviourScore{Name: cl.Behaviour, Attack: cl.Attack})
+		}
+		out[i].Clients++
+		if contains(named, cl.ID) {
+			out[i].Named++
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 // labelSets splits one corpus split's clients into its attack and benign id
@@ -142,19 +160,62 @@ func feed(d detection.Detector, recs []detection.Record, batchSize int, attack, 
 	return truePositives, falsePositives, candidates
 }
 
-// RunAll scores every detector over both splits, one fresh row per detector
-// per split, in split order then detector order.
-func RunAll(c *corpus.Corpus, detectors []detection.Detector, batchSize int) []Score {
+// Splits is the order results are reported in: the split thresholds are tuned
+// on, the split that confirms them, then the unseen shapes.
+func Splits() []corpus.Split {
+	return []corpus.Split{corpus.Tuning, corpus.HeldOut, corpus.Challenge}
+}
+
+// RunAll scores every detector over every split, one row per detector per
+// split, in split order then detector order. It calls detectors once per split,
+// so no state crosses from one split to the next.
+func RunAll(c *corpus.Corpus, detectors func() []detection.Detector, batchSize int) []Score {
 	// out starts non-nil so the machine-readable output is an empty array,
 	// not null, when no detector is registered yet: the first registered
 	// detector changes the array's length, never its JSON type.
 	out := []Score{}
-	for _, split := range []corpus.Split{corpus.Tuning, corpus.HeldOut} {
-		for _, d := range detectors {
+	for _, split := range Splits() {
+		for _, d := range detectors() {
 			out = append(out, Run(c, split, d, batchSize))
 		}
 	}
 	return out
+}
+
+// RunSeeds scores the detectors over n corpora, from the given seed upward, and
+// adds the results up per detector and split. One seed is one draw: a behaviour
+// close to a threshold can pass it by luck, and the total shows how often. The
+// client lists are left out, because ids repeat from one corpus to the next.
+func RunSeeds(seed int64, n int, detectors func() []detection.Detector, batchSize int) []Score {
+	total := []Score{}
+	for i := 0; i < n; i++ {
+		scores := RunAll(corpus.Generate(seed+int64(i)), detectors, batchSize)
+		if i == 0 {
+			total = scores
+			for j := range total {
+				total[j].TruePositiveClients, total[j].FalsePositiveClients = []string{}, []string{}
+			}
+			continue
+		}
+		for j, s := range scores {
+			total[j].add(s)
+		}
+	}
+	return total
+}
+
+// add sums another corpus's result for the same detector and split into s.
+func (s *Score) add(o Score) {
+	s.TruePositives += o.TruePositives
+	s.FalsePositives += o.FalsePositives
+	s.FalseNegatives += o.FalseNegatives
+	s.Candidates += o.Candidates
+	s.Precision = ratio(s.TruePositives, s.TruePositives+s.FalsePositives)
+	s.Recall = ratio(s.TruePositives, s.TruePositives+s.FalseNegatives)
+	for i, b := range o.Behaviours {
+		s.Behaviours[i].Named += b.Named
+		s.Behaviours[i].Clients += b.Clients
+	}
 }
 
 func appendOnce(dst []string, id string) []string {

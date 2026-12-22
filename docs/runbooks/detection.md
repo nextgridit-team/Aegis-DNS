@@ -30,13 +30,37 @@ The pass runs inside `aegisd`, and takes these from flags with an environment fo
 | `-detection-max-clients` | `AEGIS_DETECTION_MAX_CLIENTS` | `4096` | per-client state entries the detectors keep |
 | `-detection-max-domains` | `AEGIS_DETECTION_MAX_DOMAINS` | `16384` | per-domain state entries the detectors keep |
 
+Each detector adds an enable switch and its thresholds:
+
+| flag | environment | default | meaning |
+| --- | --- | --- | --- |
+| `-detection-subdomain-entropy-enabled` | `AEGIS_DETECTION_SUBDOMAIN_ENTROPY_ENABLED` | `true` | run the subdomain entropy detector |
+| `-detection-subdomain-entropy-window` | `AEGIS_DETECTION_SUBDOMAIN_ENTROPY_WINDOW` | `2h` | how far back labels count |
+| `-detection-subdomain-entropy-min-labels` | `AEGIS_DETECTION_SUBDOMAIN_ENTROPY_MIN_LABELS` | `16` | distinct generated-looking labels under one domain that raise (2 to 256; it also sizes the per-pair history at four times this) |
+| `-detection-subdomain-entropy-min-characters` | `AEGIS_DETECTION_SUBDOMAIN_ENTROPY_MIN_CHARACTERS` | `384` | characters those labels carry together |
+| `-detection-subdomain-entropy-min-bits` | `AEGIS_DETECTION_SUBDOMAIN_ENTROPY_MIN_BITS` | `6` | bits of evidence for generated text over words that one label needs to count |
+| `-detection-dga-enabled` | `AEGIS_DETECTION_DGA_ENABLED` | `true` | run the DGA-like names detector |
+| `-detection-dga-window` | `AEGIS_DETECTION_DGA_WINDOW` | `2h` | how far back failed names count |
+| `-detection-dga-min-names` | `AEGIS_DETECTION_DGA_MIN_NAMES` | `12` | distinct unlikely names that do not exist that raise |
+| `-detection-dga-min-bits` | `AEGIS_DETECTION_DGA_MIN_BITS` | `3` | bits of evidence for generated text that make a name unlikely |
+| `-detection-dga-min-failed` | `AEGIS_DETECTION_DGA_MIN_FAILED` | `40` | distinct names of any kind that do not exist that raise when most lookups fail (2 to 256; it also sizes the per-client histories at four times this) |
+| `-detection-dga-min-failed-percent` | `AEGIS_DETECTION_DGA_MIN_FAILED_PERCENT` | `60` | the share of the client's distinct domains that must fail for that |
+| `-detection-beacon-enabled` | `AEGIS_DETECTION_BEACON_ENABLED` | `true` | run the beaconing detector |
+| `-detection-beacon-window` | `AEGIS_DETECTION_BEACON_WINDOW` | `24h` | how far back contacts count; the longest interval that can raise is this divided by the samples |
+| `-detection-beacon-min-samples` | `AEGIS_DETECTION_BEACON_MIN_SAMPLES` | `20` | intervals between contacts that raise (10 to 128; the per-name history holds twice this) |
+| `-detection-beacon-min-duration` | `AEGIS_DETECTION_BEACON_MIN_DURATION` | `1h` | how long the name must have been regular |
+| `-detection-beacon-min-regular-percent` | `AEGIS_DETECTION_BEACON_MIN_REGULAR_PERCENT` | `70` | the share of intervals that must fit the schedule |
+| `-detection-breadth-enabled` | `AEGIS_DETECTION_BREADTH_ENABLED` | `true` | run the subdomain breadth detector |
+| `-detection-breadth-window` | `AEGIS_DETECTION_BREADTH_WINDOW` | `4h` | how far back host names count |
+| `-detection-breadth-min-labels` | `AEGIS_DETECTION_BREADTH_MIN_LABELS` | `20` | distinct host names under one parent that raise (5 to 256; the per-parent history holds four times this) |
+
 They are `aegisd` settings rather than resolver settings because `aegisd` is the process
 that reads the query log: the resolver neither records nor detects, and a bound it cannot
 apply is a bound that quietly does nothing. Every setting is a bound on the pass's own work
 — how often it starts, how much it reads, how much state its detectors keep — so no
 setting can delay an answer.
 
-All six are validated at start-up, before the store is opened and before the first pass. A
+All of them are validated at start-up, before the store is opened and before the first pass. A
 value that does not apply (a zero interval, a negative bound) is refused with the flag
 named: a bound that does not apply is an unbounded pass, and that must stop the process at
 boot, not surprise it at the first tick.
@@ -72,6 +96,112 @@ Each structure reports its cap, its length and its eviction count in status. A d
 whose map is evicting constantly is a detector watching more clients than it holds state
 for; the fix is the cap, not the memory.
 
+## The subdomain entropy detector
+
+`entropy.subdomain_labels` raises when one client asks for many distinct generated-looking
+subdomains of one registrable domain inside the window. A label counts when its letters and
+digits follow each other the way random characters do and not the way words do, in any of the
+languages the measure was built from. It stops counting when the client asks for it again a
+minute or more later, or when another client asks for it: that is how host names behave.
+
+The evidence is the number of labels, the characters they carry, the mean bits per label and
+the mean entropy ratio, each with its threshold, and up to three of the newest labels as
+examples. Severity is `low`, or `medium` when the history is full; it is never `high`, because
+the shape of a label cannot tell a payload from a lookup keyed by a hash.
+
+Two kinds of label have an ordinary explanation and need a full history (four times
+`-detection-subdomain-entropy-min-labels`, 64 by default) before they raise, always at `low`
+severity. The evidence then says which it was:
+
+- `context_hash_lookup_labels` and `context_hash_lookup_negative_percent`: names of one digest
+  length, at least 75% answered "no such name" and at least one answered positively, as a service
+  that lists some hashes does.
+- `context_workload_name_labels`: a readable name with two generated parts of at most ten
+  characters behind it, as cluster workloads have.
+
+Expect it to name these ordinary clients, and check the examples before acting:
+
+- **A mail server using a hash blocklist** that has had no positive answer yet, or that looks up
+  more than 64 new hashes in the window.
+- **A client resolving more than 64 new workload names** in the window.
+
+An upload-only tunnel can copy a hash lookup service, down to an occasional positive answer. It is
+then named only from 64 labels in the window instead of 16.
+
+It does not see payloads encoded as pronounceable text, random registered names (they have no
+subdomain), or a tunnel slower than its label threshold per window. The state is two maps capped
+by `-detection-max-domains`, one per client and domain and one per domain; with both full of
+completely used entries at the defaults they hold on the order of 100 MB. A client that sends
+generated labels to more domains than the cap evicts older pairs, which shows as `evictions`.
+
+## The DGA-like names detector
+
+`dga.nxdomain_run` raises when one client asks for many registered names that do not exist. It
+recognises two shapes and says in the evidence which one crossed:
+
+- **Unlikely names**: at least 12 failed names that read as generated text. Severity `medium`.
+- **A failing run**: at least 40 failed names of any kind, making up most of the domains the
+  client asks for. This is what finds names built from dictionary words, and it is weaker
+  evidence, so its severity is `low`.
+
+Severity is `high` only when the client shows a failing run with at least 48 unlikely names in it.
+A registrable domain counts once, whatever is asked under it. Names that local policy refused,
+domains that resolved for any client inside the window, reverse lookups and private-use suffixes
+such as `internal` and `lan` do not count. The finding is about the client, so its domain is empty.
+
+Expect it to name a mail server that checks the sender domains of junk mail, now and then. A tool
+that looks for unregistered names, such as a brand monitor, has exactly the shape it looks for. It
+does not see an algorithm whose names resolve, nor anything behind an upstream that answers
+missing names with an address instead of NXDOMAIN.
+
+## The beaconing detector
+
+`beacon.fixed_interval` raises when one client keeps asking for one name on a schedule: at least 20
+intervals over at least an hour, most of them within a quarter of the usual interval or of two or
+three times it, which allows for missed beats. The evidence shows the interval, its jitter, the
+share that fits, the number of intervals and how long it has gone on.
+
+These do not raise: a name three or more clients use; a name two clients use that was there from the
+start; two or more regular names of one registrable domain on one client, which is a service or an
+open page; refused names; and private or reverse names.
+
+Severity is `medium` when the name first appeared after the detector had been watching for an hour,
+and `low` otherwise. It is also `low`, with `interval_near_usual_record_lifetime` in the evidence,
+when the interval is at or just above a usual record lifetime such as 60 or 300 seconds. A client
+that is always busy asks again when the record expires, so there the record may be setting the
+interval. The query log does not hold record lifetimes, so the detector cannot settle it: look the
+record up.
+
+Expect it to name **the only device of its make**, asking for its one cloud name. By timing that is
+a beacon, and only knowing the device settles it. It does not see a schedule spread over several
+names, an interval longer than 72 minutes, or malware on three or more clients that all use one name.
+
+Its window is longer than the other detectors', so after a restart it reads `warming` until a day of
+queries has been seen, and the replay reaches back a day within `-detection-warmup-rows`. A name
+nobody asked for in that time counts as new again.
+
+## The subdomain breadth detector
+
+`breadth.parent_labels` raises when one client asks for at least 20 different host names directly
+under one parent inside the window, at least twice as many as any other client. That is how walking
+a list of likely names looks. The evidence is the number of names, the ratio to the broadest other
+client, how their text reads, how many did not exist, and three examples. Severity is `low`, or
+`medium` when at least half of the names do not exist; it is never `high`.
+
+A name does not count when another client asks for it too, when the client comes back to it twice, or
+when local policy refused it. Names that differ only in their numbers are one name. Service-discovery
+labels, internationalized names, labels over 20 letters and private suffixes are left out.
+
+Expect it to name these ordinary clients, and check the examples before acting:
+
+- **A monitor or inventory tool**, on its first sweeps of a set of hosts.
+- **An audit tool** calling every service of a cloud region once.
+- **A person opening many customer workspaces** that each have their own subdomain.
+
+It does not see a walk over numbered hosts, one slower than its threshold per window, one that asks
+for every name three times with pauses, or two clients walking the same list. Its state is two maps
+capped by `-detection-max-domains`; completely full at the defaults they hold about 135 MB.
+
 ## Restart: state is replayed, findings are not
 
 After a restart, the pass replays recent rows — the ones behind the cursor that a previous
@@ -100,7 +230,6 @@ carries the configuration in effect, how far behind the present the cursor is, t
 pass (rows, candidates, faults, outcome, error), the restart replay, and per-detector:
 window, warming, bounded structures with their caps and evictions, and fault counts.
 
-In this tree the runtime ships with no detector registered yet — the `detectors` list is
-empty and the passes read and cursor past the log, but nothing computes a finding. The
-first detector lands with the findings merge; until then the section is the runtime's own
-health, not a threat picture.
+In this tree nothing stores findings yet. A detector's candidates are counted in the last
+pass's `candidates` and then dropped, so a number above zero says a detector raised something
+and not about whom.

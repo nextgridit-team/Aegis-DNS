@@ -130,6 +130,16 @@ func (b *Bounded[V]) Entry(key string, build func() V) *V {
 	return &e.value
 }
 
+// peek returns a copy of the value for key. Like Has, it does not count as activity.
+func (b *Bounded[V]) peek(key string) (V, bool) {
+	e, ok := b.entries[key]
+	if !ok {
+		var zero V
+		return zero, false
+	}
+	return e.value, true
+}
+
 // Has reports whether key is present. It does not count as activity.
 func (b *Bounded[V]) Has(key string) bool {
 	_, ok := b.entries[key]

@@ -95,9 +95,7 @@ func (c Config) Validate() error {
 //	r := &detection.Runtime{Rows: store, Cursor: store, Config: cfg, Now: now, Log: log}
 //	go r.Run(ctx)
 //
-// Rows and Cursor are satisfied by *storage.Store. Detectors is the registered set
-// (empty until the first detector lands: the runtime ships first, wired and observable,
-// so the runtime itself is what gets reviewed, not the runtime plus its first tenant).
+// Rows and Cursor are satisfied by *storage.Store. Detectors is the registered set.
 type Runtime struct {
 	Rows      Rows
 	Cursor    CursorStore
@@ -128,6 +126,9 @@ type Runtime struct {
 	lastPass *PassStatus
 	warmup   WarmupStatus
 	faults   []detectorFaults
+	// structures is each detector's bounded state as of the last time the pass fed it. A
+	// detector takes no lock, so the status read never calls into one.
+	structures [][]Structure
 }
 
 // detectorFaults is one detector's panic record, for the status read.
@@ -208,14 +209,18 @@ func (r *Runtime) now() time.Time {
 	return time.Now()
 }
 
-// prepare sizes the per-detector fault records. Run does it at start-up; Tick and
+// prepare sizes the per-detector fault records and takes the first state report. Run does it at start-up; Tick and
 // warmUp do it again so a runtime driven directly (as tests and embedders may) never
 // indexes a slice sized for a different detector set.
 func (r *Runtime) prepare() {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(r.faults) != len(r.Detectors) {
+	sized := len(r.faults) == len(r.Detectors)
+	if !sized {
 		r.faults = make([]detectorFaults, len(r.Detectors))
+	}
+	r.mu.Unlock()
+	if !sized {
+		r.snapshotStructures()
 	}
 }
 
@@ -343,7 +348,20 @@ func (r *Runtime) feedDetectors(records []Record, now time.Time) (raised []Candi
 		}
 		raised = append(raised, found...)
 	}
+	r.snapshotStructures()
 	return raised, faults
+}
+
+// snapshotStructures copies every detector's state report for the status read. Only the
+// goroutine that feeds the detectors calls it.
+func (r *Runtime) snapshotStructures() {
+	reports := make([][]Structure, len(r.Detectors))
+	for i, d := range r.Detectors {
+		reports[i] = d.Structures()
+	}
+	r.mu.Lock()
+	r.structures = reports
+	r.mu.Unlock()
 }
 
 // commit advances the durable cursor and the runtime's own position past a processed
@@ -517,7 +535,10 @@ func (r *Runtime) Status() Status {
 			Name:          desc.Name,
 			Version:       desc.Version,
 			WindowSeconds: int(desc.Window.Seconds()),
-			Structures:    d.Structures(),
+			Structures:    []Structure{},
+		}
+		if i < len(r.structures) {
+			ds.Structures = r.structures[i]
 		}
 		if i < len(r.faults) {
 			ds.Faults = r.faults[i].count
