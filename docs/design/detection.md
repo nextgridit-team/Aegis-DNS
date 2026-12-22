@@ -4,8 +4,8 @@ This document designs the behavioural detection pillar: where detectors run, wha
 read, what they keep, and what a finding is. It is the shared shape several planned
 detectors are written against; the issues that follow it implement one detector at a time.
 The runtime this document designs — bounded passes over the query log behind a durable
-cursor, with the bounded state and the restart replay — has shipped; the first
-detector, subdomain entropy, has shipped too. The other detectors, the finding model and the
+cursor, with the bounded state and the restart replay — has shipped; the
+subdomain entropy and DGA-like name detectors have shipped too. The other detectors, the finding model and the
 surfaces below have not.
 
 Two boundaries hold the whole design; every section below rests on one of them:
@@ -72,7 +72,7 @@ crossed thresholds it can name. Its fields:
 | `severity` | Operator-facing priority: `low`, `medium` or `high` |
 | `confidence` | Evidence strength: `low`, `medium` or `high` — which threshold band the measured values fell into |
 | `status` | Lifecycle: `open`, `acknowledged` or `closed` |
-| `evidence` | Array of `{metric, value, threshold, comparator}` — every measured value with the threshold it crossed. An entry may add `examples`: at most three label values, for a measurement a number alone does not let an operator judge |
+| `evidence` | Array of `{metric, value, threshold, comparator}` — every measured value with the threshold it crossed. An entry may add `examples`: at most three labels or names, for a measurement a number alone does not let an operator judge |
 | `coverage` | `complete`, or `partial` when records were dropped inside the window (see below) |
 | `evidence_rows_retained` | `true` while the query log still holds the rows in the finding's window; `false` once retention has pruned past it |
 | `opened_at`, `closed_at`, `close_reason` | Lifecycle timestamps; `close_reason` is `quiet`, `operator` or empty |
@@ -355,9 +355,9 @@ step:
   — never a source address, which the query log does not store.
 - **Aggregates, not transcripts.** A finding holds measured values (counts, rates,
   distinct-label totals, interval statistics), not the query rows that produced
-  them. The one exception is `examples`, at most three subdomains under the domain the
-  finding already names, because an operator cannot tell a payload from a host naming
-  scheme by a count. The join back to raw rows is by window and client while the query log
+  them. The one exception is `examples`, at most three subdomains or failed names, because
+  an operator cannot tell a payload from a host naming scheme, or generated names from
+  dead links, by a count. The join back to raw rows is by window and client while the query log
   still holds them, and is reported as gone once it does not.
 - **Bounded lifetime.** The finding window defaults to 30 days and is pruned by the
   same sweep as the query log. A window is a deletion, not a filter; what a prune
@@ -427,20 +427,27 @@ False positives it could fire on, and the handling:
 ### DGA-like names (`dga.nxdomain_run`)
 
 Measures, per client: the run of distinct, random-looking, non-existent names
-(NXDOMAIN answers) queried in a window, with entropy scored on the label.
+(NXDOMAIN answers) queried in a window, scored on the registered label with the same
+length-aware measure as subdomain entropy. A second, weaker shape needs no unlikely
+names: many failed names that are also most of what the client asks for, which is how
+names built from dictionary words show. It stays at low severity.
 The finding's `domain` is empty — the run spans many unrelated names, and no one
 parent can stand for it — so the merge key collapses it to one finding per client: a
 run of a thousand distinct names is one finding with a high occurrence count, not a
-thousand rows. State: a fixed bucket ring of counts per client, plus a capped name
-set for distinctness.
+thousand rows. State: per client, a capped history of failed registrable domains and one of
+existing ones, and a capped deployment-wide map of domains that recently resolved.
 
 - *Address-bar and search-engine mistyping* produces sporadic NXDOMAINs, not runs
   of distinct random labels; the detector requires a sustained run above a
   minimum rate.
 - *Captive-portal and connectivity probes* use fixed names on fixed intervals;
   fixed names score low on distinctness and never form a run.
-- *Dictionary words and short labels* score low by construction — entropy is
-  computed per label with length in the denominator, so `cat` cannot look random.
+- *Dictionary words and short labels* score low by construction — evidence adds up along
+  the label, so `cat` cannot look random.
+- *Names local policy refused* read as NXDOMAIN to the client, but the recorded action says
+  who answered; only allowed queries count.
+- *Appended search suffixes and dead services* are one registrable domain, counted once.
+  Reverse lookups and private-use suffixes are not registered names and are skipped.
 - A domain that resolves successfully for *anyone* in the window is not counted
   in the run: a name the deployment's own traffic proves to exist is not a
   DGA candidate.

@@ -40,6 +40,17 @@ $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.imag
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
 
+## 2026-12-22 — a detector for DGA-like names (this tree; in no published image)
+
+**Before:** a client asking for hundreds of generated names that do not exist raised nothing.
+
+**Now:** `dga.nxdomain_run` is registered and on by default. It raises when a client asks for many
+unlikely names that do not exist, or, at low severity, when most of a long list of names it asks for
+do not exist, which is how names built from dictionary words show. Names refused by local policy are
+not counted. Six `-detection-dga-*` flags tune it or switch it off. Like the subdomain entropy
+detector it blocks nothing, and its candidates are counted but not stored yet.
+`docs/runbooks/detection.md` says what ordinary traffic it can still name.
+
 ## 2026-12-22 — the first behavioural detector: subdomain entropy (this tree; in no published image)
 
 **Before:** the detector runtime passed over the query log with no detector registered.
