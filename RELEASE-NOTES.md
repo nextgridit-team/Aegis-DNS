@@ -26,18 +26,49 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.83` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| REST and MCP contract | `1.0.84` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
 | store schema | head `14` | `ls internal/storage/migrations \| tail -1` prints `00014_policy_networks.sql`; a running instance reports `"store_migrated":"ok: schema 14"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.83
+1.0.84
 $ ls internal/storage/migrations | tail -1
 00014_policy_networks.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
     ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
+```
+
+## 2026-12-22 — the list reads return every record their filters match (this tree; in no published image)
+
+**Before:** all three list reads filtered in memory after fetching a fixed window of rows, and
+some accepted filters were never applied at all. `queries.list` fetched `limit*4+1` rows and
+applied its filters to those only, so a matching query older than four pages of noise was
+invisible; `audit.list` did the same with `limit+1` rows and only three of its seven filters —
+`object_type`, `object_id`, `from` and `to` were accepted and never read; `policies.list` passed
+only `state` to the store and answered `client_id`, `source` and `enforcement` questions with
+the whole table. A reader could be told a page was empty, or a filter matched nothing, while
+matching records existed: 201 queries matching a name returned none, a denied `policy.delete`
+entry appeared and disappeared with the limit, and a client_id that matched no policy returned
+all four policies.
+
+**Now:** the filters moved to where the rows are. `queries.list` and `audit.list` push every
+accepted filter into the storage statement — one WHERE, with the cursor paging between
+matches, so a match is reachable however deep it sits and a page that does not fill is the end
+of the log, not the end of a window. `policies.list` pages the store until the page is full or
+the table ends and applies `client_id`, `source` and `enforcement` to each policy the row
+becomes — source read the way the wire enum spells it: a policy with an expiry is the
+responder's temporary one, and nothing in the policies table comes from a feed, so that kind
+matches nothing. REST gains the `source` parameter so both faces accept the same filters, and
+the declared surface now says what both faces accept: `rcode` on queries, `object_type` and
+`object_id` on audit, `client_id` and `source` on policies — contract `1.0.84`.
+
+```
+$ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
+1.0.84
+$ python3 -c 'import json;print([x["name"] for x in json.load(open("docs/openapi.json"))["paths"]["/api/v1/policies"]["get"]["parameters"]])'
+['state', 'source', 'client_id', 'enforcement', 'cursor', 'limit']
 ```
 
 ## 2026-12-22 — a labelled corpus scores the detectors that do not exist yet (this tree; in no published image)

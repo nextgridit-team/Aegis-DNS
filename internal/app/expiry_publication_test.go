@@ -269,7 +269,7 @@ func TestRefusedCompileIsNotAPublication(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LatestGeneration: %v", err)
 	}
-	entries, err := h.store.ListAudit(ctx, "", 50)
+	entries, err := h.store.ListAudit(ctx, storage.AuditListFilter{}, 50)
 	if err != nil {
 		t.Fatalf("ListAudit: %v", err)
 	}
