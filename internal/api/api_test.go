@@ -422,6 +422,10 @@ func (f *fixture) fixtureFor(t *testing.T, pattern, method string) routeFixture 
 		return routeFixture{path: "/api/v1/policies/" + f.policy + "/test", status: 200}
 	case "/api/v1/stats":
 		return routeFixture{path: pattern, status: 200}
+	case "/api/v1/domains/{domain}/clients":
+		// The fixture's own bootstrap query was ads.example.com from client c1, so the
+		// matrix observes a 200 over a real (one-client) answer rather than an empty one.
+		return routeFixture{path: "/api/v1/domains/ads.example.com/clients", status: 200}
 	case "/api/v1/approvals":
 		return routeFixture{path: pattern, status: 200}
 	case "/api/v1/approvals/{id}/decide":
