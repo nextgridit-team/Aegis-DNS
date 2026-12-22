@@ -26,19 +26,72 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.76` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
-| store schema | head `9` | `ls internal/storage/migrations \| tail -1` prints `00009_retention.sql`; a running instance reports `"store_migrated":"ok: schema 9"` |
+| REST and MCP contract | `1.0.77` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| store schema | head `10` | `ls internal/storage/migrations \| tail -1` prints `00010_webhooks.sql`; a running instance reports `"store_migrated":"ok: schema 10"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.76
+1.0.77
 $ ls internal/storage/migrations | tail -1
-00009_retention.sql
+00010_webhooks.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
     ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
+
+## 2026-12-22 — events are delivered to signed webhooks (this tree; in no published image)
+
+**Before:** an agent or an operator learned that something happened — a feed went stale, a
+policy was published — by polling the event window. Nothing told another system, and there
+was no way to register one that should be.
+
+**Now:** an admin can register an endpoint and have platform events delivered to it as signed
+HTTP POSTs. Five admin-scoped routes (`GET`/`POST /api/v1/webhooks`, `GET`/`DELETE
+/api/v1/webhooks/{id}`, `GET /api/v1/webhooks/{id}/deliveries` — create and delete are
+destructive) and five matching MCP tools (`webhooks.list`, `webhooks.create`, `webhooks.get`,
+`webhooks.delete`, `webhooks.deliveries`) manage the surface. The store schema moves to head
+`10` (`00010_webhooks.sql`, additive, with a Down path).
+
+The secret an endpoint verifies with is minted at create and returned exactly once, in the
+create response; no read path carries it — the read view type has no secret field — and the
+create route is deliberately not idempotency-cached, so the replay cache cannot become a
+second place the secret crosses the wire. Each request carries `Aegis-Delivery-Id`,
+`Aegis-Timestamp` and `Aegis-Signature` (`v1=<hex>`, HMAC-SHA256 over id, timestamp and the
+exact body), and a receiver verifies by recomputing that HMAC in constant time.
+
+A delivery lives inside a stated budget: six attempts over an exponential backoff doubling
+to 8m (30s, 1m, 2m, 4m, 8m), a 10s timeout per attempt, and a terminal `failed` row
+carrying the last status and error — failure is a state an operator reads on the delivery
+surface, never a silent drop. Registering an endpoint is an instruction to make the platform
+issue HTTP requests, so URLs are checked at authoring time and every dial is re-checked at
+send time against the non-public ranges (loopback, private, link-local including the cloud
+metadata addresses, CGNAT and more); a deployment that genuinely needs a private endpoint
+opts that subscription in with `allow_private_addresses`, and the flag is visible on the read.
+
+```
+$ python3 -c 'import json;print([r for r in json.load(open("docs/public-contract/route-table.json"))["routes"] if "webhooks" in r["path"]])' | tr ',' '\n' | grep -o "'/api/v1/webhooks[^']*'"
+'/api/v1/webhooks'
+'/api/v1/webhooks'
+'/api/v1/webhooks/{id}'
+'/api/v1/webhooks/{id}'
+'/api/v1/webhooks/{id}/deliveries'
+$ go test -count=1 -run TestHTTPSenderSignsWhatItSends ./internal/webhook -v
+=== RUN   TestHTTPSenderSignsWhatItSends
+--- PASS: TestHTTPSenderSignsWhatItSends (0.00s)
+PASS
+ok  github.com/nextgridit-team/aegis-dns/internal/webhook	0.004s
+$ go test -count=1 -run TestEngineMatchesSubscriptionsBeyondTheFirstPage ./internal/webhook -v
+=== RUN   TestEngineMatchesSubscriptionsBeyondTheFirstPage
+--- PASS: TestEngineMatchesSubscriptionsBeyondTheFirstPage (0.00s)
+PASS
+ok  github.com/nextgridit-team/aegis-dns/internal/webhook	0.010s
+```
+
+The first test is the receiver's own recipe executed against a live server: the sender's test
+boots an endpoint, receives a signed request, and verifies the signature exactly as a receiver
+must. The second proves the event consumer walks the whole subscription listing — a matching
+subscription past the first page of the scan still gets its delivery.
 
 ## 2026-12-22 — which clients contacted a domain (this tree; in no published image)
 
@@ -68,6 +121,7 @@ The three suites are the demonstration: the app suite proves the aggregation (la
 window clamp, 200-client cap, truncation flag, normalization), the api suite pins the wire shape
 over the real router, and the mcp suite proves the tool returns the service's answer rather than
 recomputing it.
+
 ## 2026-12-22 — monitor-mode policies stop blocking (this tree; in no published image)
 
 **Before:** a monitor-mode policy blocked the names its rules matched. Nothing between

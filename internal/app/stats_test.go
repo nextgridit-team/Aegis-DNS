@@ -192,6 +192,7 @@ func TestStatsReportsTheIngestDropCount(t *testing.T) {
 	svcs, err := app.New(app.Deps{
 		Feeds: store, Policies: store, Audit: store, Queries: store, Tokens: store,
 		System: store, Auth: auth.NewManager(store, "", now), Approvals: store,
+		Webhooks:    store,
 		ApprovalTTL: time.Hour, QueryLogDropped: func() int64 { return drops },
 		Now: now, CompilerVersion: "0.1.0",
 	})

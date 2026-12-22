@@ -1,5 +1,5 @@
 {
-  "contract_version": "1.0.76",
+"contract_version": "1.0.77",
   "routes": [
     {
       "method": "GET",
@@ -204,6 +204,36 @@
       "path": "/api/v1/status",
       "scope": "read",
       "exemption": "3.1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/webhooks",
+      "scope": "admin",
+      "tool": "webhooks.list"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/webhooks",
+      "scope": "admin",
+      "tool": "webhooks.create"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/webhooks/{id}",
+      "scope": "admin",
+      "tool": "webhooks.delete"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/webhooks/{id}",
+      "scope": "admin",
+      "tool": "webhooks.get"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/webhooks/{id}/deliveries",
+      "scope": "admin",
+      "tool": "webhooks.deliveries"
     }
   ],
   "tools": [
@@ -334,6 +364,26 @@
     {
       "name": "rules.revert",
       "route": "POST /api/v1/publish/revert"
+    },
+    {
+      "name": "webhooks.create",
+      "route": "POST /api/v1/webhooks"
+    },
+    {
+      "name": "webhooks.delete",
+      "route": "DELETE /api/v1/webhooks/{id}"
+    },
+    {
+      "name": "webhooks.deliveries",
+      "route": "GET /api/v1/webhooks/{id}/deliveries"
+    },
+    {
+      "name": "webhooks.get",
+      "route": "GET /api/v1/webhooks/{id}"
+    },
+    {
+      "name": "webhooks.list",
+      "route": "GET /api/v1/webhooks"
     }
   ],
   "exemptions": [
@@ -341,19 +391,19 @@
       "id": "3.1",
       "kind": "route",
       "subject": "GET /api/v1/status",
-      "title": "Route orphan: `GET /api/v1/status` — no tool. Do not add one."
+      "title": "Route orphan: `GET /api/v1/status` \u2014 no tool. Do not add one."
     },
     {
       "id": "3.2",
       "kind": "route",
       "subject": "GET /api/v1/capabilities",
-      "title": "Route orphan: `GET /api/v1/capabilities` — no tool, probably correctly."
+      "title": "Route orphan: `GET /api/v1/capabilities` \u2014 no tool, probably correctly."
     },
     {
       "id": "3.3",
       "kind": "tool",
       "subject": "events.list",
-      "title": "Tool orphan: `events.list` — no Appendix R route. The tool stays; the table is missing the row."
+      "title": "Tool orphan: `events.list` \u2014 no Appendix R route. The tool stays; the table is missing the row."
     }
   ]
 }
