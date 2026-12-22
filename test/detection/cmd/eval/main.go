@@ -29,8 +29,7 @@ func main() {
 	flag.Parse()
 
 	c := corpus.Generate(*seed)
-	detectors := eval.Detectors()
-	scores := eval.RunAll(c, detectors, *batch)
+	scores := eval.RunAll(c, eval.Detectors, *batch)
 
 	if *asJSON {
 		if err := json.NewEncoder(os.Stdout).Encode(report{Seed: *seed, Corpus: c.String(), Detectors: scores}); err != nil {
@@ -41,26 +40,39 @@ func main() {
 	}
 
 	_, _ = fmt.Printf("corpus %s\n", c)
-	if len(detectors) == 0 {
-		_, _ = fmt.Println("no detectors registered for evaluation; the harness ships ahead of its first detector —")
-		_, _ = fmt.Println("a detector registers itself in test/detection/eval/detectors.go when it lands")
+	if len(scores) == 0 {
+		_, _ = fmt.Println("no detectors registered for evaluation; a detector registers itself in")
+		_, _ = fmt.Println("test/detection/eval/detectors.go when it lands")
 		return
 	}
-	for i, s := range scores {
-		if i%len(detectors) == 0 { // new split block, tuning first
-			_, _ = fmt.Println()
-			if s.Split == string(corpus.Tuning) {
-				_, _ = fmt.Println("tuning split")
-			} else {
-				_, _ = fmt.Println("held-out split")
-			}
+	split := ""
+	for _, s := range scores {
+		if s.Split != split { // new split block, tuning first
+			split = s.Split
+			_, _ = fmt.Printf("\n%s split\n", split)
 		}
-		_, _ = fmt.Printf("  %-24s v%-4s window=%-6s TP=%-3d FP=%-3d FN=%-3d candidates=%-4d precision=%.2f recall=%.2f\n",
-			s.Detector, s.Version, time.Duration(s.WindowSeconds)*time.Second,
-			s.TruePositives, s.FalsePositives, s.FalseNegatives, s.Candidates, s.Precision, s.Recall)
-		for _, id := range s.FalsePositiveClients {
-			_, _ = fmt.Printf("    false positive: %s\n", id)
+		printScore(s)
+	}
+}
+
+// printScore writes one detector's row for one split, then the behaviours it
+// named and the benign clients among them.
+func printScore(s eval.Score) {
+	_, _ = fmt.Printf("  %-26s v%-4s window=%-6s TP=%-3d FP=%-3d FN=%-3d candidates=%-4d precision=%.2f recall=%.2f\n",
+		s.Detector, s.Version, time.Duration(s.WindowSeconds)*time.Second,
+		s.TruePositives, s.FalsePositives, s.FalseNegatives, s.Candidates, s.Precision, s.Recall)
+	for _, b := range s.Behaviours {
+		if b.Named == 0 {
+			continue
 		}
+		kind := "benign"
+		if b.Attack {
+			kind = "attack"
+		}
+		_, _ = fmt.Printf("    named %d/%d %s (%s)\n", b.Named, b.Clients, b.Name, kind)
+	}
+	for _, id := range s.FalsePositiveClients {
+		_, _ = fmt.Printf("    false positive: %s\n", id)
 	}
 }
 

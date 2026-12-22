@@ -210,22 +210,21 @@ func TestBatchSizeDoesNotMoveAScore(t *testing.T) {
 	}
 }
 
-// TestRunAllOrdersRowsBySplitThenDetector pins the command's row order and
-// the registry seam: RunAll over the shipped registry returns no rows, and
-// over fixtures returns one row per detector per split.
+// TestRunAllOrdersRowsBySplitThenDetector pins the command's row order: one
+// row per detector per split, tuning first and the unseen shapes last.
 func TestRunAllOrdersRowsBySplitThenDetector(t *testing.T) {
 	c := corpus.Generate(7)
-	if rows := RunAll(c, Detectors(), 500); len(rows) != 0 {
-		t.Fatalf("the shipped registry returned %d detectors; the harness ships ahead of its first tenant", len(rows))
-	}
-	dets := []detection.Detector{
-		&fixtureDetector{name: "fixture.a", version: "1", judge: func(detection.Record) bool { return false }},
-		&fixtureDetector{name: "fixture.b", version: "1", judge: func(detection.Record) bool { return false }},
-	}
-	rows := RunAll(c, dets, 500)
+	silent := func(detection.Record) bool { return false }
+	rows := RunAll(c, func() []detection.Detector {
+		return []detection.Detector{
+			&fixtureDetector{name: "fixture.a", version: "1", judge: silent},
+			&fixtureDetector{name: "fixture.b", version: "1", judge: silent},
+		}
+	}, 500)
 	want := []string{
 		"tuning|fixture.a", "tuning|fixture.b",
 		"held-out|fixture.a", "held-out|fixture.b",
+		"challenge|fixture.a", "challenge|fixture.b",
 	}
 	got := make([]string, len(rows))
 	for i, r := range rows {
@@ -238,6 +237,50 @@ func TestRunAllOrdersRowsBySplitThenDetector(t *testing.T) {
 		if r.Version != "1" || r.WindowSeconds != 0 {
 			t.Fatalf("row %s carries the wrong descriptor echoes: version=%q window=%d", r.Detector, r.Version, r.WindowSeconds)
 		}
+	}
+}
+
+// TestRunAllBuildsFreshDetectorsPerSplit pins split isolation for detectors
+// that keep state: each split is fed to instances no other split has touched.
+func TestRunAllBuildsFreshDetectorsPerSplit(t *testing.T) {
+	c := corpus.Generate(7)
+	var clientsSeen []map[string]bool
+	RunAll(c, func() []detection.Detector {
+		seen := map[string]bool{}
+		clientsSeen = append(clientsSeen, seen)
+		return []detection.Detector{&fixtureDetector{name: "fixture.memory", version: "1", judge: func(r detection.Record) bool {
+			seen[r.ClientID] = true
+			return false
+		}}}
+	}, 500)
+	if len(clientsSeen) != len(Splits()) {
+		t.Fatalf("the registry was called %d times for %d splits", len(clientsSeen), len(Splits()))
+	}
+	for i, split := range Splits() {
+		if len(clientsSeen[i]) != len(c.Split(split)) {
+			t.Fatalf("the instance scored on %s saw %d clients, the split has %d", split, len(clientsSeen[i]), len(c.Split(split)))
+		}
+	}
+}
+
+// TestBehaviourScoresAccountForEveryClient pins the breakdown to the split:
+// it covers every client once and its named counts add up to the hits.
+func TestBehaviourScoresAccountForEveryClient(t *testing.T) {
+	c := corpus.Generate(7)
+	txt := &fixtureDetector{name: "fixture.txt_shape", version: "1", judge: func(r detection.Record) bool { return r.QType == 16 }}
+	s := Run(c, corpus.Tuning, txt, 500)
+	named, clients := map[string]int{}, 0
+	for _, b := range s.Behaviours {
+		clients += b.Clients
+		if b.Named > 0 {
+			named[b.Name] = b.Named
+		}
+	}
+	if want := map[string]int{"tunnel": 3, "mailauth": 3}; !reflect.DeepEqual(named, want) {
+		t.Fatalf("named behaviours %v, want %v", named, want)
+	}
+	if clients != len(c.Tuning) {
+		t.Fatalf("the breakdown covers %d clients, the split has %d", clients, len(c.Tuning))
 	}
 }
 
