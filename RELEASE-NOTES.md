@@ -26,19 +26,43 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.83` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| REST and MCP contract | `1.0.85` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
 | store schema | head `14` | `ls internal/storage/migrations \| tail -1` prints `00014_policy_networks.sql`; a running instance reports `"store_migrated":"ok: schema 14"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.83
+1.0.85
 $ ls internal/storage/migrations | tail -1
 00014_policy_networks.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
     ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
+
+## 2026-12-22 — subdomain entropy tells hash lookups and workload names apart (this tree; in no published image)
+
+**Before:** `entropy.subdomain_labels` named nearly every client that used a hash blocklist or
+resolved many short-lived cluster names, because by label shape alone those are tunnels.
+
+**Now:** labels with one of those two explanations raise only when they fill the whole history, 64
+labels by default instead of 16, at low severity, and the evidence says which explanation applied.
+Hash lookups are recognised by their answers, mostly negative with some positive; workload names by
+their form. Other labels are judged as before, by themselves. The detector's version is now `2`. No
+flag changed. `docs/runbooks/detection.md` says what it can still name.
+
+## 2026-12-22 — a detector for beaconing (this tree; in no published image)
+
+**Before:** a client calling one name on a fixed schedule for hours raised nothing.
+
+**Now:** `beacon.fixed_interval` is registered and on by default. It raises when one client keeps a
+schedule with one name, allowing for jitter and missed beats, and shows the interval, jitter, number
+of intervals and duration. Names several clients use, and services with several regular names, do not
+raise. Severity is low, or medium for a name new to the deployment at an interval that no usual record
+lifetime explains; it is never high. Five `-detection-beacon-*` flags tune it or switch it off. It
+blocks nothing, and its candidates are counted but not stored yet. It looks back 24 hours, so a
+restart now replays up to a day of queries within `-detection-warmup-rows`; before, two hours.
+`docs/runbooks/detection.md` says what ordinary traffic it can still name.
 
 ## 2026-12-22 — a detector for DGA-like names (this tree; in no published image)
 
@@ -123,6 +147,21 @@ $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table
 1.0.81
 $ python3 -c 'import json;p=json.load(open("docs/openapi.json"))["paths"]["/api/v1/stats"]["get"]["parameters"];print([x["name"] for x in p])'
 ['window', 'from', 'to', 'client_id', 'client_tag']
+```
+
+## 2026-12-22 — a scoped policy says who else its tag covers (this tree; in no published image)
+
+**Before:** a policy's `client_ids` resolved to client tags when it was stored, and the compiled rule enforced on the tag — by design, and tested. But nothing said so: the create and update responses repeated only the named `client_ids`, and the impact preview did not list the other clients the tag covers. During an incident, a responder containing one client silently contained every client sharing its tag, and the approval was judged against a narrower scope than the one enforced.
+
+**Now:** the three places an operator judges a scope from show the tag. The create, temporary-create, update and pending-approval responses carry `client_tags`, one row per named client id with the tag its binding maps to. The impact preview carries `client_coverage`: for each tag the candidate compiles to, every client that tag covers — the tag's whole membership from the client vocabulary, not only the clients named and not only the clients observed querying in the window — with the true count beside a capped list (10 per tag; the count is never capped). An absent `client_coverage` means the candidate is unscoped and covers every client. The tool descriptions for `policies.create`, `policies.update` and `policies.preview` state that `client_ids` scope by tag, and the credential runbook says the same where it describes policy scoping.
+
+Enforcement is unchanged: the compiled rule still keys on the tag, and changing that granularity is deliberately out of scope. Both faces serve the same service methods, so REST and MCP return the same fields.
+
+```
+$ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
+1.0.85
+$ python3 -c 'import json;s=json.load(open("docs/openapi.json"))["components"]["schemas"];print("ClientTagRef" in s, "TagCoverage" in s, "client_tags" in s["Policy"]["properties"], "client_coverage" in s["ImpactPreview"]["properties"])'
+True True True True
 ```
 
 ## 2026-12-22 — the detector runtime runs bounded passes over the query log (this tree; in no published image)

@@ -224,6 +224,9 @@ type behaviour struct {
 	name   string
 	attack bool
 	emit   emitFn
+	// shared marks a challenge behaviour whose clients ask for the same names. How many
+	// clients do is part of the case, so it always gets sharedInstances of them.
+	shared bool
 }
 
 // label returns a deterministic pseudo-random label: base32-shaped, which is

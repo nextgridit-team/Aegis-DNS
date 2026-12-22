@@ -25,6 +25,12 @@ type detectorFlags struct {
 	dgaFailed        *int
 	dgaFailedPercent *int
 
+	beaconEnabled  *bool
+	beaconWindow   *time.Duration
+	beaconSamples  *int
+	beaconDuration *time.Duration
+	beaconPercent  *int
+
 	tunnelEnabled      *bool
 	tunnelWindow       *time.Duration
 	tunnelLabels       *int
@@ -40,6 +46,7 @@ func registerDetectorFlags(env *envReader) detectorFlags {
 	var f detectorFlags
 	f.registerEntropy(env)
 	f.registerDGA(env)
+	f.registerBeacon(env)
 	f.registerTunnel(env)
 	return f
 }
@@ -83,6 +90,25 @@ func (f *detectorFlags) registerDGA(env *envReader) {
 	f.dgaFailedPercent = flag.Int("detection-dga-min-failed-percent",
 		env.integer("AEGIS_DETECTION_DGA_MIN_FAILED_PERCENT", def.MinFailedPercent),
 		"share of a client's distinct domains that must fail for that (env AEGIS_DETECTION_DGA_MIN_FAILED_PERCENT)")
+}
+
+func (f *detectorFlags) registerBeacon(env *envReader) {
+	def := detection.DefaultBeaconConfig()
+	f.beaconEnabled = flag.Bool("detection-beacon-enabled",
+		env.bool("AEGIS_DETECTION_BEACON_ENABLED", def.Enabled),
+		"run the beaconing detector (env AEGIS_DETECTION_BEACON_ENABLED)")
+	f.beaconWindow = flag.Duration("detection-beacon-window",
+		env.duration("AEGIS_DETECTION_BEACON_WINDOW", def.Window),
+		"how far back contacts count; the longest interval that can raise is this divided by the samples (env AEGIS_DETECTION_BEACON_WINDOW)")
+	f.beaconSamples = flag.Int("detection-beacon-min-samples",
+		env.integer("AEGIS_DETECTION_BEACON_MIN_SAMPLES", def.MinSamples),
+		"intervals between contacts with one name that raise a finding (env AEGIS_DETECTION_BEACON_MIN_SAMPLES)")
+	f.beaconDuration = flag.Duration("detection-beacon-min-duration",
+		env.duration("AEGIS_DETECTION_BEACON_MIN_DURATION", def.MinDuration),
+		"how long the name must have been regular (env AEGIS_DETECTION_BEACON_MIN_DURATION)")
+	f.beaconPercent = flag.Int("detection-beacon-min-regular-percent",
+		env.integer("AEGIS_DETECTION_BEACON_MIN_REGULAR_PERCENT", def.MinRegularPercent),
+		"share of intervals that must fit the schedule (env AEGIS_DETECTION_BEACON_MIN_REGULAR_PERCENT)")
 }
 
 func (f *detectorFlags) registerTunnel(env *envReader) {
@@ -138,6 +164,16 @@ func (f detectorFlags) build(cfg detection.Config) ([]detection.Detector, error)
 	if err := dga.Validate(); err != nil {
 		return nil, err
 	}
+	beacon := detection.BeaconConfig{
+		Enabled:           *f.beaconEnabled,
+		Window:            *f.beaconWindow,
+		MinSamples:        *f.beaconSamples,
+		MinDuration:       *f.beaconDuration,
+		MinRegularPercent: *f.beaconPercent,
+	}
+	if err := beacon.Validate(); err != nil {
+		return nil, err
+	}
 	tunnel := detection.TunnelConfig{
 		Enabled:            *f.tunnelEnabled,
 		Window:             *f.tunnelWindow,
@@ -158,6 +194,9 @@ func (f detectorFlags) build(cfg detection.Config) ([]detection.Detector, error)
 	}
 	if dga.Enabled {
 		detectors = append(detectors, detection.NewDGA(state, dga))
+	}
+	if beacon.Enabled {
+		detectors = append(detectors, detection.NewBeacon(state, beacon))
 	}
 	if tunnel.Enabled {
 		detectors = append(detectors, detection.NewTunnel(state, tunnel))

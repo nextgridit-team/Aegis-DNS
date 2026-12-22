@@ -4,7 +4,7 @@
 //	go run ./test/detection/cmd/eval                 # human-readable
 //	go run ./test/detection/cmd/eval --json           # machine-readable
 //	go run ./test/detection/cmd/eval --seed 7 --batch 500
-//	go run ./test/detection/cmd/eval --seeds 40       # totals over 40 corpora
+//	go run ./test/detection/cmd/eval --seeds 60       # totals over 60 corpora
 //
 // It reads no clock beyond the corpus's own timestamps, touches no store
 // and no network, and finishes in well under a minute. See

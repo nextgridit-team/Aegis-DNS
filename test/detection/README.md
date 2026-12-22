@@ -7,11 +7,11 @@ corpus, so tuning a detector is measurement, not guesswork:
 go run ./test/detection/cmd/eval          # human-readable table
 go run ./test/detection/cmd/eval --json   # one machine-readable object
 go run ./test/detection/cmd/eval --seed 7 --batch 500
-go run ./test/detection/cmd/eval --seeds 40   # totals over 40 corpora, a few seconds
+go run ./test/detection/cmd/eval --seeds 60   # totals over 60 corpora, a few seconds
 ```
 
 It needs no network, reads no clock beyond the corpus's own timestamps, and
-finishes in well under a minute (the default corpus is ~14,000 records; the
+finishes in well under a minute (the default corpus is under 20,000 records; the
 whole run is a few hundred milliseconds of compute).
 
 ## The corpus
@@ -120,8 +120,8 @@ held-out split
   attack in the split, so a detector built for one behaviour reads low there and
   should be judged on its own line.
 - **One seed is one draw.** A behaviour close to a threshold can pass on the
-  default seed by luck. `--seeds 40` adds up 40 corpora; quote that when a
-  result matters.
+  default seed by luck. `--seeds 60` adds up 60 corpora, which is at least 120 clients
+  for each challenge behaviour; quote that when a result matters.
 - The false-positive client ids are listed under each row, so a report can
   say *which* benign look-alike fooled the detector — that is the
   actionable half of a false positive.
