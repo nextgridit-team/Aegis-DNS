@@ -30,6 +30,10 @@ type detectorFlags struct {
 	beaconSamples  *int
 	beaconDuration *time.Duration
 	beaconPercent  *int
+
+	breadthEnabled *bool
+	breadthWindow  *time.Duration
+	breadthLabels  *int
 }
 
 // registerDetectorFlags declares the flags. Call it before flag.Parse.
@@ -38,6 +42,7 @@ func registerDetectorFlags(env *envReader) detectorFlags {
 	f.registerEntropy(env)
 	f.registerDGA(env)
 	f.registerBeacon(env)
+	f.registerBreadth(env)
 	return f
 }
 
@@ -101,6 +106,19 @@ func (f *detectorFlags) registerBeacon(env *envReader) {
 		"share of intervals that must fit the schedule (env AEGIS_DETECTION_BEACON_MIN_REGULAR_PERCENT)")
 }
 
+func (f *detectorFlags) registerBreadth(env *envReader) {
+	def := detection.DefaultBreadthConfig()
+	f.breadthEnabled = flag.Bool("detection-breadth-enabled",
+		env.bool("AEGIS_DETECTION_BREADTH_ENABLED", def.Enabled),
+		"run the subdomain breadth detector (env AEGIS_DETECTION_BREADTH_ENABLED)")
+	f.breadthWindow = flag.Duration("detection-breadth-window",
+		env.duration("AEGIS_DETECTION_BREADTH_WINDOW", def.Window),
+		"how far back host names count (env AEGIS_DETECTION_BREADTH_WINDOW)")
+	f.breadthLabels = flag.Int("detection-breadth-min-labels",
+		env.integer("AEGIS_DETECTION_BREADTH_MIN_LABELS", def.MinLabels),
+		"distinct host names under one parent that raise a finding (env AEGIS_DETECTION_BREADTH_MIN_LABELS)")
+}
+
 // build validates the parsed thresholds and constructs the enabled detectors. A disabled
 // detector's thresholds are validated too: a value that would be refused when it is switched
 // on is refused now.
@@ -136,6 +154,10 @@ func (f detectorFlags) build(cfg detection.Config) ([]detection.Detector, error)
 	if err := beacon.Validate(); err != nil {
 		return nil, err
 	}
+	breadth := detection.BreadthConfig{Enabled: *f.breadthEnabled, Window: *f.breadthWindow, MinLabels: *f.breadthLabels}
+	if err := breadth.Validate(); err != nil {
+		return nil, err
+	}
 	state := detection.StateFactory{MaxClients: cfg.MaxClients, MaxDomains: cfg.MaxDomains}
 	var detectors []detection.Detector
 	if entropy.Enabled {
@@ -146,6 +168,9 @@ func (f detectorFlags) build(cfg detection.Config) ([]detection.Detector, error)
 	}
 	if beacon.Enabled {
 		detectors = append(detectors, detection.NewBeacon(state, beacon))
+	}
+	if breadth.Enabled {
+		detectors = append(detectors, detection.NewBreadth(state, breadth))
 	}
 	return detectors, nil
 }
