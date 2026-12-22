@@ -82,6 +82,14 @@ var challengeBehaviours = []behaviour{
 	{name: "lone-appliance", attack: false, emit: emitLoneAppliance},
 	{name: "frequent-visits", attack: false, emit: emitFrequentVisits},
 	{name: "refused-retries", attack: false, emit: emitRefusedRetries},
+	// Query rate; see challenge_frequency.go.
+	{name: "frequency-ramp", attack: true, emit: emitFrequencyRamp},
+	{name: "frequency-duty-cycle", attack: true, emit: emitFrequencyDutyCycle},
+	{name: "frequency-slow-exfil", attack: true, emit: emitFrequencySlowExfil},
+	{name: "frequency-pulse", attack: true, emit: emitFrequencyPulse},
+	{name: "login-storm", attack: false, emit: emitLoginStorm},
+	{name: "scheduled-scan", attack: false, emit: emitScheduledScan},
+	{name: "sync-client", attack: false, emit: emitSyncClient},
 }
 
 // generateChallenge builds the challenge clients, numbered after the main corpus's.

@@ -50,6 +50,14 @@ Each detector adds an enable switch and its thresholds:
 | `-detection-beacon-min-samples` | `AEGIS_DETECTION_BEACON_MIN_SAMPLES` | `20` | intervals between contacts that raise (10 to 128; the per-name history holds twice this) |
 | `-detection-beacon-min-duration` | `AEGIS_DETECTION_BEACON_MIN_DURATION` | `1h` | how long the name must have been regular |
 | `-detection-beacon-min-regular-percent` | `AEGIS_DETECTION_BEACON_MIN_REGULAR_PERCENT` | `70` | the share of intervals that must fit the schedule |
+| `-detection-frequency-enabled` | `AEGIS_DETECTION_FREQUENCY_ENABLED` | `true` | run the query frequency detector |
+| `-detection-frequency-window` | `AEGIS_DETECTION_FREQUENCY_WINDOW` | `10m` | the span the recent query rate is measured over, in whole minutes |
+| `-detection-frequency-history` | `AEGIS_DETECTION_FREQUENCY_HISTORY` | `50m` | the span before the window the client's own baseline is measured over, in whole minutes |
+| `-detection-frequency-min-rate` | `AEGIS_DETECTION_FREQUENCY_MIN_RATE` | `2.5` | queries per minute the recent rate must reach before any test applies |
+| `-detection-frequency-min-sustained-rate` | `AEGIS_DETECTION_FREQUENCY_MIN_SUSTAINED_RATE` | `3` | queries per minute that are abnormal on their own, whatever the client's history says |
+| `-detection-frequency-min-ratio` | `AEGIS_DETECTION_FREQUENCY_MIN_RATIO` | `3` | how many times its own baseline a changed rate must be |
+| `-detection-frequency-min-mad` | `AEGIS_DETECTION_FREQUENCY_MIN_MAD` | `3` | how many baseline deviations a changed rate must clear its baseline by |
+| `-detection-frequency-min-active-minutes` | `AEGIS_DETECTION_FREQUENCY_MIN_ACTIVE_MINUTES` | `6` | minutes of the window that must each carry at least half the floor's pace, so a burst does not read as a rate |
 
 They are `aegisd` settings rather than resolver settings because `aegisd` is the process
 that reads the query log: the resolver neither records nor detects, and a bound it cannot
@@ -164,6 +172,38 @@ names, an interval longer than 72 minutes, or malware on three or more clients t
 Its window is longer than the other detectors', so after a restart it reads `warming` until a day of
 queries has been seen, and the replay reaches back a day within `-detection-warmup-rows`. A name
 nobody asked for in that time counts as new again.
+
+## The query frequency detector
+
+`frequency.client_rate` raises when one client's recent query rate is far from its own recent past,
+or high enough on its own. The rate is per minute, over the window; the baseline is the client's own
+per-minute counts over the history before the window, reduced to a median and a median deviation, so
+one burst neither poisons the baseline nor hides in it. Two findings come out:
+
+- **A changed rate**: at least `min-ratio` times the baseline median and at least `min-mad` median
+  deviations above it. Severity `low`, because a rate change cannot tell a payload from a backup.
+- **A sustained rate**: `min-sustained-rate` queries per minute whatever the history says. This is
+  what finds a client that has been busy since before the detector started watching. Severity
+  `medium`.
+
+Three guards keep ordinary clients out. The recent rate must first reach `min-rate`, so a quiet
+client's doubling from one query to two is not a change. At least `min-active-minutes` minutes of the
+window must each carry at least half the floor's pace, so a burst — a hundred queries in the first
+minute after login — is wide but not deep, and reads as a burst, not a rate. And a client whose
+observed life is shorter than the window plus the history reads `warming`: a baseline is the
+client's own past, and a client without one has nothing to compare against.
+
+Expect it to name **a vulnerability scanner on a schedule** and **a software updater or backup that
+runs at full speed for a quarter of an hour**: while those run, the rate is real, and the detector
+cannot see the schedule, only the minutes. It does not see a tunnel throttled below the floor — that
+is the floor's whole job — nor a rate that rises slowly enough that each window is only a little
+above the fifty before it. A client that has always been busy names nothing until its rate changes,
+which is the point of comparing a client with itself.
+
+Its state is one per-client ring of per-minute counts, capped by `-detection-max-clients`; a ring
+holds the window and the history plus the minute in progress. After a restart the replay needs a
+window and a history of the client's rows before the ring is full, and until then the client reads
+`warming`.
 
 ## Restart: state is replayed, findings are not
 

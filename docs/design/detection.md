@@ -501,9 +501,9 @@ ring per client, bounded by the client cap, not by query volume.
 
 - *Boot and wake bursts* (a machine starting, a browser opening many tabs, a
   laptop resuming and re-resolving for every application) are wide, not deep:
-  many distinct domains, few queries each. A wake burst that fans out across
-  domains is recognised by breadth and does not raise; sustained elevation on
-  few destinations does.
+  many distinct domains, few queries each. The rate test measures depth, not
+  breadth — most of the window's minutes must each carry the traffic — so a
+  wake burst reads as a burst, not a rate, and does not raise.
 - *Scheduled jobs* (backups, indexers) spike on schedule; the baseline learns a
   repeating schedule within its window rather than treating every occurrence as
   an anomaly.

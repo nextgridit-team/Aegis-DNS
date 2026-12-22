@@ -359,11 +359,12 @@ func TestBehaviourSignatures(t *testing.T) {
 
 // TestTheCorpusStaysSmallEnoughToScoreQuickly pins the runtime budget: the
 // harness must finish in under a minute on a laptop, and the corpus's size
-// is the whole of that budget.
+// is the whole of that budget. The cap rose with the frequency challenge
+// set; the whole detection tree still scores in a handful of seconds.
 func TestTheCorpusStaysSmallEnoughToScoreQuickly(t *testing.T) {
 	c := Generate(7)
-	if c.Total() > 20000 {
-		t.Fatalf("corpus has %d records, want at most 20000", c.Total())
+	if c.Total() > 26000 {
+		t.Fatalf("corpus has %d records, want at most 26000", c.Total())
 	}
 }
 

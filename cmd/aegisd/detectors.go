@@ -30,6 +30,15 @@ type detectorFlags struct {
 	beaconSamples  *int
 	beaconDuration *time.Duration
 	beaconPercent  *int
+
+	frequencyEnabled   *bool
+	frequencyWindow    *time.Duration
+	frequencyHistory   *time.Duration
+	frequencyFloor     *float64
+	frequencySustained *float64
+	frequencyRatio     *float64
+	frequencyMad       *float64
+	frequencyActive    *int
 }
 
 // registerDetectorFlags declares the flags. Call it before flag.Parse.
@@ -38,6 +47,7 @@ func registerDetectorFlags(env *envReader) detectorFlags {
 	f.registerEntropy(env)
 	f.registerDGA(env)
 	f.registerBeacon(env)
+	f.registerFrequency(env)
 	return f
 }
 
@@ -101,6 +111,35 @@ func (f *detectorFlags) registerBeacon(env *envReader) {
 		"share of intervals that must fit the schedule (env AEGIS_DETECTION_BEACON_MIN_REGULAR_PERCENT)")
 }
 
+// registerFrequency declares the frequency detector's flags.
+func (f *detectorFlags) registerFrequency(env *envReader) {
+	def := detection.DefaultFrequencyConfig()
+	f.frequencyEnabled = flag.Bool("detection-frequency-enabled",
+		env.bool("AEGIS_DETECTION_FREQUENCY_ENABLED", def.Enabled),
+		"run the query frequency detector (env AEGIS_DETECTION_FREQUENCY_ENABLED)")
+	f.frequencyWindow = flag.Duration("detection-frequency-window",
+		env.duration("AEGIS_DETECTION_FREQUENCY_WINDOW", def.Window),
+		"the span the recent query rate is measured over, in whole minutes (env AEGIS_DETECTION_FREQUENCY_WINDOW)")
+	f.frequencyHistory = flag.Duration("detection-frequency-history",
+		env.duration("AEGIS_DETECTION_FREQUENCY_HISTORY", def.History),
+		"the span before the window the client's own baseline is measured over, in whole minutes (env AEGIS_DETECTION_FREQUENCY_HISTORY)")
+	f.frequencyFloor = flag.Float64("detection-frequency-min-rate",
+		env.floating("AEGIS_DETECTION_FREQUENCY_MIN_RATE", def.FloorRate),
+		"queries per minute the recent rate must reach before any test applies (env AEGIS_DETECTION_FREQUENCY_MIN_RATE)")
+	f.frequencySustained = flag.Float64("detection-frequency-min-sustained-rate",
+		env.floating("AEGIS_DETECTION_FREQUENCY_MIN_SUSTAINED_RATE", def.SustainedRate),
+		"queries per minute that are abnormal on their own, whatever the client's history says (env AEGIS_DETECTION_FREQUENCY_MIN_SUSTAINED_RATE)")
+	f.frequencyRatio = flag.Float64("detection-frequency-min-ratio",
+		env.floating("AEGIS_DETECTION_FREQUENCY_MIN_RATIO", def.MinRatio),
+		"how many times its own baseline a changed rate must be (env AEGIS_DETECTION_FREQUENCY_MIN_RATIO)")
+	f.frequencyMad = flag.Float64("detection-frequency-min-mad",
+		env.floating("AEGIS_DETECTION_FREQUENCY_MIN_MAD", def.MinMadMultiples),
+		"how many baseline deviations a changed rate must clear its baseline by (env AEGIS_DETECTION_FREQUENCY_MIN_MAD)")
+	f.frequencyActive = flag.Int("detection-frequency-min-active-minutes",
+		env.integer("AEGIS_DETECTION_FREQUENCY_MIN_ACTIVE_MINUTES", def.MinActiveMinutes),
+		"minutes of the window that must each carry at least half the floor's pace, so a burst does not read as a rate (env AEGIS_DETECTION_FREQUENCY_MIN_ACTIVE_MINUTES)")
+}
+
 // build validates the parsed thresholds and constructs the enabled detectors. A disabled
 // detector's thresholds are validated too: a value that would be refused when it is switched
 // on is refused now.
@@ -136,6 +175,19 @@ func (f detectorFlags) build(cfg detection.Config) ([]detection.Detector, error)
 	if err := beacon.Validate(); err != nil {
 		return nil, err
 	}
+	frequency := detection.FrequencyConfig{
+		Enabled:          *f.frequencyEnabled,
+		Window:           *f.frequencyWindow,
+		History:          *f.frequencyHistory,
+		FloorRate:        *f.frequencyFloor,
+		SustainedRate:    *f.frequencySustained,
+		MinRatio:         *f.frequencyRatio,
+		MinMadMultiples:  *f.frequencyMad,
+		MinActiveMinutes: *f.frequencyActive,
+	}
+	if err := frequency.Validate(); err != nil {
+		return nil, err
+	}
 	state := detection.StateFactory{MaxClients: cfg.MaxClients, MaxDomains: cfg.MaxDomains}
 	var detectors []detection.Detector
 	if entropy.Enabled {
@@ -146,6 +198,9 @@ func (f detectorFlags) build(cfg detection.Config) ([]detection.Detector, error)
 	}
 	if beacon.Enabled {
 		detectors = append(detectors, detection.NewBeacon(state, beacon))
+	}
+	if frequency.Enabled {
+		detectors = append(detectors, detection.NewFrequency(state, frequency))
 	}
 	return detectors, nil
 }
