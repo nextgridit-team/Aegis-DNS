@@ -334,3 +334,13 @@ func TestShippedDetectorsKeepTheirMeasuredBehaviour(t *testing.T) {
 		}
 	}
 }
+
+// BenchmarkScorePerRecord is the cost of one record for one detector, with generating the corpus
+// included. The corpus's size limit is derived from it.
+func BenchmarkScorePerRecord(b *testing.B) {
+	records := corpus.Generate(7).Total() * len(Detectors())
+	for b.Loop() {
+		RunSeeds(7, 2, Detectors, 500)
+	}
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*2*records), "ns/record")
+}
