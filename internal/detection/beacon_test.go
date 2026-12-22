@@ -76,7 +76,7 @@ func TestIrregularBeaconsStillRaise(t *testing.T) {
 	for name, next := range map[string]func(int) time.Duration{
 		"a quarter early or late": func(int) time.Duration { return 180*time.Second + time.Duration(rng.Int63n(int64(120*time.Second))) },
 		"cut by up to half":       func(int) time.Duration { return 120*time.Second + time.Duration(rng.Int63n(int64(120*time.Second))) },
-		"every fifth beat missed": func(i int) time.Duration { return time.Duration(1+(i%5)/4) * 200 * time.Second },
+		"every third beat missed": func(i int) time.Duration { return time.Duration(1+(i%3)/2) * 200 * time.Second },
 		"every 70 minutes":        every(70 * time.Minute),
 	} {
 		if got := warmed().Observe(schedule("c1", "c2.example.org", entropyStart, 60, next), time.Time{}); len(got) != 1 {
