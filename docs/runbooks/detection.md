@@ -239,7 +239,11 @@ client's own past, and a client without one has nothing to compare against.
 
 Expect it to name **a vulnerability scanner on a schedule** and **a software updater or backup that
 runs at full speed for a quarter of an hour**: while those run, the rate is real, and the detector
-cannot see the schedule, only the minutes. It does not see a tunnel throttled below the floor — that
+cannot see the schedule, only the minutes. It also names, once and at low severity, **a laptop that
+sleeps and wakes**: a client quiet past its whole history that comes back above the floor reads as
+changed against the quiet it resumes from, at low confidence because the baseline holds nothing,
+and stays one finding while the rate holds, until the resumed minutes become its own baseline. It
+does not see a tunnel throttled below the floor — that
 is the floor's whole job — nor a rate that rises slowly enough that each window is only a little
 above the fifty before it. A client that has always been busy names nothing until its rate changes,
 which is the point of comparing a client with itself.

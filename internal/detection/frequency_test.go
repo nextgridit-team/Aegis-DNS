@@ -144,6 +144,33 @@ func TestASilentBaselineChangeIsLowConfidence(t *testing.T) {
 	}
 }
 
+// TestAClientThatNapsAndWakesReadsChangedOnce pins the idle-period behavior: a client
+// browsing above the floor but below the sustained band goes quiet past its whole history
+// and comes back at the same ordinary rate. It reads as changed — once, at low severity on
+// a silent baseline — and stays one finding while the rate holds, until the window slides
+// and the resumed browsing becomes its own baseline again. A laptop waking from sleep is
+// the ordinary shape of this, which is why it is defined rather than left to emerge.
+func TestAClientThatNapsAndWakesReadsChangedOnce(t *testing.T) {
+	d := newFrequency()
+	counts := concat(
+		alternating(60, 3, 2), // an hour of ordinary browsing: 2.5 a minute on average
+		make([]int, 120),      // two hours quiet: longer than the ring, so the nap empties it
+		alternating(80, 3, 2), // the same browsing, resumed at the same rate
+	)
+	got := d.Observe(minuteCounts("c1", entropyStart, counts), time.Time{})
+	if len(got) != 1 {
+		t.Fatalf("a client that napped and woke raised %d candidates, want 1", len(got))
+	}
+	c := got[0]
+	if c.Severity != "low" || c.Confidence != "low" {
+		t.Fatalf("candidate reads %s/%s, want low/low: an ordinary rate resumed on a silent baseline", c.Severity, c.Confidence)
+	}
+	e := evidenceOf(c)
+	if e["baseline_median_queries_per_minute"].Value != 0 {
+		t.Errorf("baseline %+v: the minutes before the resume are the nap", e["baseline_median_queries_per_minute"])
+	}
+}
+
 // TestABurstNeitherRaisesNorHidesTheChangeAfterIt pins both halves of the design's
 // burst rule: forty queries inside one minute do not read as a rate, and sitting in the
 // baseline afterwards does not mask the real change that follows.
