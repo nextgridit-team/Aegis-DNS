@@ -37,11 +37,11 @@ platform does not recognise, is refused before the protocol runs:
 $ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8090/
 401
 $ curl -s http://127.0.0.1:8090/
-{"error":{"code":"unauthenticated","detail":"the MCP endpoint requires an Authorization: Bearer ***","status":401}}
+{"error":{"code":"unauthenticated","detail":"the MCP endpoint requires an Authorization: Bearer credential","status":401}}
 ```
 
 The refusal carries `WWW-Authenticate: Bearer realm="aegis-mcp"` and a problem object whose
-detail reads `the MCP endpoint requires an Authorization: Bearer ***`. A client that cannot send
+detail reads `the MCP endpoint requires an Authorization: Bearer credential`. A client that cannot send
 headers cannot use this face; a revoked credential is distinguishable from a missing one in the
 body's `code`. Mint the credential first, as [Credentials](credential-lifecycle.md) describes.
 
