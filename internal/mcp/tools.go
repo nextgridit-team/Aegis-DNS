@@ -329,7 +329,7 @@ func Catalog() []*tool {
 		},
 		{
 			Name: "rules.revert", Title: "Revert the ruleset",
-			Description: "Restore the compiled set to a prior generation. It reports which rules were removed and restored; the policy objects themselves are untouched. A revert is a data-plane rollback only: the guard asks what the next publish would compile, so it refuses only when an active source (a policy, or a feed's stored entries) would re-assert a rule the target generation lacks — a source shadowed by another active source, or one whose rule the target already carries, does not block. On refusal it returns code revert_blocked_by_policy and names each blocking source by kind, id and name, with every field of every rule it would re-assert (pattern, match, action, category, clients, networks, priority, not_before, not_after — zero values included). Fix the named sources — revoke the policies (DELETE /api/v1/policies/{id}), or correct the feeds' documents and sync them (POST /api/v1/feeds/{id}/sync) or unregister the feeds — then call rules.revert again.",
+			Description: "Restore the compiled set to a prior generation. It reports which rules were removed and restored; the policy objects themselves are untouched. A stored generation published while monitor policies still compiled carries their rules: restoring it verbatim would put monitor rules back on the wire, so the revert drops them and names each dropped policy in monitor_dropped instead. A revert is a data-plane rollback only: the guard asks what the next publish would compile, so it refuses only when an active source (a policy, or a feed's stored entries) would re-assert a rule the target generation lacks — a source shadowed by another active source, or one whose rule the target already carries, does not block. On refusal it returns code revert_blocked_by_policy and names each blocking source by kind, id and name, with every field of every rule it would re-assert (pattern, match, action, category, clients, networks, priority, not_before, not_after — zero values included). Fix the named sources — revoke the policies (DELETE /api/v1/policies/{id}), or correct the feeds' documents and sync them (POST /api/v1/feeds/{id}/sync) or unregister the feeds — then call rules.revert again.",
 			Scope:       app.ScopeAdmin, Mutating: true,
 			Service: "Policies.RevertRuleset",
 			Schema: object(map[string]any{
@@ -401,7 +401,7 @@ func Catalog() []*tool {
 			Schema: object(map[string]any{
 				"name":             str("Candidate name (required when no dry-run switch is given)."),
 				"description":      str("Candidate description."),
-				"mode":             enumOf("Candidate mode.", "monitor", "enforce"),
+				"mode":             enumOf("Candidate mode. A monitor candidate never reaches the live rule set: its preview reports what the rules would match, and its diff is empty unless it replaces an enforce policy, whose rules the change removes.", "monitor", "enforce"),
 				"priority":         map[string]any{"type": "integer", "description": "Tie-break priority; higher wins at equal specificity."},
 				"client_ids":       strArray("Client ids the candidate is scoped to. Empty means every client."),
 				"networks":         strArray("IPv4/IPv6 CIDR prefixes the candidate's rules are additionally scoped to (intersected with each rule's own networks). Empty means no network scope of its own."),
@@ -445,7 +445,7 @@ func Catalog() []*tool {
 			Schema: object(map[string]any{
 				"name":        str("Policy name, unique among active policies."),
 				"description": str("Why this policy exists."),
-				"mode":        enumOf("monitor records hits without blocking; enforce blocks.", "monitor", "enforce"),
+				"mode":        enumOf("monitor stores the policy for observation: its rules never reach the live rule set, and policies.preview reports what they would match; enforce blocks.", "monitor", "enforce"),
 				"priority":    map[string]any{"type": "integer", "description": "Tie-break priority; higher wins at equal specificity."},
 				"client_ids":  strArray("Client ids this policy is scoped to. Empty means every client."),
 				"networks":    strArray("IPv4/IPv6 CIDR prefixes this policy's rules are additionally scoped to (intersected with each rule's own networks). Empty means no network scope of its own."),
@@ -706,6 +706,36 @@ func Catalog() []*tool {
 				}
 				f.From, f.To = from, to
 				return s.Queries.Stats(ctx, f)
+			},
+		},
+		{
+			Name: "queries.domain_clients", Title: "Clients that contacted a domain",
+			Description: "Which clients contacted one domain inside a window: who asked, when they first and last asked, and how much of their traffic to it was allowed versus blocked — the per-client answer to an incident Stats can only total. The domain matches exactly by default; subdomains=true also counts names one or more labels under it, at label boundaries only (a.example.test counts for example.test, notexample.test does not). The domain is lowercased and a trailing dot is dropped. The window defaults to 15m and is clamped to [1m, 24h]; the answer states the window it used. At most 200 clients are returned, newest activity first, with `truncated` true when the cap cut the list. A client's `client_tag` is the tag on its most recent query in the window, not a greatest-of aggregation. Queries from sources no binding matched all carry the empty `client_id`, so they answer as one client under that empty id. The aggregation happens in app.QueryService.DomainClients, so this and GET /api/v1/domains/{domain}/clients cannot disagree.",
+			Scope:       app.ScopeRead,
+			Service:     "Queries.DomainClients",
+			Schema: object(map[string]any{
+				"domain":     str("The domain to answer for, e.g. example.test. Lowercase without a trailing dot; uppercase and one trailing dot are accepted and normalized."),
+				"subdomains": boolProp("Also count names one or more labels under the domain, at label boundaries only. The bare domain always counts."),
+				"window":     dur("Window shorthand such as 15m or 1h. Defaults to 15m, clamped to [1m, 24h]."),
+			}, "domain"),
+			Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
+				var in struct {
+					Domain     string `json:"domain"`
+					Subdomains bool   `json:"subdomains"`
+					Window     string `json:"window"`
+				}
+				if err := args(raw, &in); err != nil {
+					return nil, err
+				}
+				f := app.DomainClientsFilter{Domain: in.Domain, Subdomains: in.Subdomains}
+				if in.Window != "" {
+					d, err := time.ParseDuration(in.Window)
+					if err != nil {
+						return nil, app.Invalid("window", "must be a Go duration such as 15m or 1h")
+					}
+					f.Window = d
+				}
+				return s.Queries.DomainClients(ctx, f)
 			},
 		},
 		{

@@ -24,10 +24,10 @@ general log store.
 
 | Area | Available now | Planned |
 | --- | --- | --- |
-| [Behavioral detection](https://github.com/nextgridit-team/Aegis-DNS/milestone/1) | Queries are recorded and kept under retention windows; no detector runs on them yet | Tunneling indicators, DGA-like names, beaconing, subdomain entropy, abnormal query frequency, new or unusual destinations for a client |
-| [Threat correlation](https://github.com/nextgridit-team/Aegis-DNS/milestone/2) | Block-list feeds in three dialects (hosts, Adblock, RPZ) sync into the ruleset | Evidence from EDR alerts, firewall events and WAF findings; repeated blocked communication attempts; which clients contacted a domain |
-| [Active response](https://github.com/nextgridit-team/Aegis-DNS/milestone/3) | A `respond`-scoped credential contains a client with a temporary policy, verifies the block took effect, and reverses it | Containment driven by a finding; policies scoped to a network; comparing candidate policies against recorded traffic; verification that keeps running until a temporary policy expires |
-| [Agent-native operation](https://github.com/nextgridit-team/Aegis-DNS/milestone/4) | REST API and MCP server over the same methods behind scoped credentials (`read`, `respond`, `admin`), a verifiable audit chain, a read-only dashboard with an event list, and an incident drill (`make drill`) | Signed webhook delivery; credentials limited to named clients and a maximum duration; an MCP prompt that walks an agent through a finding; a drill extended from detection to rollback |
+| [Behavioral detection](https://github.com/nextgridit-team/Aegis-DNS/milestone/1) | Queries are recorded and kept under retention windows; the only detection is the incident drill's fixed-threshold spike check on its own synthetic traffic, and no platform detector or findings exist yet | Tunneling indicators, DGA-like names, beaconing, subdomain entropy, abnormal query frequency, new or unusual destinations for a client |
+| [Threat correlation](https://github.com/nextgridit-team/Aegis-DNS/milestone/2) | Block-list feeds in three dialects (hosts, Adblock, RPZ) sync into the ruleset, and one read answers which clients contacted a domain in a window | Evidence from EDR alerts, firewall events and WAF findings; repeated blocked communication attempts |
+| [Active response](https://github.com/nextgridit-team/Aegis-DNS/milestone/3) | A `respond`-scoped credential contains a client with a temporary policy, verifies the block took effect, and reverses it; a candidate policy's impact can be previewed against recorded queries | Containment driven by a finding; policies scoped to a network; comparing candidate policies against recorded traffic; verification that keeps running until a temporary policy expires |
+| [Agent-native operation](https://github.com/nextgridit-team/Aegis-DNS/milestone/4) | REST API and [MCP server](docs/runbooks/mcp.md) over the same methods behind scoped credentials (`read`, `respond`, `admin`), a verifiable audit chain, a read-only dashboard with an event list, and an incident drill (`make drill`) | Signed webhook delivery; credentials limited to named clients and a maximum duration; an MCP prompt that walks an agent through a finding; a drill extended from detection to rollback |
 
 Detection, when built, will read recorded queries in the management plane; nothing on the answer
 path waits for it.
@@ -70,6 +70,9 @@ exist, not handed a forged address. If port 15353 is taken, start Compose with `
 use that port in the queries.
 
 Tear down with `docker compose -f examples/local-demo/compose.yaml down`.
+
+The example starts no management plane, so it serves no REST API and no MCP listener;
+[the MCP runbook](docs/runbooks/mcp.md) turns that face on for a deployment.
 
 ## A scoped policy change, with its reversal
 

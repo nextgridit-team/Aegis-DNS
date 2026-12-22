@@ -8,12 +8,14 @@ import (
 	"time"
 )
 
-// PolicyMode separates observation from enforcement; monitor-mode policies produce
-// decisions that are logged but not applied.
+// PolicyMode separates observation from enforcement. A monitor-mode policy's rules never
+// reach the rule table the resolver serves from: they are authoring material for the
+// preview, which reports what they would match.
 type PolicyMode uint8
 
 const (
-	// ModeMonitor records what a policy would do without enforcing it.
+	// ModeMonitor holds rules that never reach the rule table. The preview replays them
+	// against recorded history; the data plane never sees them.
 	ModeMonitor PolicyMode = iota + 1
 	// ModeEnforce applies the policy's rules.
 	ModeEnforce
