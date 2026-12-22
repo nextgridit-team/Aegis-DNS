@@ -1412,11 +1412,11 @@
       "properties": {
         "client_id": {
           "type": "string",
-          "description": "The client that issued the queries, as the query log recorded it."
+          "description": "The client that issued the queries, as the query log recorded it. Queries from sources no binding matched all carry the empty client_id, so they answer as one client under that empty id."
         },
         "client_tag": {
           "type": "string",
-          "description": "The most recent tag seen on this client in the window. Empty when the log recorded none."
+          "description": "The tag on this client's most recent query for the domain in the window - a binding renamed mid-incident answers with the name it presented last. Empty when the log recorded none."
         },
         "first_seen": {
           "type": "string",

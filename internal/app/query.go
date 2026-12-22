@@ -66,7 +66,9 @@ type DomainClientsFilter struct {
 	Window     time.Duration `json:"window,omitempty"`
 }
 
-// DomainClient is one client's traffic to the domain inside the window (1.0.73).
+// DomainClient is one client's traffic to the domain inside the window (1.0.73). ClientTag
+// is the tag on the client's most recent query in the window - not a greatest-of aggregation -
+// and an empty ClientID aggregates the queries from sources no binding matched.
 type DomainClient struct {
 	ClientID  string    `json:"client_id"`
 	ClientTag string    `json:"client_tag,omitempty"`

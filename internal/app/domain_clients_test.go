@@ -8,12 +8,14 @@ package app_test
 // every row goes through the management store, the same path the ingest drainer uses.
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nextgridit-team/aegis-dns/internal/app"
+	"github.com/nextgridit-team/aegis-dns/internal/storage"
 )
 
 func TestDomainClientsAnswersWhoContactedIt(t *testing.T) {
@@ -243,5 +245,79 @@ func TestDomainClientsNeedsOnlyReadScope(t *testing.T) {
 	if _, err := h.services.Queries.DomainClients(h.ctx(p, "GET /api/v1/domains/example.test/clients"),
 		app.DomainClientsFilter{Domain: "example.test"}); err != nil {
 		t.Fatalf("domain clients with a read credential: %v", err)
+	}
+}
+
+// taggedRow is one recorded query with the client tag spelled, so the fixtures below can hold
+// a client whose binding's tag changed inside the window - the rename-mid-incident shape.
+type taggedRow struct {
+	client, tag, name, action, upstream string
+	at                                  time.Time
+}
+
+func recordTagged(t *testing.T, h *harness, r taggedRow) {
+	t.Helper()
+	if _, err := h.store.RecordQuery(context.Background(), storage.QueryRow{
+		At: r.at, ClientID: r.client, ClientTag: r.tag, Name: r.name, QType: 1,
+		Rcode: 0, Action: r.action, Generation: 1, Upstream: r.upstream, ElapsedUS: 100,
+	}); err != nil {
+		t.Fatalf("record %s for %s: %v", r.name, r.client, err)
+	}
+}
+
+// TestDomainClientsReportsTheTagFromTheMostRecentRow pins the tag's meaning: the tag on the
+// client's most recent matching row, not an aggregate over the group. The fixture spells the
+// two apart - cam carried "zulu" earlier in the window and "alpha" on its last query, and
+// "zulu" is the lexicographically larger of the two, so a MAX(client_tag) reading answers
+// "zulu" while the most-recent-row reading answers "alpha". A binding renamed mid-incident is
+// exactly this shape, and the operator asking "who is this client" needs the name it
+// presented last.
+func TestDomainClientsReportsTheTagFromTheMostRecentRow(t *testing.T) {
+	h := newHarness(t)
+	now := time.Now().UTC()
+	recordTagged(t, h, taggedRow{client: "cam", tag: "zulu", name: "ads.example.test", action: "nxdomain", at: now.Add(-10 * time.Minute)})
+	recordTagged(t, h, taggedRow{client: "cam", tag: "alpha", name: "ads.example.test", action: "nxdomain", at: now.Add(-2 * time.Minute)})
+
+	got, err := h.services.Queries.DomainClients(h.ctx(h.admin, "GET /api/v1/domains/ads.example.test/clients"),
+		app.DomainClientsFilter{Domain: "ads.example.test"})
+	if err != nil {
+		t.Fatalf("domain clients: %v", err)
+	}
+	if len(got.Clients) != 1 {
+		t.Fatalf("clients = %+v, want cam alone", got.Clients)
+	}
+	cam := got.Clients[0]
+	if cam.ClientID != "cam" || cam.ClientTag != "alpha" {
+		t.Fatalf("cam = %s with tag %q, want the tag from the most recent row (alpha), not the largest (zulu)", cam.ClientID, cam.ClientTag)
+	}
+	if !cam.LastSeen.Equal(now.Add(-2 * time.Minute)) {
+		t.Fatalf("cam last seen = %s, want the -2m row the tag came from", cam.LastSeen)
+	}
+}
+
+// TestDomainClientsAggregatesUnboundSourcesTogether states what the review asked the record to
+// say: queries from sources no binding matched all carry the empty client_id, so they answer
+// as one client under that empty id rather than disappearing from the list.
+func TestDomainClientsAggregatesUnboundSourcesTogether(t *testing.T) {
+	h := newHarness(t)
+	now := time.Now().UTC()
+	recordTagged(t, h, taggedRow{name: "ads.example.test", action: "nxdomain", at: now.Add(-10 * time.Minute)})
+	recordTagged(t, h, taggedRow{name: "ads.example.test", action: "allow", upstream: "1.1.1.1", at: now.Add(-4 * time.Minute)})
+	recordTagged(t, h, taggedRow{client: "tv", tag: "lab", name: "ads.example.test", action: "nxdomain", at: now.Add(-2 * time.Minute)})
+
+	got, err := h.services.Queries.DomainClients(h.ctx(h.admin, "GET /api/v1/domains/ads.example.test/clients"),
+		app.DomainClientsFilter{Domain: "ads.example.test"})
+	if err != nil {
+		t.Fatalf("domain clients: %v", err)
+	}
+	if len(got.Clients) != 2 {
+		t.Fatalf("clients = %+v, want the unbound aggregate and tv", got.Clients)
+	}
+	// tv asked last, so the unbound aggregate answers second.
+	if got.Clients[0].ClientID != "tv" || got.Clients[1].ClientID != "" {
+		t.Fatalf("order = %q, %q; want tv then the empty client_id", got.Clients[0].ClientID, got.Clients[1].ClientID)
+	}
+	if got.Clients[1].Queries != 2 {
+		t.Fatalf("unbound aggregate queries = %d, want both unbound rows counted together", got.Clients[1].Queries)
 	}
 }
