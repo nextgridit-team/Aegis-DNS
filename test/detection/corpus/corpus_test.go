@@ -357,13 +357,26 @@ func TestBehaviourSignatures(t *testing.T) {
 	}
 }
 
-// TestTheCorpusStaysSmallEnoughToScoreQuickly pins the runtime budget: the
-// harness must finish in under a minute on a laptop, and the corpus's size
-// is the whole of that budget.
+// The time budget that limits the corpus. The measurement every detector change quotes, 60
+// corpora, must finish in under a minute on one core of a laptop, with all the detectors that
+// docs/design/detection.md describes registered.
+const (
+	budgetTime      = time.Minute
+	budgetCorpora   = 60
+	budgetDetectors = 7
+	// budgetPerRecord is what one detector may take for one record. It is twice the 2.4
+	// microseconds that BenchmarkScorePerRecord in test/detection/eval gave on a desktop
+	// core on 2026-12-22, because a laptop's core is assumed to be half as fast.
+	budgetPerRecord = 4800 * time.Nanosecond
+
+	maxRecords = int(budgetTime / (budgetCorpora * budgetDetectors * budgetPerRecord))
+)
+
+// TestTheCorpusStaysSmallEnoughToScoreQuickly pins the corpus to its time budget. To raise the
+// limit, measure again and change the number that moved; never drop a behaviour to get under it.
 func TestTheCorpusStaysSmallEnoughToScoreQuickly(t *testing.T) {
-	c := Generate(7)
-	if c.Total() > 20000 {
-		t.Fatalf("corpus has %d records, want at most 20000", c.Total())
+	if total := Generate(7).Total(); total > maxRecords {
+		t.Fatalf("corpus has %d records, and the time budget allows %d", total, maxRecords)
 	}
 }
 
