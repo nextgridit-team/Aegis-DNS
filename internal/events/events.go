@@ -86,6 +86,24 @@ const (
 	TypeRetentionDisabled = "retention.disabled"
 )
 
+// KnownTypes is every event type this build can publish, in declaration order. It is what a
+// caller that filters by type validates a filter against, so a subscription cannot be created
+// for a name nobody emits: an event-type filter that matches nothing is a misconfiguration the
+// surface refuses at authoring time rather than a silent no-op an operator discovers weeks
+// later in a delivery log that never grew.
+func KnownTypes() []string {
+	return []string{
+		TypeFeedStale,
+		TypePolicyExpired,
+		TypePolicyPublished,
+		TypePolicyReverted,
+		TypePolicyDeleted,
+		TypeRetentionPruned,
+		TypeRetentionPruneFailed,
+		TypeRetentionDisabled,
+	}
+}
+
 // Event is one published fact.
 type Event struct {
 	// Sequence is the bus-wide order. It is the SSE event id and the resume cursor.

@@ -24,7 +24,7 @@ each on the address you choose. A shape that keeps both on this machine:
 
 On start-up the log names the listener and the tool count:
 
-    aegisd MCP over streamable HTTP addr=127.0.0.1:8090 tools=31
+    aegisd MCP over streamable HTTP addr=127.0.0.1:8090 tools=32
 
 ## Connecting over the network
 

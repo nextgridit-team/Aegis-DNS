@@ -127,12 +127,12 @@ func authorState(t *testing.T, s *Store) (tokens, policies, feeds, auditEntries 
 }
 
 // TestAnOlderStoreIsMigratedWithoutLoss is the upgrade rehearsal at the layer that performs it.
-// A store left at migration 8 — the head before retention's tables existed — is opened by the
+// A store left at migration 9 — the head before the webhook tables existed — is opened by the
 // current build; goose must take it to head, every row must survive, the audit chain must still
-// verify, and the tables migration 9 adds must be usable afterwards.
+// verify, and the tables migration 10 adds must be usable afterwards.
 func TestAnOlderStoreIsMigratedWithoutLoss(t *testing.T) {
 	ctx := context.Background()
-	old, path := storeAtMigration(t, 8)
+	old, path := storeAtMigration(t, 9)
 	tokens, policies, feeds, auditCount := authorState(t, old)
 	before, err := old.AuditRange(ctx, "", "")
 	if err != nil {
@@ -154,8 +154,8 @@ func TestAnOlderStoreIsMigratedWithoutLoss(t *testing.T) {
 	if err != nil {
 		t.Fatalf("schemaVersion: %v", err)
 	}
-	if version != 10 {
-		t.Fatalf("schema version after upgrade = %d, want 10", version)
+	if version != 11 {
+		t.Fatalf("schema version after upgrade = %d, want 11", version)
 	}
 	facts, err := cur.Integrity(ctx)
 	if err != nil {
@@ -202,7 +202,16 @@ func TestAnOlderStoreIsMigratedWithoutLoss(t *testing.T) {
 		t.Fatalf("retention_prunes rows = %d, want the one just written", prunes)
 	}
 
-	// Migration 10's tables are usable too, and the widened check accepts the new target: a
+	// Migration 10's tables are usable too, through the seam that writes them.
+	if err := cur.CreateWebhookSubscription(ctx, WebhookSubscriptionRow{
+		ID: "whk-upgrade", URL: "https://example.com/hook", EventTypes: []string{"feed.stale"},
+		Secret: "whs-upgrade", CreatedBy: "agent:upgrade",
+		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("webhook_subscriptions is not usable after the upgrade: %v", err)
+	}
+
+	// Migration 11's tables are usable too, and the widened check accepts the new target: a
 	// findings prune record is a row the rebuilt table must be able to hold. The finding's
 	// evidence_rows_retained is false here because the query log holds nothing, which is also
 	// the honest answer for a store upgraded before any detector ever ran.
@@ -258,7 +267,7 @@ func TestANewerStoreIsRefused(t *testing.T) {
 		t.Fatalf("open raw: %v", err)
 	}
 	if _, err := raw.ExecContext(ctx,
-		`INSERT INTO goose_db_version (version_id, is_applied) VALUES (11, 1)`); err != nil {
+		`INSERT INTO goose_db_version (version_id, is_applied) VALUES (12, 1)`); err != nil {
 		_ = raw.Close()
 		t.Fatalf("record a newer version: %v", err)
 	}
@@ -273,7 +282,7 @@ func TestANewerStoreIsRefused(t *testing.T) {
 	if err == nil {
 		t.Fatal("Migrate accepted a store written by a newer release: goose reports no migrations to run and the build would serve it")
 	}
-	for _, want := range []string{"schema version 11", "head is 10", "newer release"} {
+	for _, want := range []string{"schema version 12", "head is 11", "newer release"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("refusal %q does not name %q", err, want)
 		}
@@ -287,8 +296,8 @@ func TestANewerStoreIsRefused(t *testing.T) {
 	if facts.Tokens != 1 {
 		t.Fatalf("tokens after the refusal = %d, want 1; the refusal was not read-only", facts.Tokens)
 	}
-	if version, err := schemaVersion(ctx, cur.db); err != nil || version != 11 {
-		t.Fatalf("schema version after the refusal = %d (%v), want the 11 it was refused for", version, err)
+	if version, err := schemaVersion(ctx, cur.db); err != nil || version != 12 {
+		t.Fatalf("schema version after the refusal = %d (%v), want the 12 it was refused for", version, err)
 	}
 }
 
@@ -300,24 +309,26 @@ func TestHeadVersionIsTheHighestMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("headVersion: %v", err)
 	}
-	if head != 10 {
-		t.Fatalf("headVersion = %d, want 10 (migrations/00010_findings.sql)", head)
+	if head != 11 {
+		t.Fatalf("headVersion = %d, want 11 (migrations/00011_findings.sql)", head)
 	}
-	if _, err := os.Stat(filepath.Join("migrations", "00010_findings.sql")); err != nil {
-		t.Fatalf("the migration the head names is not on disk: %v", err)
+	for _, name := range []string{"00010_webhooks.sql", "00011_findings.sql"} {
+		if _, err := os.Stat(filepath.Join("migrations", name)); err != nil {
+			t.Fatalf("the migration %s is not on disk: %v", name, err)
+		}
 	}
 }
 
-// TestARetentionHistorySurvivesTheFindingsRebuild is the upgrade rehearsal for migration 10's
+// TestARetentionHistorySurvivesTheFindingsRebuild is the upgrade rehearsal for migration 11's
 // one structural change: widening the retention target check means rebuilding
 // retention_prunes, and a rebuild that lost the history it was asked to keep would turn a
-// table the operator reads into a table the upgrade emptied. A store left at migration 9 with
+// table the operator reads into a table the upgrade emptied. A store left at migration 10 with
 // a prune history — including a failure row, which is the shape a broken deployment carries —
 // is upgraded; every row must survive with its id, target and outcome, and the rebuilt check
 // must still refuse a target nobody defines.
 func TestARetentionHistorySurvivesTheFindingsRebuild(t *testing.T) {
 	ctx := context.Background()
-	old, path := storeAtMigration(t, 9)
+	old, path := storeAtMigration(t, 10)
 	now := time.Now().UTC()
 	for i, target := range []string{TargetQueryLog, TargetAuditLog, TargetAuditLog} {
 		outcome, deletions := "pruned", 12+i
@@ -347,7 +358,7 @@ func TestARetentionHistorySurvivesTheFindingsRebuild(t *testing.T) {
 	}
 	defer func() { _ = cur.Close() }()
 	if err := cur.Migrate(ctx); err != nil {
-		t.Fatalf("Migrate a 9 store: %v", err)
+		t.Fatalf("Migrate a 10 store: %v", err)
 	}
 	got := historyRows(t, cur.DB())
 	if len(got) != 3 {

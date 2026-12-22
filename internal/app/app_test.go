@@ -92,6 +92,7 @@ func newHarnessDeps(t *testing.T, clock func() time.Time, clients config.ClientI
 		Idempotency: store,
 		Approvals:   store,
 		Findings:    store,
+		Webhooks:    store,
 		Bus:         bus,
 		Retention:   store,
 		RetentionPolicy: app.RetentionPolicy{

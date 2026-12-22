@@ -1,5 +1,5 @@
 {
-  "contract_version": "1.0.77",
+  "contract_version": "1.0.78",
   "routes": [
     {
       "method": "GET",
@@ -54,6 +54,12 @@
       "path": "/api/v1/capabilities",
       "scope": "public",
       "exemption": "3.2"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/domains/{domain}/clients",
+      "scope": "read",
+      "tool": "queries.domain_clients"
     },
     {
       "method": "GET",
@@ -216,6 +222,36 @@
       "path": "/api/v1/status",
       "scope": "read",
       "exemption": "3.1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/webhooks",
+      "scope": "admin",
+      "tool": "webhooks.list"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/webhooks",
+      "scope": "admin",
+      "tool": "webhooks.create"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/webhooks/{id}",
+      "scope": "admin",
+      "tool": "webhooks.delete"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/webhooks/{id}",
+      "scope": "admin",
+      "tool": "webhooks.get"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/webhooks/{id}/deliveries",
+      "scope": "admin",
+      "tool": "webhooks.deliveries"
     }
   ],
   "tools": [
@@ -320,6 +356,10 @@
       "route": "PUT /api/v1/policies/{id}"
     },
     {
+      "name": "queries.domain_clients",
+      "route": "GET /api/v1/domains/{domain}/clients"
+    },
+    {
       "name": "queries.get",
       "route": "GET /api/v1/queries/{id}"
     },
@@ -354,6 +394,26 @@
     {
       "name": "rules.revert",
       "route": "POST /api/v1/publish/revert"
+    },
+    {
+      "name": "webhooks.create",
+      "route": "POST /api/v1/webhooks"
+    },
+    {
+      "name": "webhooks.delete",
+      "route": "DELETE /api/v1/webhooks/{id}"
+    },
+    {
+      "name": "webhooks.deliveries",
+      "route": "GET /api/v1/webhooks/{id}/deliveries"
+    },
+    {
+      "name": "webhooks.get",
+      "route": "GET /api/v1/webhooks/{id}"
+    },
+    {
+      "name": "webhooks.list",
+      "route": "GET /api/v1/webhooks"
     }
   ],
   "exemptions": [

@@ -406,28 +406,28 @@ func TestParityAcrossFixtures(t *testing.T) {
 // TestParityCounts states the size of each side, so a fixture that silently loses half its rows is
 // a failure rather than a smaller comparison that still passes.
 //
-// The counts are stated as they are, not as symmetry would like them: 34 routes face 34 tools
-// (one of them the GET /api/v1/status alias) plus two documented route exemptions. Not "34 vs 34"
+// The counts are stated as they are, not as symmetry would like them: 42 routes face 40 tools
+// (one of them the GET /api/v1/status alias) plus two documented route exemptions. Not "42 vs 42"
 // flatly - two routes genuinely have no tool, and a test that demanded one for each would force a
 // second tool over a single service method, which the registry forbids.
 func TestParityCounts(t *testing.T) {
 	d, fx := auditDeclaration(t)
 	contract, _ := contractRoutes(t)
 
-	if len(contract) != 36 {
-		t.Errorf("route-table.json lists %d routes, want 36", len(contract))
+	if len(contract) != 42 {
+		t.Errorf("route-table.json lists %d routes, want 42", len(contract))
 	}
-	if len(fx.Routes) != 36 {
-		t.Errorf("parity-audit.json audits %d routes, want 36", len(fx.Routes))
+	if len(fx.Routes) != 42 {
+		t.Errorf("parity-audit.json audits %d routes, want 42", len(fx.Routes))
 	}
-	if len(fx.Tools) != 34 {
-		t.Errorf("parity-audit.json declares %d tools, want 34", len(fx.Tools))
+	if len(fx.Tools) != 40 {
+		t.Errorf("parity-audit.json declares %d tools, want 40", len(fx.Tools))
 	}
-	if got := len(Catalog()); got != 34 {
-		t.Errorf("the registry holds %d tools, want 34", got)
+	if got := len(Catalog()); got != 40 {
+		t.Errorf("the registry holds %d tools, want 40", got)
 	}
-	if got := len(d.routeToTool); got != 34 {
-		t.Errorf("%d routes map to a tool, want 34", got)
+	if got := len(d.routeToTool); got != 40 {
+		t.Errorf("%d routes map to a tool, want 40", got)
 	}
 
 	// Exemptions: exactly the two route-level ones, each naming a route that really has no tool,
@@ -476,8 +476,8 @@ func TestParityCounts(t *testing.T) {
 			t.Errorf("route %s is both mapped and exempted", key)
 		}
 	}
-	if total := len(d.routeToTool) + len(d.routeArgued); total != 36 {
-		t.Errorf("32 mapped + %d exempt = %d, want 34 + 2 = 36: 34 routes ↔ 32 tools + 2 exemptions", len(d.routeArgued), total)
+	if total := len(d.routeToTool) + len(d.routeArgued); total != 42 {
+		t.Errorf("40 mapped + %d exempt = %d, want 40 + 2 = 42: 40 routes ↔ 40 tools + 2 exemptions", len(d.routeArgued), total)
 	}
 }
 

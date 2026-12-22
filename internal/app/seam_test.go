@@ -42,7 +42,9 @@ var storageNamesInServiceLayer = []string{
 	"ApprovalPending",
 	"ApprovalRejected",
 	"ApprovalRow",
+	"ClientActivity",
 	"Cursor",
+	"DomainClientsFilter",
 	"ErrFeedNameTaken",
 	"ErrFindingClosed",
 	"ErrNoAuditEntry",
@@ -53,6 +55,7 @@ var storageNamesInServiceLayer = []string{
 	"ErrNoSuchPolicy",
 	"ErrNoSuchPolicyVersion",
 	"ErrNoSuchToken",
+	"ErrNoSuchWebhook",
 	"Feed",
 	"FeedNameTakenError",
 	"FindingAcknowledged",
@@ -74,6 +77,13 @@ var storageNamesInServiceLayer = []string{
 	"RetentionState",
 	"SampleRow",
 	"SyncRecord",
+	"WebhookDeliveryCursor",
+	"WebhookDeliveryRow",
+	"WebhookDelivered",
+	"WebhookFailed",
+	"WebhookPending",
+	"WebhookSubscriptionCursor",
+	"WebhookSubscriptionRow",
 }
 
 // storageDriverNames are the identifiers that would bind this package to one backend, present or

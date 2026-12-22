@@ -56,8 +56,9 @@ func newFixture(t *testing.T) *fixture {
 		Feeds: store, Policies: store, Audit: store, Queries: store,
 		Tokens: store, System: store, Publisher: comp, Auth: manager,
 		Syncer:    ingest.NewSyncer(store, ingest.NewFetcher("0.1.0"), adapters, now),
-		Approvals: store, ApprovalTTL: time.Hour,
-		Bus: bus, Now: now, CompilerVersion: "0.1.0",
+		Approvals: store,
+		Webhooks:  store,
+		Bus:       bus, Now: now, CompilerVersion: "0.1.0",
 	})
 	if err != nil {
 		t.Fatalf("services: %v", err)
@@ -370,6 +371,13 @@ func minimalArgs(t *testing.T, name string) json.RawMessage {
 		return json.RawMessage(`{"policy_id":"pol-000000","version":1}`)
 	case "policies.delete":
 		return json.RawMessage(`{"id":"pol-000000"}`)
+	case "webhooks.delete":
+		return json.RawMessage(`{"id":"whk-000000"}`)
+	case "webhooks.create":
+		// Minimal valid args so the refusal the test is proving is the scope check, not
+		// argument decoding: argument shape is guarded by the schema test, this one is the
+		// audit chain.
+		return json.RawMessage(`{"url":"https://example.com/audited","event_types":["feed.stale"]}`)
 	case "policies.update":
 		return json.RawMessage(`{"id":"pol-000000","name":"x","mode":"enforce","rules":[{"pattern":"a.example","match":"exact","action":"nxdomain"}]}`)
 	case "policies.create":

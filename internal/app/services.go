@@ -84,6 +84,13 @@ type QueryStore interface {
 	// rather than every row on the wire (contract 1.0.63). clientID narrows the window to one
 	// client in the same statement; empty means every client.
 	QueryStats(ctx context.Context, since, until time.Time, clientID string, top int) (storage.QueryStats, error)
+	// DomainClients aggregates query_log per client for one domain (contract 1.0.76), so
+	// the read is one grouped statement rather than every row on the wire. The exact
+	// match seeks query_log_name; the filter's Subdomains widens the match to names
+	// under the domain, at label boundaries only, and a %.domain LIKE cannot seek that
+	// index - its arm is a window-bounded index walk, the same cost class as QueryStats
+	// over the same window. The plan is pinned by a storage test, not asserted here.
+	DomainClients(ctx context.Context, f storage.DomainClientsFilter) ([]storage.ClientActivity, error)
 }
 
 // TokenStore is the credential repository.
@@ -178,6 +185,10 @@ type Deps struct {
 	// findings surface: the reads answer "not configured" rather than an empty page,
 	// because an empty findings page and an unbacked one are different facts.
 	Findings FindingStore
+	// Webhooks stores event-delivery subscriptions and their delivery records. Nil
+	// means this process refuses the webhook surface rather than accepting registrations it
+	// can neither match events against nor deliver; the engine wiring fails the same way.
+	Webhooks WebhookStore
 
 	// Retention is the prune state the status read reports. Nil means this process does not
 	// read the retention tables, and the status carries no retention section rather than an
@@ -250,6 +261,7 @@ type Services struct {
 	Idempotency  IdempotencyService
 	Approvals    ApprovalService
 	Findings     FindingService
+	Webhooks     WebhookService
 }
 
 // New wires the services.
@@ -268,6 +280,10 @@ func New(d Deps) (*Services, error) {
 		// create path, which is a gate that does not bind. Make the wiring mistake a startup
 		// error instead.
 		return nil, errors.New("app: an Approvals store is required; a nil store would fail open")
+	}
+	if d.Webhooks == nil {
+		// Same rule for webhooks: a nil store would accept subscriptions into a void.
+		return nil, errors.New("app: a Webhooks store is required; a nil store would fail open")
 	}
 	if d.MaxTempTTL <= 0 {
 		d.MaxTempTTL = 24 * time.Hour
@@ -291,6 +307,7 @@ func New(d Deps) (*Services, error) {
 		Events:       &eventsService{base: base},
 		Idempotency:  &idempotencyService{base: base},
 		Findings:     &findingService{base: base},
+		Webhooks:     &webhookService{base: base},
 	}, nil
 }
 

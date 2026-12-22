@@ -249,3 +249,29 @@ func sequences(evs []events.Event) []uint64 {
 	}
 	return out
 }
+
+// TestKnownTypesListsTheWholeVocabulary pins the authoring-side validation set: a subscription's
+// event-type filter is validated against KnownTypes, so a type that is publishable but missing
+// from the list is a type no webhook can subscribe to, and a stale entry is a type that looks
+// subscribable but never fires. Both directions of drift fail here.
+func TestKnownTypesListsTheWholeVocabulary(t *testing.T) {
+	got := events.KnownTypes()
+	want := []string{
+		events.TypeFeedStale, events.TypePolicyExpired, events.TypePolicyPublished,
+		events.TypePolicyReverted, events.TypePolicyDeleted, events.TypeRetentionPruned,
+		events.TypeRetentionPruneFailed, events.TypeRetentionDisabled,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("KnownTypes has %d entries, want %d", len(got), len(want))
+	}
+	seen := map[string]bool{}
+	for i, typ := range got {
+		if typ != want[i] {
+			t.Fatalf("KnownTypes[%d] = %q, want %q (declaration order)", i, typ, want[i])
+		}
+		if seen[typ] {
+			t.Fatalf("KnownTypes lists %q twice", typ)
+		}
+		seen[typ] = true
+	}
+}

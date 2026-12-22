@@ -35,6 +35,7 @@ type fixture struct {
 	bus     *events.Bus
 	policy  string
 	feed    string
+	webhook string
 	query   int64
 	finding string
 }
@@ -86,6 +87,7 @@ func newFixtureFull(t *testing.T, publish, seed bool, capacity int) *fixture {
 		Idempotency: store,
 		Approvals:   store,
 		Findings:    store,
+		Webhooks:    store,
 		ApprovalTTL: time.Hour,
 		Syncer:      ingest.NewSyncer(store, ingest.NewFetcher("0.1.0"), adapters, now),
 		Bus:         bus,
@@ -148,6 +150,13 @@ func newFixtureFull(t *testing.T, publish, seed bool, capacity int) *fixture {
 		t.Fatalf("fixture feed: %v", err)
 	}
 	f.feed = feed.ID
+	hook, err := svcs.Webhooks.CreateWebhook(adminCtx, app.WebhookSpec{
+		URL: "https://example.com/aegisd-hook", EventTypes: []string{events.TypeFeedStale},
+	})
+	if err != nil {
+		t.Fatalf("fixture webhook: %v", err)
+	}
+	f.webhook = hook.ID
 	row, err := store.RecordQuery(ctx, storage.QueryRow{At: time.Now().UTC(), ClientID: "c1",
 		Name: "ads.example.com", QType: 1, Rcode: 0})
 	if err != nil {
@@ -284,6 +293,18 @@ func (f *fixture) createDisposableFeed(t *testing.T) string {
 	return feed.ID
 }
 
+func (f *fixture) createDisposableWebhook(t *testing.T) string {
+	t.Helper()
+	hook, err := f.app.Webhooks.CreateWebhook(f.adminCtx(), app.WebhookSpec{
+		URL:        "https://example.com/disposable-" + fmt.Sprint(time.Now().UnixNano()),
+		EventTypes: []string{events.TypePolicyReverted},
+	})
+	if err != nil {
+		t.Fatalf("disposable webhook: %v", err)
+	}
+	return hook.ID
+}
+
 // policyBody is a valid authoring body.
 func policyBody(name string) map[string]any {
 	return map[string]any{
@@ -297,6 +318,15 @@ func feedBody(name string) map[string]any {
 		"name": name, "url": "http://127.0.0.1:1/hosts.txt", "dialect": "hosts",
 		"category": "ads", "refresh_every": "24h", "license": "CC0",
 		"terms_url": "https://example.com/terms", "ack_by": "agent:test",
+	}
+}
+
+// webhookBody is a valid authoring body for a subscription; the name prefixes the endpoint
+// path so repeated creates do not collide.
+func webhookBody(name string) map[string]any {
+	return map[string]any{
+		"url":         "https://example.com/" + name + fmt.Sprint(time.Now().UnixNano()),
+		"event_types": []string{events.TypeFeedStale, events.TypePolicyPublished},
 	}
 }
 
@@ -408,6 +438,10 @@ func (f *fixture) fixtureFor(t *testing.T, pattern, method string) routeFixture 
 		return routeFixture{path: "/api/v1/policies/" + f.policy + "/test", status: 200}
 	case "/api/v1/stats":
 		return routeFixture{path: pattern, status: 200}
+	case "/api/v1/domains/{domain}/clients":
+		// The fixture's own bootstrap query was ads.example.com from client c1, so the
+		// matrix observes a 200 over a real (one-client) answer rather than an empty one.
+		return routeFixture{path: "/api/v1/domains/ads.example.com/clients", status: 200}
 	case "/api/v1/approvals":
 		return routeFixture{path: pattern, status: 200}
 	case "/api/v1/approvals/{id}/decide":
@@ -461,6 +495,18 @@ func (f *fixture) fixtureFor(t *testing.T, pattern, method string) routeFixture 
 			t.Fatalf("audit fixture: %v", err)
 		}
 		return routeFixture{path: "/api/v1/audit/" + page.Entries[0].ID, status: 200}
+	case "/api/v1/webhooks":
+		if method == "POST" {
+			return routeFixture{path: pattern, body: webhookBody("matrix-"), status: 201}
+		}
+		return routeFixture{path: pattern, status: 200}
+	case "/api/v1/webhooks/{id}":
+		if method == "DELETE" {
+			return routeFixture{path: "/api/v1/webhooks/" + f.createDisposableWebhook(t), status: 204}
+		}
+		return routeFixture{path: "/api/v1/webhooks/" + f.webhook, status: 200}
+	case "/api/v1/webhooks/{id}/deliveries":
+		return routeFixture{path: "/api/v1/webhooks/" + f.webhook + "/deliveries", status: 200}
 	}
 	return routeFixture{path: pattern, status: 200}
 }

@@ -487,6 +487,11 @@ func TestOpenAPIStatusesAreReal(t *testing.T) {
 	if codeS != http.StatusUnprocessableEntity {
 		t.Fatalf("stats with a nonsense window = %d (%s), want 422", codeS, truncate(bodyS))
 	}
+	codeDC, bodyDC, _ := f.do(t, http.MethodGet, "/api/v1/domains/example.test/clients?window=nonsense", f.tokens["read"], nil)
+	note("GET", "/api/v1/domains/{domain}/clients", codeDC)
+	if codeDC != http.StatusUnprocessableEntity {
+		t.Fatalf("domain clients with a nonsense window = %d (%s), want 422", codeDC, truncate(bodyDC))
+	}
 	codeT, bodyT, _ := f.do(t, http.MethodPost, "/api/v1/policies/does-not-exist/test", f.tokens["read"], nil)
 	note("POST", "/api/v1/policies/{id}/test", codeT)
 	if codeT != http.StatusNotFound {

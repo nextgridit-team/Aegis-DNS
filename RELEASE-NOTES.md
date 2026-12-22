@@ -26,19 +26,101 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.77` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
-| store schema | head `10` | `ls internal/storage/migrations \| tail -1` prints `00010_findings.sql`; a running instance reports `"store_migrated":"ok: schema 10"` |
+| REST and MCP contract | `1.0.78` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| store schema | head `11` | `ls internal/storage/migrations \| tail -1` prints `00011_findings.sql`; a running instance reports `"store_migrated":"ok: schema 11"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.77
+1.0.78
 $ ls internal/storage/migrations | tail -1
-00010_findings.sql
+00011_findings.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
     ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
+
+## 2026-12-22 — events are delivered to signed webhooks (this tree; in no published image)
+
+**Before:** an agent or an operator learned that something happened — a feed went stale, a
+policy was published — by polling the event window. Nothing told another system, and there
+was no way to register one that should be.
+
+**Now:** an admin can register an endpoint and have platform events delivered to it as signed
+HTTP POSTs. Five admin-scoped routes (`GET`/`POST /api/v1/webhooks`, `GET`/`DELETE
+/api/v1/webhooks/{id}`, `GET /api/v1/webhooks/{id}/deliveries` — create and delete are
+destructive) and five matching MCP tools (`webhooks.list`, `webhooks.create`, `webhooks.get`,
+`webhooks.delete`, `webhooks.deliveries`) manage the surface. The store schema moves to head
+`10` (`00010_webhooks.sql`, additive, with a Down path).
+
+The secret an endpoint verifies with is minted at create and returned exactly once, in the
+create response; no read path carries it — the read view type has no secret field — and the
+create route is deliberately not idempotency-cached, so the replay cache cannot become a
+second place the secret crosses the wire. Each request carries `Aegis-Delivery-Id`,
+`Aegis-Timestamp` and `Aegis-Signature` (`v1=<hex>`, HMAC-SHA256 over id, timestamp and the
+exact body), and a receiver verifies by recomputing that HMAC in constant time.
+
+A delivery lives inside a stated budget: six attempts over an exponential backoff doubling
+to 8m (30s, 1m, 2m, 4m, 8m), a 10s timeout per attempt, and a terminal `failed` row
+carrying the last status and error — failure is a state an operator reads on the delivery
+surface, never a silent drop. Registering an endpoint is an instruction to make the platform
+issue HTTP requests, so URLs are checked at authoring time and every dial is re-checked at
+send time against the non-public ranges (loopback, private, link-local including the cloud
+metadata addresses, CGNAT and more); a deployment that genuinely needs a private endpoint
+opts that subscription in with `allow_private_addresses`, and the flag is visible on the read.
+
+```
+$ python3 -c 'import json;print([r for r in json.load(open("docs/public-contract/route-table.json"))["routes"] if "webhooks" in r["path"]])' | tr ',' '\n' | grep -o "'/api/v1/webhooks[^']*'"
+'/api/v1/webhooks'
+'/api/v1/webhooks'
+'/api/v1/webhooks/{id}'
+'/api/v1/webhooks/{id}'
+'/api/v1/webhooks/{id}/deliveries'
+$ go test -count=1 -run TestHTTPSenderSignsWhatItSends ./internal/webhook -v
+=== RUN   TestHTTPSenderSignsWhatItSends
+--- PASS: TestHTTPSenderSignsWhatItSends (0.00s)
+PASS
+ok  github.com/nextgridit-team/aegis-dns/internal/webhook	0.004s
+$ go test -count=1 -run TestEngineMatchesSubscriptionsBeyondTheFirstPage ./internal/webhook -v
+=== RUN   TestEngineMatchesSubscriptionsBeyondTheFirstPage
+--- PASS: TestEngineMatchesSubscriptionsBeyondTheFirstPage (0.00s)
+PASS
+ok  github.com/nextgridit-team/aegis-dns/internal/webhook	0.010s
+```
+
+The first test is the receiver's own recipe executed against a live server: the sender's test
+boots an endpoint, receives a signed request, and verifies the signature exactly as a receiver
+must. The second proves the event consumer walks the whole subscription listing — a matching
+subscription past the first page of the scan still gets its delivery.
+
+## 2026-12-22 — which clients contacted a domain (this tree; in no published image)
+
+**Before:** the query log answered how much traffic a window held (`GET /api/v1/stats`) and what
+one query was (`GET /api/v1/queries/{id}`), but the question an operator asks when a name looks
+suspicious — *which of my clients is talking to it?* — had no endpoint: the answer had to be
+assembled by pulling raw query pages and grouping them by hand.
+
+**Now:** `GET /api/v1/domains/{domain}/clients` answers it in one read. The domain is matched
+exactly by default; `?subdomains=true` widens it to subdomains at label boundaries
+(`a.example.com` counts for `example.com`, `notexample.com` does not). The answer lists each
+client's query count, allowed/blocked split, first and last contact in the window (default 15m,
+clamped to `[1m, 24h]`), most recent activity first, capped at 200 clients with a `truncated`
+flag. The same read is the MCP tool `queries.domain_clients`. A domain with no traffic is an
+empty list, not a 404; a domain that cannot be a domain is a 422 naming the field.
+
+```
+$ git show 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad:internal/api/routes.go | grep -c 'domains/{domain}/clients'
+0
+$ go test -count=1 -run TestDomainClients ./internal/api ./internal/app ./internal/mcp
+ok  	github.com/nextgridit-team/aegis-dns/internal/api\t4.275s
+ok  	github.com/nextgridit-team/aegis-dns/internal/app\t5.957s
+ok  	github.com/nextgridit-team/aegis-dns/internal/mcp\t1.923s
+```
+
+The three suites are the demonstration: the app suite proves the aggregation (label boundary,
+window clamp, 200-client cap, truncation flag, normalization), the api suite pins the wire shape
+over the real router, and the mcp suite proves the tool returns the service's answer rather than
+recomputing it.
 
 ## 2026-12-22 — findings are stored, listed and triaged (this tree; in no published image)
 
@@ -48,7 +130,7 @@ operator decided to do about it — but the store had no table for them, the API
 read one, and the only record of an incident was the temporary policy someone created in
 response, which expires and takes the history with it.
 
-**Now:** the store gains the `findings` table (schema 10) plus a detection cursor the pass
+**Now:** the store gains the `findings` table (schema 11) plus a detection cursor the pass
 advances in the same transaction that writes what it found. A finding names its detector and
 version, the client and domain it is about, the behaviour window, first and last seen,
 occurrences, severity, confidence, the evidence metrics that tripped it, and — computed at read

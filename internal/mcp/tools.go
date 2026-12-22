@@ -706,6 +706,36 @@ func Catalog() []*tool {
 			},
 		},
 		{
+			Name: "queries.domain_clients", Title: "Clients that contacted a domain",
+			Description: "Which clients contacted one domain inside a window: who asked, when they first and last asked, and how much of their traffic to it was allowed versus blocked — the per-client answer to an incident Stats can only total. The domain matches exactly by default; subdomains=true also counts names one or more labels under it, at label boundaries only (a.example.test counts for example.test, notexample.test does not). The domain is lowercased and a trailing dot is dropped. The window defaults to 15m and is clamped to [1m, 24h]; the answer states the window it used. At most 200 clients are returned, newest activity first, with `truncated` true when the cap cut the list. A client's `client_tag` is the tag on its most recent query in the window, not a greatest-of aggregation. Queries from sources no binding matched all carry the empty `client_id`, so they answer as one client under that empty id. The aggregation happens in app.QueryService.DomainClients, so this and GET /api/v1/domains/{domain}/clients cannot disagree.",
+			Scope:       app.ScopeRead,
+			Service:     "Queries.DomainClients",
+			Schema: object(map[string]any{
+				"domain":     str("The domain to answer for, e.g. example.test. Lowercase without a trailing dot; uppercase and one trailing dot are accepted and normalized."),
+				"subdomains": boolProp("Also count names one or more labels under the domain, at label boundaries only. The bare domain always counts."),
+				"window":     dur("Window shorthand such as 15m or 1h. Defaults to 15m, clamped to [1m, 24h]."),
+			}, "domain"),
+			Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
+				var in struct {
+					Domain     string `json:"domain"`
+					Subdomains bool   `json:"subdomains"`
+					Window     string `json:"window"`
+				}
+				if err := args(raw, &in); err != nil {
+					return nil, err
+				}
+				f := app.DomainClientsFilter{Domain: in.Domain, Subdomains: in.Subdomains}
+				if in.Window != "" {
+					d, err := time.ParseDuration(in.Window)
+					if err != nil {
+						return nil, app.Invalid("window", "must be a Go duration such as 15m or 1h")
+					}
+					f.Window = d
+				}
+				return s.Queries.DomainClients(ctx, f)
+			},
+		},
+		{
 			Name: "queries.get", Title: "Get a recorded query",
 			Description: "One query-log entry by id.",
 			Scope:       app.ScopeRead,
@@ -931,6 +961,124 @@ func Catalog() []*tool {
 					return nil, err
 				}
 				return s.Events.ListEvents(ctx, in)
+			},
+		},
+
+		// --- webhooks --------------------------------------------------------------
+		//
+		// One tool per route, all admin: the tools exist so an operator can register and
+		// inspect event delivery the same way they register feeds, not so any credential
+		// can enumerate where this deployment reports to.
+		{
+			Name: "webhooks.list", Title: "List event-delivery subscriptions",
+			Description: "Page webhook subscriptions: the endpoint URL, the event types each wants, and whether private addresses were allowed. The signing secret is never included; it is shown only by webhooks.create.",
+			Scope:       app.ScopeAdmin,
+			Service:     "Webhooks.ListWebhooks",
+			Schema: object(map[string]any{
+				"cursor": str("Opaque page cursor from a previous call."),
+				"limit":  intProp("Page size. The service clamps it."),
+			}),
+			Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
+				var in app.WebhookFilter
+				if err := args(raw, &in); err != nil {
+					return nil, err
+				}
+				return s.Webhooks.ListWebhooks(ctx, in)
+			},
+		},
+		{
+			Name: "webhooks.create", Title: "Register an event-delivery subscription",
+			Description: "Register an HTTPS endpoint to receive signed webhook deliveries for the named event types. The response carries the HMAC signing secret exactly once: an operator who loses it deletes the subscription and re-registers. The URL is refused at authoring time unless it is public (or private addresses were explicitly allowed), and every delivery dials with the same rule.",
+			Scope:       app.ScopeAdmin,
+			Mutating:    true,
+			Service:     "Webhooks.CreateWebhook",
+			Schema: object(map[string]any{
+				"url":                     str("The endpoint to POST envelopes to. http or https, no userinfo, no fragment."),
+				"event_types":             strArray("Which events to deliver. There is no catch-all, so a new type is never silently delivered."),
+				"include_client_data":     boolProp("Carry query-client context in the envelope. Off by default: client identities are the data plane's business, not a receiver's."),
+				"allow_private_addresses": boolProp("Allow delivery to private, loopback, link-local and CGNAT ranges. Off by default; this is an explicit exception, and it is recorded with the subscription."),
+			}, "url", "event_types"),
+			Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
+				var in app.WebhookSpec
+				if err := args(raw, &in); err != nil {
+					return nil, err
+				}
+				return s.Webhooks.CreateWebhook(ctx, in)
+			},
+		},
+		{
+			Name: "webhooks.get", Title: "Read one event-delivery subscription",
+			Description: "Read one subscription: endpoint, event types, flags. The signing secret is not included in any read.",
+			Scope:       app.ScopeAdmin,
+			Service:     "Webhooks.GetWebhook",
+			Schema: object(map[string]any{
+				"id": str("The subscription id."),
+			}, "id"),
+			Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
+				var in struct {
+					ID string `json:"id"`
+				}
+				if err := args(raw, &in); err != nil {
+					return nil, err
+				}
+				if in.ID == "" {
+					return nil, app.Invalid("id", "a subscription id is required")
+				}
+				return s.Webhooks.GetWebhook(ctx, in.ID)
+			},
+		},
+		{
+			Name: "webhooks.delete", Title: "Delete an event-delivery subscription",
+			Description: "Remove a subscription. Its deliveries go with it: an endpoint an operator removed is not a backlog the platform owes.",
+			Scope:       app.ScopeAdmin,
+			Mutating:    true,
+			Service:     "Webhooks.DeleteWebhook",
+			Schema: object(map[string]any{
+				"id": str("The subscription id."),
+			}, "id"),
+			Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
+				var in struct {
+					ID string `json:"id"`
+				}
+				if err := args(raw, &in); err != nil {
+					return nil, err
+				}
+				if in.ID == "" {
+					return nil, app.Invalid("id", "a subscription id is required")
+				}
+				if err := s.Webhooks.DeleteWebhook(ctx, in.ID); err != nil {
+					return nil, err
+				}
+				return map[string]any{"id": in.ID, "deleted": true}, nil
+			},
+		},
+		{
+			Name: "webhooks.deliveries", Title: "List a subscription's delivery attempts",
+			Description: "Page one subscription's delivery records, newest first: state (pending, delivered, failed), attempts, the last HTTP status or error, and the next attempt time. This is the surface for \"is my endpoint receiving anything\".",
+			Scope:       app.ScopeAdmin,
+			Service:     "Webhooks.ListWebhookDeliveries",
+			Schema: object(map[string]any{
+				"id":     str("The subscription id."),
+				"state":  str("Keep only this state: pending, delivered or failed."),
+				"cursor": str("Opaque page cursor from a previous call."),
+				"limit":  intProp("Page size. The service clamps it."),
+			}, "id"),
+			Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
+				var in struct {
+					ID     string `json:"id"`
+					State  string `json:"state"`
+					Cursor string `json:"cursor"`
+					Limit  int    `json:"limit"`
+				}
+				if err := args(raw, &in); err != nil {
+					return nil, err
+				}
+				if in.ID == "" {
+					return nil, app.Invalid("id", "a subscription id is required")
+				}
+				return s.Webhooks.ListWebhookDeliveries(ctx, in.ID, app.WebhookDeliveryFilter{
+					State: in.State, Cursor: in.Cursor, Limit: in.Limit,
+				})
 			},
 		},
 	}
