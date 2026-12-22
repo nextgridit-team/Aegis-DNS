@@ -390,19 +390,19 @@
       "id": "3.1",
       "kind": "route",
       "subject": "GET /api/v1/status",
-      "title": "Route orphan: `GET /api/v1/status` \u2014 no tool. Do not add one."
+      "title": "Route orphan: `GET /api/v1/status` — no tool. Do not add one."
     },
     {
       "id": "3.2",
       "kind": "route",
       "subject": "GET /api/v1/capabilities",
-      "title": "Route orphan: `GET /api/v1/capabilities` \u2014 no tool, probably correctly."
+      "title": "Route orphan: `GET /api/v1/capabilities` — no tool, probably correctly."
     },
     {
       "id": "3.3",
       "kind": "tool",
       "subject": "events.list",
-      "title": "Tool orphan: `events.list` \u2014 no Appendix R route. The tool stays; the table is missing the row."
+      "title": "Tool orphan: `events.list` — no Appendix R route. The tool stays; the table is missing the row."
     }
   ]
 }

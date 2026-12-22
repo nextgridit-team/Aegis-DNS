@@ -36,9 +36,10 @@ func TestLongestPrefixWins(t *testing.T) {
 	if got := idx.TagFor(netip.MustParseAddr("10.0.9.9")); got != "lab" {
 		t.Fatalf("tag = %q, want lab (only the /16 contains it)", got)
 	}
-	// An unbound source has no identity.
-	if got := idx.TagFor(netip.MustParseAddr("192.0.2.44")); got != "" {
-		t.Fatalf("tag = %q, want empty for an unbound source", got)
+	// An unbound source has no identity: no tag and no id, because a row that stored
+	// one without the other would claim an owner the resolver never resolved.
+	if res := idx.Resolve(netip.MustParseAddr("192.0.2.44")); res.Tag != "" || res.ID != "" {
+		t.Fatalf("resolve = %+v, want both fields empty for an unbound source", res)
 	}
 	// A bare address is a /32 and beats any containing prefix.
 	cfg2, err := config.Decode(strings.NewReader(`{"clients":[
@@ -52,6 +53,13 @@ func TestLongestPrefixWins(t *testing.T) {
 	if got := idx.TagFor(netip.MustParseAddr("10.0.0.7")); got != "host" {
 		t.Fatalf("tag = %q, want host (a /32 beats a /16)", got)
 	}
+	// The binding's id travels with its tag on the same longest-prefix walk.
+	if res := idx.Resolve(netip.MustParseAddr("10.0.0.7")); res.Tag != "host" || res.ID != "c" {
+		t.Fatalf("resolve = %+v, want {host c}: the id the query log records is the binding's own", res)
+	}
+	if res := idx.Resolve(netip.MustParseAddr("10.0.5.5")); res.Tag != "lab" || res.ID != "a" {
+		t.Fatalf("resolve = %+v, want {lab a}: the containing /16's binding", res)
+	}
 }
 
 // tagSink is a minimal EventSink that records the tag the packet path attached.
@@ -60,27 +68,27 @@ type tagSink func(QueryEvent)
 func (f tagSink) Emit(ev QueryEvent) { f(ev) }
 func (tagSink) Dropped() uint64      { return 0 }
 
-// TestQueryCarriesTheResolvedTag: the listener resolves once and the tag reaches both
-// the evaluator and the event, while no address crosses that boundary.
+// TestQueryCarriesTheResolvedTag: the listener resolves once and the tag and the binding
+// id reach both the evaluator and the event, while no address crosses that boundary.
 func TestQueryCarriesTheResolvedTag(t *testing.T) {
-	// The sink runs on the server's goroutine, so the tag is handed over on a channel
-	// rather than through a shared variable.
-	tags := make(chan string, 1)
+	// The sink runs on the server's goroutine, so the resolution is handed over on a
+	// channel rather than through a shared variable.
+	events := make(chan QueryEvent, 1)
 	up := startStubUpstream(t, answeringStub(t))
 
 	srv, err := NewServer(
 		ServerOptions{
 			Addr: "127.0.0.1:0", UDPSize: 512, MaxInflight: 8,
-			ClientTag: NewClientIndex([]config.ClientBinding{
+			ClientResolve: NewClientIndex([]config.ClientBinding{
 				{ID: "a", Tag: "loopback", Prefixes: []string{"127.0.0.0/8"}},
-			}).TagFor,
+			}).Resolve,
 		},
 		func() *policy.CompiledSet {
 			set := compileSet(t)
 			return set
 		},
 		&ClientExchanger{Address: up},
-		tagSink(func(ev QueryEvent) { tags <- ev.ClientTag }),
+		tagSink(func(ev QueryEvent) { events <- ev }),
 	)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -102,9 +110,12 @@ func TestQueryCarriesTheResolvedTag(t *testing.T) {
 		t.Fatalf("exchange: %v", err)
 	}
 	select {
-	case got := <-tags:
-		if got != "loopback" {
-			t.Fatalf("event tag = %q, want loopback", got)
+	case got := <-events:
+		if got.ClientTag != "loopback" {
+			t.Fatalf("event tag = %q, want loopback", got.ClientTag)
+		}
+		if got.ClientID != "a" {
+			t.Fatalf("event client id = %q, want a: the binding's id rides beside the tag so the query log can filter by client", got.ClientID)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("no query event reached the sink")
@@ -137,7 +148,7 @@ func TestWildcardListenerResolvesMappedPeerToItsTag(t *testing.T) {
 	set := compileTagged(t, 1, idx.Tags(), blockRule("block-staff", "staffonly.test", "staff"))
 	up := startStubUpstream(t, answeringStub(t))
 	srv, err := NewServer(ServerOptions{
-		Addr: ":0", UDPSize: 4096, MaxInflight: 8, ClientTag: idx.TagFor,
+		Addr: ":0", UDPSize: 4096, MaxInflight: 8, ClientResolve: idx.Resolve,
 	}, func() *policy.CompiledSet { return set }, &ClientExchanger{Address: up}, nil)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)

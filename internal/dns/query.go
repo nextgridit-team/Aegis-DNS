@@ -16,8 +16,13 @@ import (
 // deliberately not a wire type: it carries no json tags, and the sink maps it onto
 // events.Event, the only shape that reaches SSE, retrieval or MCP.
 type QueryEvent struct {
-	At         time.Time
-	ClientTag  string
+	At        time.Time
+	ClientTag string
+	// ClientID is the binding id the source address resolved to, empty when no binding
+	// matched. It is what the query log's client filters and the detection pillar's
+	// findings key on; it is recorded beside the tag, never instead of it, and it is
+	// the only id the event carries — the address itself does not cross into storage.
+	ClientID   string
 	ClientIP   netip.Addr
 	Name       string
 	QType      uint16
@@ -59,11 +64,14 @@ func (s *Server) resolve(ctx context.Context, r *mdns.Msg, proto Protocol, clien
 
 	// Resolve identity once, before any other decision (D38(b)): the same tag then
 	// reaches the policy evaluation, the route selection that follows in a later
-	// slice, the event and the log line, so two resolutions cannot disagree.
-	tag := ""
-	if tagFor := s.clientTag.Load(); tagFor != nil {
-		tag = (*tagFor)(client)
+	// slice, the event and the log line, so two resolutions cannot disagree. The id
+	// comes from the same resolution as the tag — one table, one walk — so a reload
+	// can never hand the event a tag from one index and an id from another.
+	resolved := ClientResolution{}
+	if resolve := s.clientResolve.Load(); resolve != nil {
+		resolved = (*resolve)(client)
 	}
+	tag := resolved.Tag
 	if tag == "" {
 		// D44: an unbound source is visible as a count. This is the one place a query's
 		// identity is decided, so it is the only place the counter can be incremented
@@ -84,6 +92,7 @@ func (s *Server) resolve(ctx context.Context, r *mdns.Msg, proto Protocol, clien
 					At: start, Name: strings.TrimSuffix(strings.ToLower(q.Name), "."),
 					QType: q.Qtype, QClass: q.Qclass, Protocol: proto, ClientIP: client,
 					ClientTag: tag,
+					ClientID:  resolved.ID,
 					Rcode:     rcode, Elapsed: time.Since(start),
 					Detail: detail,
 				})
@@ -118,6 +127,7 @@ func (s *Server) resolve(ctx context.Context, r *mdns.Msg, proto Protocol, clien
 		QClass:    q.Qclass,
 		Protocol:  proto,
 		ClientTag: tag,
+		ClientID:  resolved.ID,
 		ClientIP:  client,
 	}
 

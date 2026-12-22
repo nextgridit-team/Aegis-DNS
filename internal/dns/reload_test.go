@@ -294,7 +294,7 @@ func TestUnboundQueriesCountsOnlyUnboundSources(t *testing.T) {
 	set := compileTagged(t, 1, idx.Tags(), blockRule("staff-only", "scoped.test", "staff"))
 
 	srv, err := NewServer(
-		ServerOptions{Addr: "127.0.0.1:0", UDPSize: 512, MaxInflight: 8, ClientTag: idx.TagFor},
+		ServerOptions{Addr: "127.0.0.1:0", UDPSize: 512, MaxInflight: 8, ClientResolve: idx.Resolve},
 		func() *policy.CompiledSet { return set },
 		&ClientExchanger{Address: "127.0.0.1:1"},
 		nil,
@@ -326,7 +326,7 @@ func TestEngineStatusRendersUnboundQueries(t *testing.T) {
 	idx := mustIndex(t, `{"clients":[{"id":"a","tag":"staff","prefixes":["192.0.2.0/24"]}]}`)
 	set := compileTagged(t, 1, idx.Tags())
 	srv, err := NewServer(
-		ServerOptions{Addr: "127.0.0.1:0", UDPSize: 512, MaxInflight: 8, ClientTag: idx.TagFor},
+		ServerOptions{Addr: "127.0.0.1:0", UDPSize: 512, MaxInflight: 8, ClientResolve: idx.Resolve},
 		func() *policy.CompiledSet { return set },
 		&ClientExchanger{Address: "127.0.0.1:1"},
 		nil,
@@ -431,7 +431,7 @@ func TestRouteMissesCountsTaggedQueriesAnsweredNowhere(t *testing.T) {
 	set := compileTagged(t, 1, idx.Tags())
 	ex := &probeExchanger{fail: true}
 	srv, err := NewServer(
-		ServerOptions{Addr: "127.0.0.1:0", UDPSize: 512, MaxInflight: 8, ClientTag: idx.TagFor},
+		ServerOptions{Addr: "127.0.0.1:0", UDPSize: 512, MaxInflight: 8, ClientResolve: idx.Resolve},
 		func() *policy.CompiledSet { return set }, ex, nil)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)

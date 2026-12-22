@@ -4320,6 +4320,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "client_tag",
+            "in": "query",
+            "required": false,
+            "description": "Keep only queries from clients carrying this binding tag — the spelling an operator knows a client by, where client_id is the binding's id. Same window and same zeros-not-everyone rule as client_id.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "security": [

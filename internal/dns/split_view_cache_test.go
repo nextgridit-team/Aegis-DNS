@@ -55,11 +55,11 @@ func TestCacheDoesNotCrossClientViews(t *testing.T) {
 		t.Fatalf("NewServer: %v", err)
 	}
 	srv.SetCache(NewCache(100, 5*time.Minute, time.Hour, time.Minute))
-	srv.SetClientTag(func(a netip.Addr) string {
+	srv.SetClientResolve(func(a netip.Addr) ClientResolution {
 		if a == netip.MustParseAddr("127.0.0.1") {
-			return "lan"
+			return ClientResolution{Tag: "lan", ID: "lan-box"}
 		}
-		return "guest"
+		return ClientResolution{Tag: "guest", ID: "guest-box"}
 	})
 
 	lan, guest := netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("127.0.0.2")

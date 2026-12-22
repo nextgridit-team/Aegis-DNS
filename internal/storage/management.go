@@ -853,6 +853,16 @@ type NameCount struct {
 	Count int64
 }
 
+// QueryStatsFilter is one aggregation over query_log: the window, the client filters that
+// narrow it, and the cap on names. The zero value is the whole log, newest last.
+type QueryStatsFilter struct {
+	Since     time.Time
+	Until     time.Time
+	ClientID  string
+	ClientTag string
+	Top       int
+}
+
 // QueryStats aggregates query_log over [since, until) in one pass for the totals and one for
 // the blocked names. The bounds and the top-N cap are the caller's: storage does not decide
 // what "the window" means (StatsFilter does, in the service layer), and it does not decide
@@ -861,12 +871,15 @@ type NameCount struct {
 // clientID narrows every count to one client, in the same statement that applies the window,
 // so there is no second definition of "this client's traffic" to drift from ListQueries'. An
 // empty clientID counts every client; a clientID that recorded nothing returns zeros, never
-// the unfiltered answer.
+// the unfiltered answer. ClientTag narrows by the binding's tag instead of its id — the
+// spelling an operator knows a client by — with the same empty-means-everyone rule; set
+// together with clientID they intersect, because both name the same rows or none.
 //
 // "Blocked" is every action that is not allow, which is the same reading PreviewPolicy uses.
 // "NoUpstream" counts rows answered without an upstream, which is the only cache-hit signal
 // the recorded row carries.
-func (s *Store) QueryStats(ctx context.Context, since, until time.Time, clientID string, top int) (QueryStats, error) {
+func (s *Store) QueryStats(ctx context.Context, f QueryStatsFilter) (QueryStats, error) {
+	since, until, clientID, clientTag, top := f.Since, f.Until, f.ClientID, f.ClientTag, f.Top
 	if err := s.checkReady(); err != nil {
 		return QueryStats{}, err
 	}
@@ -881,6 +894,10 @@ func (s *Store) QueryStats(ctx context.Context, since, until time.Time, clientID
 	if clientID != "" {
 		where += ` AND client_id = ?`
 		args = append(args, clientID)
+	}
+	if clientTag != "" {
+		where += ` AND client_tag = ?`
+		args = append(args, clientTag)
 	}
 	var out QueryStats
 	// LIMIT is the caller's cap on names, so it is in the statement rather than applied to
