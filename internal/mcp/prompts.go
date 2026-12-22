@@ -143,7 +143,8 @@ func renderIncidentOpen(args map[string]string) (string, error) {
 
 	b.WriteString("2. Preview the collateral. Call policies.preview with the candidate: name=\"incident-<id>\", mode=\"enforce\", ")
 	b.WriteString("priority 100, one rule {pattern: <the name>, match: \"subdomains\", action: \"nxdomain\"}. ")
-	b.WriteString("Expected: an impact preview whose matched_queries is the traffic this would have blocked. ")
+	b.WriteString("Expected: an impact preview whose matched_queries is the traffic this would have blocked, counted per query. ")
+	b.WriteString("If history_truncated is true the window was cut short and every count in the preview is a lower bound: say so in the report. ")
 	b.WriteString("If collateral_risk is true an allow rule already matches that name, so the block would break something: ")
 	b.WriteString("stop and report it — do not block a name the rule table is deliberately allowing.\n\n")
 

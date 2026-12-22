@@ -153,15 +153,17 @@ func (s *policyService) PreviewPolicy(ctx context.Context, spec policy.PolicySpe
 	if err != nil {
 		return policy.ImpactPreview{}, Invalid("rules", err.Error())
 	}
-	samples, err := s.deps.Queries.QuerySamples(ctx, s.now().Add(-24*time.Hour), policy.PreviewMaxSamples)
+	sampleRows, truncated, err := s.deps.Queries.QuerySamples(ctx, s.now().Add(-24*time.Hour), policy.PreviewMaxSamples)
 	if err != nil {
 		return policy.ImpactPreview{}, Internal(err.Error())
 	}
-	window := policy.ImpactWindow{Hours: 24, Samples: make([]policy.QuerySample, 0, len(samples))}
-	for _, row := range samples {
+	window := policy.ImpactWindow{Hours: 24, Samples: make([]policy.QuerySample, 0, len(sampleRows))}
+	for _, row := range sampleRows {
+		// Hits is the group's query count, so a name queried many times counts that many
+		// times, not once.
 		window.Samples = append(window.Samples, policy.QuerySample{
 			Name: row.Name, QType: row.QType, ClientID: row.ClientID,
-			ClientTag: row.ClientTag, Hits: 1,
+			ClientTag: row.ClientTag, Hits: row.Hits,
 		})
 	}
 	// The diff is against the stored policy with the same name, so previewing an update
@@ -173,6 +175,9 @@ func (s *policyService) PreviewPolicy(ctx context.Context, spec policy.PolicySpe
 	}
 	preview := policy.Preview(set, window)
 	preview.Diff = policy.DiffRules(current, rules)
+	// Storage may have cut the window before the pure preview ever saw it; either cut
+	// makes the counts lower bounds, and the response says so once for both.
+	preview.HistoryTruncated = preview.HistoryTruncated || truncated
 	return preview, nil
 }
 
