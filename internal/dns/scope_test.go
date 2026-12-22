@@ -97,7 +97,7 @@ func TestScopedRuleFiresByResolvedTag(t *testing.T) {
 	up := startStubUpstream(t, answeringStub(t))
 
 	srv, err := NewServer(ServerOptions{
-		Addr: "127.0.0.1:0", UDPSize: 4096, MaxInflight: 8, ClientTag: idx.TagFor,
+		Addr: "127.0.0.1:0", UDPSize: 4096, MaxInflight: 8, ClientResolve: idx.Resolve,
 	}, func() *policy.CompiledSet { return set }, &ClientExchanger{Address: up}, nil)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -150,7 +150,7 @@ func TestSwappingTheClientIndexChangesTheVerdict(t *testing.T) {
 	up := startStubUpstream(t, answeringStub(t))
 
 	srv, err := NewServer(ServerOptions{
-		Addr: "127.0.0.1:0", UDPSize: 4096, MaxInflight: 8, ClientTag: guestFirst.TagFor,
+		Addr: "127.0.0.1:0", UDPSize: 4096, MaxInflight: 8, ClientResolve: guestFirst.Resolve,
 	}, func() *policy.CompiledSet { return set }, &ClientExchanger{Address: up}, nil)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -169,7 +169,7 @@ func TestSwappingTheClientIndexChangesTheVerdict(t *testing.T) {
 	if resp := queryFrom(t, "udp", addr, "127.0.0.2", "staffonly.test."); resp.Rcode != mdns.RcodeSuccess {
 		t.Fatalf("before the swap: rcode = %d, want success (the source is a guest)", resp.Rcode)
 	}
-	srv.SetClientTag(staffSecond.TagFor)
+	srv.SetClientResolve(staffSecond.Resolve)
 	if resp := queryFrom(t, "udp", addr, "127.0.0.2", "staffonly.test."); resp.Rcode != mdns.RcodeNameError {
 		t.Fatalf("after the swap: rcode = %d, want nxdomain (the source is staff now)", resp.Rcode)
 	}

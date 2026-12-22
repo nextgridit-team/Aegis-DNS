@@ -44,6 +44,7 @@ func blockedEvent(name string) dns.QueryEvent {
 	return dns.QueryEvent{
 		At:         time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC),
 		ClientTag:  "staff",
+		ClientID:   "staff-lab",
 		ClientIP:   netip.MustParseAddr("192.0.2.10"),
 		Name:       name,
 		QType:      1,
@@ -71,7 +72,7 @@ func TestRecordRoundTripsEveryField(t *testing.T) {
 		t.Fatalf("Event: %v", err)
 	}
 	if out.Name != in.Name || out.Action != in.Action || out.Rcode != in.Rcode ||
-		out.ClientTag != in.ClientTag || out.ClientIP != in.ClientIP || out.QType != in.QType ||
+		out.ClientTag != in.ClientTag || out.ClientID != in.ClientID || out.ClientIP != in.ClientIP || out.QType != in.QType ||
 		out.QClass != in.QClass || out.Protocol != in.Protocol || out.RuleID != in.RuleID ||
 		out.Generation != in.Generation || out.FromCache != in.FromCache ||
 		out.Truncated != in.Truncated || out.Upstream != in.Upstream ||

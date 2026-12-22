@@ -21,11 +21,11 @@ import (
 func TestDomainClientsAnswersWhoContactedIt(t *testing.T) {
 	h := newHarness(t)
 	now := time.Now().UTC()
-	recordClient(t, h, "tv", now.Add(-10*time.Minute), "ads.example.test", "nxdomain", "")
-	recordClient(t, h, "tv", now.Add(-2*time.Minute), "ads.example.test", "allow", "1.1.1.1")
-	recordClient(t, h, "laptop", now.Add(-5*time.Minute), "ads.example.test", "nxdomain", "")
+	recordClient(t, h, clientRow{id: "tv", tag: "lab", at: now.Add(-10 * time.Minute), name: "ads.example.test", action: "nxdomain", upstream: ""})
+	recordClient(t, h, clientRow{id: "tv", tag: "lab", at: now.Add(-2 * time.Minute), name: "ads.example.test", action: "allow", upstream: "1.1.1.1"})
+	recordClient(t, h, clientRow{id: "laptop", tag: "lab", at: now.Add(-5 * time.Minute), name: "ads.example.test", action: "nxdomain", upstream: ""})
 	// Different domain: present in the store, absent from the answer.
-	recordClient(t, h, "tv", now.Add(-1*time.Minute), "tracker.other.test", "nxdomain", "")
+	recordClient(t, h, clientRow{id: "tv", tag: "lab", at: now.Add(-1 * time.Minute), name: "tracker.other.test", action: "nxdomain", upstream: ""})
 
 	got, err := h.services.Queries.DomainClients(h.ctx(h.admin, "GET /api/v1/domains/ads.example.test/clients"),
 		app.DomainClientsFilter{Domain: "ads.example.test"})
@@ -69,7 +69,7 @@ func TestDomainClientsMatchesAtLabelBoundaries(t *testing.T) {
 		{"lookalike", "notexample.test"},
 		{"other", "example.test.org"},
 	} {
-		recordClient(t, h, row.client, now.Add(-time.Minute), row.name, "allow", "1.1.1.1")
+		recordClient(t, h, clientRow{id: row.client, tag: "lab", at: now.Add(-time.Minute), name: row.name, action: "allow", upstream: "1.1.1.1"})
 	}
 	ctx := h.ctx(h.admin, "GET /api/v1/domains/example.test/clients")
 
@@ -110,11 +110,11 @@ func TestDomainClientsMatchesAtLabelBoundaries(t *testing.T) {
 func TestDomainClientsEscapesLikeWildcards(t *testing.T) {
 	h := newHarness(t)
 	now := time.Now().UTC()
-	recordClient(t, h, "literal", now.Add(-time.Minute), "a.ex_mple.test", "allow", "1.1.1.1")
+	recordClient(t, h, clientRow{id: "literal", tag: "lab", at: now.Add(-time.Minute), name: "a.ex_mple.test", action: "allow", upstream: "1.1.1.1"})
 	// exAmple.test matches the LIKE pattern %.ex_mple.test only if _ is read as "any one
 	// character"; matched literally it is a different name and must not be counted.
-	recordClient(t, h, "wildcard", now.Add(-time.Minute), "a.exAmple.test", "allow", "1.1.1.1")
-	recordClient(t, h, "literal", now.Add(-30*time.Second), "a.ex_mple.test", "nxdomain", "")
+	recordClient(t, h, clientRow{id: "wildcard", tag: "lab", at: now.Add(-time.Minute), name: "a.exAmple.test", action: "allow", upstream: "1.1.1.1"})
+	recordClient(t, h, clientRow{id: "literal", tag: "lab", at: now.Add(-30 * time.Second), name: "a.ex_mple.test", action: "nxdomain", upstream: ""})
 
 	got, err := h.services.Queries.DomainClients(h.ctx(h.admin, "GET /api/v1/domains/ex_mple.test/clients"),
 		app.DomainClientsFilter{Domain: "ex_mple.test", Subdomains: true})
@@ -135,9 +135,9 @@ func TestDomainClientsEscapesLikeWildcards(t *testing.T) {
 func TestDomainClientsStatesAndHonoursTheWindow(t *testing.T) {
 	h := newHarness(t)
 	now := time.Now().UTC()
-	recordClient(t, h, "recent", now.Add(-30*time.Second), "w.example.test", "allow", "1.1.1.1")
-	recordClient(t, h, "older", now.Add(-2*time.Minute), "w.example.test", "allow", "1.1.1.1")
-	recordClient(t, h, "far", now.Add(-2*time.Hour), "w.example.test", "allow", "1.1.1.1")
+	recordClient(t, h, clientRow{id: "recent", tag: "lab", at: now.Add(-30 * time.Second), name: "w.example.test", action: "allow", upstream: "1.1.1.1"})
+	recordClient(t, h, clientRow{id: "older", tag: "lab", at: now.Add(-2 * time.Minute), name: "w.example.test", action: "allow", upstream: "1.1.1.1"})
+	recordClient(t, h, clientRow{id: "far", tag: "lab", at: now.Add(-2 * time.Hour), name: "w.example.test", action: "allow", upstream: "1.1.1.1"})
 	ctx := h.ctx(h.admin, "GET /api/v1/domains/w.example.test/clients")
 
 	got, err := h.services.Queries.DomainClients(ctx, app.DomainClientsFilter{Domain: "w.example.test"})
@@ -171,8 +171,7 @@ func TestDomainClientsReportsTruncationAtTheCap(t *testing.T) {
 	// cap+1 clients so the cut is real, each with one row a labelled second apart: the
 	// survivors are the most recent cap, deterministically.
 	for i := 0; i <= app.DomainClientsMaxClients; i++ {
-		recordClient(t, h, fmt.Sprintf("client-%03d", i), now.Add(-time.Duration(app.DomainClientsMaxClients+1-i)*time.Second),
-			"cap.example.test", "allow", "1.1.1.1")
+		recordClient(t, h, clientRow{id: fmt.Sprintf("client-%03d", i), tag: "lab", at: now.Add(-time.Duration(app.DomainClientsMaxClients+1-i) * time.Second), name: "cap.example.test", action: "allow", upstream: "1.1.1.1"})
 	}
 	got, err := h.services.Queries.DomainClients(h.ctx(h.admin, "GET /api/v1/domains/cap.example.test/clients"),
 		app.DomainClientsFilter{Domain: "cap.example.test"})
@@ -198,7 +197,7 @@ func TestDomainClientsReportsTruncationAtTheCap(t *testing.T) {
 func TestDomainClientsNormalizesTheDomainTheWayItIsStored(t *testing.T) {
 	h := newHarness(t)
 	now := time.Now().UTC()
-	recordClient(t, h, "tv", now.Add(-time.Minute), "echo.example.test", "allow", "1.1.1.1")
+	recordClient(t, h, clientRow{id: "tv", tag: "lab", at: now.Add(-time.Minute), name: "echo.example.test", action: "allow", upstream: "1.1.1.1"})
 	ctx := h.ctx(h.admin, "GET /api/v1/domains/ECHO.Example.TEST./clients")
 
 	got, err := h.services.Queries.DomainClients(ctx, app.DomainClientsFilter{Domain: "ECHO.Example.TEST."})

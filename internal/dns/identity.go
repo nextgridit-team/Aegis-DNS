@@ -1,9 +1,9 @@
 package dns
 
 // Client identity resolution (M1.5 criterion 1, D38(b)). The listener resolves a source
-// address to a client TAG once per query; the tag is the only identity the policy
-// evaluator and (in a later slice) the route table ever see. No address crosses that
-// boundary.
+// address to a client once per query; the tag is the identity the policy evaluator and
+// (in a later slice) the route table see, and the binding's id is what the query log
+// records beside it. No address crosses that boundary.
 
 import (
 	"net/netip"
@@ -18,7 +18,22 @@ import (
 // wholesale by a config reload, without the packet path taking a lock.
 type ClientTagFunc func(netip.Addr) string
 
-// ClientIndex maps a source address to a client tag by longest-prefix match. It is
+// ClientResolution is what one source address resolves to: the binding's tag — the
+// identity the policy evaluator scopes rules by — and the binding's id, which the query
+// log records so client filters and findings can key on it. Both are empty when no
+// binding contains the address: the unbound case is a value, not an error, and the
+// recorded row stores empty client fields rather than a guessed owner.
+type ClientResolution struct {
+	Tag string
+	ID  string
+}
+
+// ClientResolveFunc resolves a source address to the client it belongs to. It is a
+// named type for the same reason ClientTagFunc is: a *ClientIndex method value behind
+// an atomic pointer, replaced wholesale by a reload, never locked on the packet path.
+type ClientResolveFunc func(netip.Addr) ClientResolution
+
+// ClientIndex maps a source address to a client by longest-prefix match. It is
 // built once per config load — the table is immutable after construction, so the query
 // path only reads it — and a reload replaces the whole index rather than editing it.
 type ClientIndex struct {
@@ -28,6 +43,7 @@ type ClientIndex struct {
 type clientPrefix struct {
 	prefix netip.Prefix
 	tag    string
+	id     string
 }
 
 // NewClientIndex builds the index from the validated bindings. The rule it
@@ -45,7 +61,7 @@ func NewClientIndex(bindings []config.ClientBinding) *ClientIndex {
 				// unbound source — the one direction that must never fail quiet.
 				panic("dns: NewClientIndex got an unparseable prefix " + strconv.Quote(raw) + ": " + err.Error())
 			}
-			idx.entries = append(idx.entries, clientPrefix{prefix: p, tag: b.Tag})
+			idx.entries = append(idx.entries, clientPrefix{prefix: p, tag: b.Tag, id: b.ID})
 		}
 	}
 	// Longest prefix first, so the first match is the most specific one.
@@ -58,25 +74,33 @@ func NewClientIndex(bindings []config.ClientBinding) *ClientIndex {
 	return idx
 }
 
-// TagFor returns the tag bound to addr, or "" when no prefix contains it.
+// Resolve returns the client the address belongs to: the binding's tag and its id, both
+// empty when no prefix contains it.
 //
 // The address is unmapped first because the shipped listener binds a wildcard address,
 // and a wildcard UDP/TCP socket on Linux reports an IPv4 peer as the 4-in-6 form
 // (::ffff:a.b.c.d). netip.Prefix.Contains is family-strict, so a 4-in-6 address never
-// matches an IPv4 binding: without this the tag would be empty for every IPv4 client of
-// a dual-stack resolver, and every tag-scoped rule would be inert. Failing quiet here is
-// the one direction the identity contract says must never happen.
-func (c *ClientIndex) TagFor(addr netip.Addr) string {
+// matches an IPv4 binding: without this the client would be unbound for every IPv4
+// client of a dual-stack resolver, and every tag-scoped rule would be inert. Failing
+// quiet here is the one direction the identity contract says must never happen.
+func (c *ClientIndex) Resolve(addr netip.Addr) ClientResolution {
 	if c == nil || !addr.IsValid() {
-		return ""
+		return ClientResolution{}
 	}
 	addr = addr.Unmap()
 	for _, e := range c.entries {
 		if e.prefix.Contains(addr) {
-			return e.tag
+			return ClientResolution{Tag: e.tag, ID: e.id}
 		}
 	}
-	return ""
+	return ClientResolution{}
+}
+
+// TagFor returns the tag bound to addr, or "" when no prefix contains it. It is the
+// tag-only view of Resolve, so the management path and the listener can never disagree
+// about which client an address belongs to: one table, one longest-prefix walk.
+func (c *ClientIndex) TagFor(addr netip.Addr) string {
+	return c.Resolve(addr).Tag
 }
 
 // Len reports how many prefixes are indexed, for status and tests.

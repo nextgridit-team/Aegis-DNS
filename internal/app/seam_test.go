@@ -73,6 +73,7 @@ var storageNamesInServiceLayer = []string{
 	"PolicyVersionRow",
 	"QueryRow",
 	"QueryStats",
+	"QueryStatsFilter",
 	"RetentionPrune",
 	"RetentionState",
 	"SampleRow",
