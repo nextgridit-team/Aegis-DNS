@@ -315,7 +315,7 @@ func TestRunSeedsAddsCorporaUp(t *testing.T) {
 // defaults: what each detector was built to find stays found, and the main corpus's
 // look-alikes stay unnamed. The challenge split is reported by the command, not pinned.
 func TestShippedDetectorsKeepTheirMeasuredBehaviour(t *testing.T) {
-	built := map[string]string{"entropy.subdomain_labels": "tunnel", "dga.nxdomain_run": "dga"}
+	built := map[string]string{"entropy.subdomain_labels": "tunnel", "dga.nxdomain_run": "dga", "beacon.fixed_interval": "beacon"}
 	for _, s := range RunSeeds(7, 10, Detectors, 500) {
 		target, known := built[s.Detector]
 		if !known {

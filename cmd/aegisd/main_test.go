@@ -155,6 +155,10 @@ func TestStartupRefusesADetectorThresholdThatDoesNotApply(t *testing.T) {
 	if code == 0 || !strings.Contains(output, "dga failed percent") {
 		t.Fatalf("exit %d, output %q; want a refusal naming the percentage", code, output)
 	}
+	code, output = runAegisd(t, "-detection-beacon-min-samples", "5")
+	if code == 0 || !strings.Contains(output, "beacon samples") {
+		t.Fatalf("exit %d, output %q; want a refusal naming the samples", code, output)
+	}
 	t.Setenv("AEGIS_DETECTION_SUBDOMAIN_ENTROPY_WINDOW", "0s")
 	code, output = runAegisd(t)
 	if code == 0 || !strings.Contains(output, "subdomain entropy window") {
