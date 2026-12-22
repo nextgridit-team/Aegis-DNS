@@ -26,13 +26,13 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.83` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| REST and MCP contract | `1.0.85` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
 | store schema | head `14` | `ls internal/storage/migrations \| tail -1` prints `00014_policy_networks.sql`; a running instance reports `"store_migrated":"ok: schema 14"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.83
+1.0.85
 $ ls internal/storage/migrations | tail -1
 00014_policy_networks.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
@@ -136,6 +136,21 @@ $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table
 1.0.81
 $ python3 -c 'import json;p=json.load(open("docs/openapi.json"))["paths"]["/api/v1/stats"]["get"]["parameters"];print([x["name"] for x in p])'
 ['window', 'from', 'to', 'client_id', 'client_tag']
+```
+
+## 2026-12-22 — a scoped policy says who else its tag covers (this tree; in no published image)
+
+**Before:** a policy's `client_ids` resolved to client tags when it was stored, and the compiled rule enforced on the tag — by design, and tested. But nothing said so: the create and update responses repeated only the named `client_ids`, and the impact preview did not list the other clients the tag covers. During an incident, a responder containing one client silently contained every client sharing its tag, and the approval was judged against a narrower scope than the one enforced.
+
+**Now:** the three places an operator judges a scope from show the tag. The create, temporary-create, update and pending-approval responses carry `client_tags`, one row per named client id with the tag its binding maps to. The impact preview carries `client_coverage`: for each tag the candidate compiles to, every client that tag covers — the tag's whole membership from the client vocabulary, not only the clients named and not only the clients observed querying in the window — with the true count beside a capped list (10 per tag; the count is never capped). An absent `client_coverage` means the candidate is unscoped and covers every client. The tool descriptions for `policies.create`, `policies.update` and `policies.preview` state that `client_ids` scope by tag, and the credential runbook says the same where it describes policy scoping.
+
+Enforcement is unchanged: the compiled rule still keys on the tag, and changing that granularity is deliberately out of scope. Both faces serve the same service methods, so REST and MCP return the same fields.
+
+```
+$ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
+1.0.85
+$ python3 -c 'import json;s=json.load(open("docs/openapi.json"))["components"]["schemas"];print("ClientTagRef" in s, "TagCoverage" in s, "client_tags" in s["Policy"]["properties"], "client_coverage" in s["ImpactPreview"]["properties"])'
+True True True True
 ```
 
 ## 2026-12-22 — the detector runtime runs bounded passes over the query log (this tree; in no published image)
