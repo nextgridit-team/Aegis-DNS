@@ -139,6 +139,7 @@ const (
 	answerOther labelAnswer = iota // a failure, or decided by local policy
 	answerPositive
 	answerNegative
+	answerCount
 )
 
 func answerOf(r Record) labelAnswer {
@@ -323,10 +324,10 @@ func (d *SubdomainEntropy) sharedWithAnother(client, domain string, hash uint64)
 
 // labelTotals adds up the labels of one kind.
 type labelTotals struct {
-	labels, chars      int
-	bits, entropy      float64
-	positive, negative int
-	first              int64
+	labels, chars int
+	bits, entropy float64
+	answers       [answerCount]int
+	first         int64
 }
 
 func (t *labelTotals) add(o labelTotals) {
@@ -340,18 +341,19 @@ func (t *labelTotals) add(o labelTotals) {
 	t.chars += o.chars
 	t.bits += o.bits
 	t.entropy += o.entropy
-	t.positive += o.positive
-	t.negative += o.negative
+	for i, n := range o.answers {
+		t.answers[i] += n
+	}
 }
 
 func (t *labelTotals) negativePercent() float64 {
-	return 100 * float64(t.negative) / float64(max(t.labels, 1))
+	return 100 * float64(t.answers[answerNegative]) / float64(max(t.labels, 1))
 }
 
 // areLookups reports whether labels of one digest length were answered the way a service that
 // lists some hashes answers.
 func (t *labelTotals) areLookups() bool {
-	return t.positive > 0 && t.negativePercent() >= lookupNegativePercent
+	return t.answers[answerPositive] > 0 && t.negativePercent() >= lookupNegativePercent
 }
 
 // total adds up the labels that still count: those without an ordinary explanation, hash
@@ -363,12 +365,7 @@ func (d *SubdomainEntropy) total(at time.Time, h *labelHistory) (plain, lookups,
 			continue
 		}
 		one := labelTotals{labels: 1, chars: int(l.chars), bits: float64(l.bits), entropy: float64(l.entropy), first: l.first}
-		switch l.answer {
-		case answerPositive:
-			one.positive = 1
-		case answerNegative:
-			one.negative = 1
-		}
+		one.answers[l.answer] = 1
 		byShape[l.shape].add(one)
 	}
 	for shape, t := range byShape {

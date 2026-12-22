@@ -68,30 +68,24 @@ func isWorkload(label string) bool {
 	return read.chars > 0 && read.bits <= readableBits
 }
 
+// hexDigests and base32Digests are the digest shapes by label length.
+var (
+	hexDigests    = map[int]labelShape{32: shapeHex32, 40: shapeHex40, 56: shapeHex56}
+	base32Digests = map[int]labelShape{26: shapeBase26, 32: shapeBase32, 52: shapeBase52}
+)
+
+// digestShape recognises one unbroken label of a digest's length. A length neither encoding
+// uses reads as shapeOther.
 func digestShape(label string) labelShape {
-	hex := true
+	digests := hexDigests
 	for i := range len(label) {
 		sym := symbolIndex(label[i])
 		if sym < 0 {
 			return shapeOther
 		}
-		hex = hex && (sym < 6 || sym >= 26)
+		if sym >= 6 && sym < 26 {
+			digests = base32Digests
+		}
 	}
-	switch {
-	case hex && len(label) == 32:
-		return shapeHex32
-	case hex && len(label) == 40:
-		return shapeHex40
-	case hex && len(label) == 56:
-		return shapeHex56
-	case hex:
-		return shapeOther
-	case len(label) == 26:
-		return shapeBase26
-	case len(label) == 32:
-		return shapeBase32
-	case len(label) == 52:
-		return shapeBase52
-	}
-	return shapeOther
+	return digests[len(label)]
 }
