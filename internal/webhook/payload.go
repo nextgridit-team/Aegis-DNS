@@ -135,11 +135,8 @@ func TimestampHeader(at time.Time) string {
 // The timestamp is the exact header value, so what was signed and what was sent cannot disagree.
 func Sign(secret, deliveryID, timestamp string, body []byte) string {
 	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(deliveryID))
-	mac.Write([]byte("."))
-	mac.Write([]byte(timestamp))
-	mac.Write([]byte("."))
-	mac.Write(body)
+	_, _ = mac.Write([]byte(deliveryID + "." + timestamp + "."))
+	_, _ = mac.Write(body)
 	return "v1=" + hex.EncodeToString(mac.Sum(nil))
 }
 
