@@ -97,6 +97,17 @@ var challengeBehaviours = []behaviour{
 	{name: "preview-hosts", attack: false, emit: emitPreviewHosts},
 	{name: "job-names", attack: false, emit: emitJobNames},
 	{name: "pod-names-busy", attack: false, emit: emitPodNamesBusy},
+	// Subdomain breadth; see challenge_breadth.go.
+	{name: "walk-burst", attack: true, emit: emitWalkBurst},
+	{name: "walk-slow", attack: true, emit: emitWalkSlow},
+	{name: "walk-compound", attack: true, emit: emitWalkCompound},
+	{name: "walk-numbered", attack: true, emit: emitWalkNumbered},
+	{name: "intranet", attack: false, shared: true, emit: emitIntranet},
+	{name: "tenant-support", attack: false, emit: emitTenantSupport},
+	{name: "personal-sites", attack: false, emit: emitPersonalSites},
+	{name: "shards", attack: false, emit: emitShards},
+	{name: "cloud-console", attack: false, emit: emitCloudConsole},
+	{name: "host-monitor", attack: false, emit: emitHostMonitor},
 }
 
 // generateChallenge builds the challenge clients, numbered after the main corpus's.
