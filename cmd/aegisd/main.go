@@ -311,6 +311,7 @@ func run() error {
 		Bus:         bus,
 		Idempotency: store,
 		Approvals:   store,
+		Webhooks:    store,
 		Retention:   store,
 		RetentionPolicy: app.RetentionPolicy{
 			QueryWindow:   policy.QueryWindow,
@@ -381,6 +382,13 @@ func run() error {
 	// everything, and the refusal is visible in the status read.
 	go detectors.Run(ctx)
 
+	// Webhook delivery: a subscription surface over the same bus. The engine consumes
+	// events into the delivery table and delivers from it, so an endpoint that is slow or
+	// dead spends its own retry budget and never blocks the bus, the REST stream or the MCP
+	// subscription. There is no flag to disable it: with no subscriptions registered the
+	// engine costs one subscription on the bus and a poll every few seconds, and a
+	// "webhooks disabled" mode is a silent no-delivery an operator discovers weeks later.
+	startWebhookEngine(ctx, store, bus, logger)
 	handler := api.New(services, logger, mcp.ToolInfos)
 	srv := &http.Server{
 		Addr:              *addr,

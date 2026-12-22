@@ -128,12 +128,12 @@ func authorState(t *testing.T, s *Store) (tokens, policies, feeds, auditEntries 
 }
 
 // TestAnOlderStoreIsMigratedWithoutLoss is the upgrade rehearsal at the layer that performs it.
-// A store left at migration 8 — the head before retention's tables existed — is opened by the
+// A store left at migration 9 — the head before the webhook tables existed — is opened by the
 // current build; goose must take it to head, every row must survive, the audit chain must still
-// verify, and the tables migration 9 adds must be usable afterwards.
+// verify, and the tables migration 10 adds must be usable afterwards.
 func TestAnOlderStoreIsMigratedWithoutLoss(t *testing.T) {
 	ctx := context.Background()
-	old, path := storeAtMigration(t, 8)
+	old, path := storeAtMigration(t, 9)
 	tokens, policies, feeds, auditCount := authorState(t, old)
 	before, err := old.AuditRange(ctx, "", "")
 	if err != nil {
@@ -201,6 +201,15 @@ func TestAnOlderStoreIsMigratedWithoutLoss(t *testing.T) {
 	}
 	if prunes != 1 {
 		t.Fatalf("retention_prunes rows = %d, want the one just written", prunes)
+	}
+
+	// Migration 10's tables are usable too, through the seam that writes them.
+	if err := cur.CreateWebhookSubscription(ctx, WebhookSubscriptionRow{
+		ID: "whk-upgrade", URL: "https://example.com/hook", EventTypes: []string{"feed.stale"},
+		Secret: "whs-upgrade", CreatedBy: "agent:upgrade",
+		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("webhook_subscriptions is not usable after the upgrade: %v", err)
 	}
 }
 

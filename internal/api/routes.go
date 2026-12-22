@@ -157,6 +157,21 @@ func routes(s *Server) []route {
 		// tail is app.Events.Subscribe, both scope-checked in the service layer (D70).
 		{Method: "GET", Pattern: "/api/v1/events", Scope: app.ScopeRead,
 			Summary: "Stream events (SSE); resume with Last-Event-ID or ?since", Handler: s.handleEvents},
+
+		// Webhooks. The whole surface is admin: an endpoint URL names infrastructure,
+		// and the delivery records carry payloads this deployment chose to emit. Create is
+		// not marked idempotent — the response body is the one place the signing secret
+		// crosses the wire, and the replay cache must not become a second one.
+		{Method: "GET", Pattern: "/api/v1/webhooks", Scope: app.ScopeAdmin,
+			Summary: "List event-delivery subscriptions", Handler: s.handleListWebhooks},
+		{Method: "POST", Pattern: "/api/v1/webhooks", Scope: app.ScopeAdmin, Destructive: true,
+			Summary: "Register an event-delivery subscription; the response carries the signing secret exactly once", Handler: s.handleCreateWebhook},
+		{Method: "GET", Pattern: "/api/v1/webhooks/{id}", Scope: app.ScopeAdmin,
+			Summary: "Read one subscription", Handler: s.handleGetWebhook},
+		{Method: "DELETE", Pattern: "/api/v1/webhooks/{id}", Scope: app.ScopeAdmin, Destructive: true,
+			Summary: "Delete a subscription and its deliveries", Handler: s.handleDeleteWebhook},
+		{Method: "GET", Pattern: "/api/v1/webhooks/{id}/deliveries", Scope: app.ScopeAdmin,
+			Summary: "List a subscription's delivery attempts, optionally filtered by state", Handler: s.handleListWebhookDeliveries},
 	}
 }
 
