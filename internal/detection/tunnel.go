@@ -111,21 +111,21 @@ func DefaultTunnelConfig() TunnelConfig {
 // Validate rejects thresholds the detector cannot keep bounded, or that would
 // fire on every client.
 func (c TunnelConfig) Validate() error {
-	switch {
-	case c.Window < time.Minute:
-		return errors.New("detection: tunnel window must be at least 1m")
-	case c.MinLabels < 2 || c.MinLabels > maxTunnelLabels:
-		return errors.New("detection: tunnel labels must be between 2 and 256")
-	case c.MinSubdomainLength < 4 || c.MinSubdomainLength > 250:
-		return errors.New("detection: tunnel subdomain length must be between 4 and 250")
-	case c.MinBits < 1:
-		return errors.New("detection: tunnel bits must be at least 1")
-	case c.MinVolume < 2 || c.MinVolume > maxTunnelVolume:
-		return errors.New("detection: tunnel volume must be between 2 and 1024")
-	case c.MinTXTPercent < 1 || c.MinTXTPercent > 100:
-		return errors.New("detection: tunnel txt percent must be between 1 and 100")
-	case c.MinNameLength < 4 || c.MinNameLength > 250:
-		return errors.New("detection: tunnel name length must be between 4 and 250")
+	for _, check := range []struct {
+		bad bool
+		msg string
+	}{
+		{c.Window < time.Minute, "detection: tunnel window must be at least 1m"},
+		{c.MinLabels < 2 || c.MinLabels > maxTunnelLabels, "detection: tunnel labels must be between 2 and 256"},
+		{c.MinSubdomainLength < 4 || c.MinSubdomainLength > 250, "detection: tunnel subdomain length must be between 4 and 250"},
+		{c.MinBits < 1, "detection: tunnel bits must be at least 1"},
+		{c.MinVolume < 2 || c.MinVolume > maxTunnelVolume, "detection: tunnel volume must be between 2 and 1024"},
+		{c.MinTXTPercent < 1 || c.MinTXTPercent > 100, "detection: tunnel txt percent must be between 1 and 100"},
+		{c.MinNameLength < 4 || c.MinNameLength > 250, "detection: tunnel name length must be between 4 and 250"},
+	} {
+		if check.bad {
+			return errors.New(check.msg)
+		}
 	}
 	return nil
 }
@@ -206,22 +206,10 @@ func (d *Tunnel) Observe(batch []Record, _ time.Time) []Candidate {
 	var out []Candidate
 	raised := map[string]int{}
 	for _, r := range batch {
-		if r.ClientID == "" || r.Action != actionAllow || r.Rcode != rcodeSuccess {
-			continue
-		}
-		sub, domain, ok := splitRegistrable(r.Name)
-		if !ok || isACMEChallenge(sub) {
-			continue
-		}
-		score := scoreSubdomain(sub)
-		if score.bits < float64(d.cfg.MinBits) || score.entropy < entropyMinRatio {
-			continue
-		}
-		cand, crossed := d.add(r, sub, domain, score)
+		cand, key, crossed := d.observe(r)
 		if !crossed {
 			continue
 		}
-		key := pairKey(r.ClientID, domain)
 		if i, seen := raised[key]; seen {
 			out[i] = cand
 			continue
@@ -230,6 +218,24 @@ func (d *Tunnel) Observe(batch []Record, _ time.Time) []Candidate {
 		out = append(out, cand)
 	}
 	return out
+}
+
+// observe runs one record through the gate and returns the candidate it
+// crossed with, the pair it belongs to, and whether it crossed at all.
+func (d *Tunnel) observe(r Record) (Candidate, string, bool) {
+	if r.ClientID == "" || r.Action != actionAllow || r.Rcode != rcodeSuccess {
+		return Candidate{}, "", false
+	}
+	sub, domain, ok := splitRegistrable(r.Name)
+	if !ok || isACMEChallenge(sub) {
+		return Candidate{}, "", false
+	}
+	score := scoreSubdomain(sub)
+	if score.bits < float64(d.cfg.MinBits) || score.entropy < entropyMinRatio {
+		return Candidate{}, "", false
+	}
+	cand, crossed := d.add(r, sub, domain, score)
+	return cand, pairKey(r.ClientID, domain), crossed
 }
 
 // isACMEChallenge reports whether a subdomain begins with the ACME challenge
@@ -324,42 +330,50 @@ func (d *Tunnel) crossed(domain string, at time.Time) bool {
 // infrastructure and raises nothing.
 func (d *Tunnel) measure(r Record, domain string, p *tunnelPair) (Candidate, bool) {
 	cutoff := r.At.Add(-d.cfg.Window).UnixNano()
-	var labels int
-	var chars, name int64
-	var bits float64
-	first := r.At.UnixNano()
+	m := tunnelMeasure{first: r.At.UnixNano()}
 	for i := range p.subs {
 		s := &p.subs[i]
 		if s.host || s.last < cutoff {
 			continue
 		}
-		labels++
-		chars += int64(s.chars)
-		name += int64(s.name)
-		bits += float64(s.bits)
-		first = min(first, s.first)
+		m.labels++
+		m.chars += int64(s.chars)
+		m.name += int64(s.name)
+		m.bits += float64(s.bits)
+		m.first = min(m.first, s.first)
 	}
-	if labels < d.cfg.MinLabels || chars < int64(labels)*int64(d.cfg.MinSubdomainLength) {
+	if m.labels < d.cfg.MinLabels || m.chars < int64(m.labels)*int64(d.cfg.MinSubdomainLength) {
 		return Candidate{}, false
 	}
 	if d.crossed(domain, r.At) {
 		return Candidate{}, false
 	}
-	volume, txt := p.countWindow(cutoff)
-	return d.candidate(r, domain, p, labels, chars, name, bits, first, volume, txt), true
+	m.volume, m.txt = p.countWindow(cutoff)
+	return d.candidate(r, domain, p, &m), true
+}
+
+// tunnelMeasure is what one pass over a pair's counting subdomains produced.
+type tunnelMeasure struct {
+	labels int
+	chars  int64
+	name   int64
+	bits   float64
+	first  int64
+	volume int
+	txt    int
 }
 
 // candidate builds the finding-to-be from the measured values.
-func (d *Tunnel) candidate(r Record, domain string, p *tunnelPair, labels int, chars, name int64, bits float64, first int64, volume, txt int) Candidate {
-	mean := func(total int64) float64 { return float64(total) / float64(labels) }
+func (d *Tunnel) candidate(r Record, domain string, p *tunnelPair, m *tunnelMeasure) Candidate {
+	mean := func(total int64) float64 { return float64(total) / float64(m.labels) }
 	txtShare := 0.0
-	if volume > 0 {
-		txtShare = float64(txt) / float64(volume)
+	if m.volume > 0 {
+		txtShare = float64(m.txt) / float64(m.volume)
 	}
 	severity, confidence := "medium", "medium"
-	if txtShare >= float64(d.cfg.MinTXTPercent)/100 && volume >= d.cfg.MinVolume {
+	if txtShare >= float64(d.cfg.MinTXTPercent)/100 && m.volume >= d.cfg.MinVolume {
 		severity = "high"
-		if mean(name) >= float64(d.cfg.MinNameLength) {
+		if mean(m.name) >= float64(d.cfg.MinNameLength) {
 			confidence = "high"
 		}
 	}
@@ -368,17 +382,17 @@ func (d *Tunnel) candidate(r Record, domain string, p *tunnelPair, labels int, c
 		ClientTag:     r.ClientTag,
 		Domain:        strings.Clone(domain),
 		WindowSeconds: int(d.cfg.Window / time.Second),
-		FirstSeen:     time.Unix(0, first).UTC(),
+		FirstSeen:     time.Unix(0, m.first).UTC(),
 		LastSeen:      r.At,
 		Severity:      severity,
 		Confidence:    confidence,
 		Evidence: []Evidence{
-			{Metric: "distinct_labels", Value: float64(labels), Threshold: float64(d.cfg.MinLabels), Comparator: ">=", Examples: p.quoteExamples()},
-			{Metric: "mean_subdomain_length", Value: mean(chars), Threshold: float64(d.cfg.MinSubdomainLength), Comparator: ">="},
-			{Metric: "mean_generated_text_bits", Value: bits / float64(labels), Threshold: float64(d.cfg.MinBits), Comparator: ">="},
+			{Metric: "distinct_labels", Value: float64(m.labels), Threshold: float64(d.cfg.MinLabels), Comparator: ">=", Examples: p.quoteExamples()},
+			{Metric: "mean_subdomain_length", Value: mean(m.chars), Threshold: float64(d.cfg.MinSubdomainLength), Comparator: ">="},
+			{Metric: "mean_generated_text_bits", Value: m.bits / float64(m.labels), Threshold: float64(d.cfg.MinBits), Comparator: ">="},
 			{Metric: "txt_share", Value: txtShare, Threshold: float64(d.cfg.MinTXTPercent) / 100, Comparator: ">="},
-			{Metric: "query_volume", Value: float64(volume), Threshold: float64(d.cfg.MinVolume), Comparator: ">="},
-			{Metric: "mean_name_length", Value: mean(name), Threshold: float64(d.cfg.MinNameLength), Comparator: ">="},
+			{Metric: "query_volume", Value: float64(m.volume), Threshold: float64(d.cfg.MinVolume), Comparator: ">="},
+			{Metric: "mean_name_length", Value: mean(m.name), Threshold: float64(d.cfg.MinNameLength), Comparator: ">="},
 		},
 	}
 }
