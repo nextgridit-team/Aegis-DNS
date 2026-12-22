@@ -40,6 +40,16 @@ $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.imag
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
 
+## 2026-12-22 — subdomain breadth notices a walk over numbered hosts (this tree; in no published image)
+
+**Before:** `breadth.parent_labels` took `srv01`, `srv02`, `srv03` for one server farm, so a client guessing
+numbered names raised nothing.
+
+**Now:** when at least a quarter of the numbers of one name do not exist, they count. A farm whose numbers
+resolve is still one name. The evidence says how many names were numbered, and the severity is `medium` when
+at least half of all names do not exist, as before. An inventory tool going through numbered machines that are
+often switched off can now be named. The detector's version is `2`; no flag changed.
+
 ## 2026-12-22 — the beaconing detector follows a schedule over several names (this tree; in no published image)
 
 **Before:** `beacon.fixed_interval` looked at one name at a time, so malware that kept one schedule but
