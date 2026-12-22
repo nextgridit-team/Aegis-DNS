@@ -26,19 +26,30 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.84` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
-| store schema | head `14` | `ls internal/storage/migrations \| tail -1` prints `00014_policy_networks.sql`; a running instance reports `"store_migrated":"ok: schema 14"` |
+| REST and MCP contract | `1.0.86` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| store schema | head `15` | `ls internal/storage/migrations \| tail -1` prints `00015_findings.sql`; a running instance reports `"store_migrated":"ok: schema 15"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.84
+1.0.86
 $ ls internal/storage/migrations | tail -1
-00014_policy_networks.sql
+00015_findings.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
     ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
+
+## 2026-12-22 — a detector for DGA-like names (this tree; in no published image)
+
+**Before:** a client asking for hundreds of generated names that do not exist raised nothing.
+
+**Now:** `dga.nxdomain_run` is registered and on by default. It raises when a client asks for many
+unlikely names that do not exist, or, at low severity, when most of a long list of names it asks for
+do not exist, which is how names built from dictionary words show. Names refused by local policy are
+not counted. Six `-detection-dga-*` flags tune it or switch it off. Like the subdomain entropy
+detector it blocks nothing, and its candidates are counted but not stored yet.
+`docs/runbooks/detection.md` says what ordinary traffic it can still name.
 
 ## 2026-12-22 — the first behavioural detector: subdomain entropy (this tree; in no published image)
 
@@ -112,6 +123,21 @@ $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table
 1.0.81
 $ python3 -c 'import json;p=json.load(open("docs/openapi.json"))["paths"]["/api/v1/stats"]["get"]["parameters"];print([x["name"] for x in p])'
 ['window', 'from', 'to', 'client_id', 'client_tag']
+```
+
+## 2026-12-22 — a scoped policy says who else its tag covers (this tree; in no published image)
+
+**Before:** a policy's `client_ids` resolved to client tags when it was stored, and the compiled rule enforced on the tag — by design, and tested. But nothing said so: the create and update responses repeated only the named `client_ids`, and the impact preview did not list the other clients the tag covers. During an incident, a responder containing one client silently contained every client sharing its tag, and the approval was judged against a narrower scope than the one enforced.
+
+**Now:** the three places an operator judges a scope from show the tag. The create, temporary-create, update and pending-approval responses carry `client_tags`, one row per named client id with the tag its binding maps to. The impact preview carries `client_coverage`: for each tag the candidate compiles to, every client that tag covers — the tag's whole membership from the client vocabulary, not only the clients named and not only the clients observed querying in the window — with the true count beside a capped list (10 per tag; the count is never capped). An absent `client_coverage` means the candidate is unscoped and covers every client. The tool descriptions for `policies.create`, `policies.update` and `policies.preview` state that `client_ids` scope by tag, and the credential runbook says the same where it describes policy scoping.
+
+Enforcement is unchanged: the compiled rule still keys on the tag, and changing that granularity is deliberately out of scope. Both faces serve the same service methods, so REST and MCP return the same fields.
+
+```
+$ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
+1.0.85
+$ python3 -c 'import json;s=json.load(open("docs/openapi.json"))["components"]["schemas"];print("ClientTagRef" in s, "TagCoverage" in s, "client_tags" in s["Policy"]["properties"], "client_coverage" in s["ImpactPreview"]["properties"])'
+True True True True
 ```
 
 ## 2026-12-22 — the detector runtime runs bounded passes over the query log (this tree; in no published image)
@@ -283,7 +309,7 @@ operator decided to do about it — but the store had no table for them, the API
 read one, and the only record of an incident was the temporary policy someone created in
 response, which expires and takes the history with it.
 
-**Now:** the store gains the `findings` table (schema 13) plus a detection cursor the pass
+**Now:** the store gains the `findings` table (schema 15) plus a detection cursor the pass
 advances in the same transaction that writes what it found. A finding names its detector and
 version, the client and domain it is about, the behaviour window, first and last seen,
 occurrences, severity, confidence, the evidence metrics that tripped it, and — computed at read

@@ -14,5 +14,6 @@ func Detectors() []detection.Detector {
 	state := detection.StateFactory{MaxClients: cfg.MaxClients, MaxDomains: cfg.MaxDomains}
 	return []detection.Detector{
 		detection.NewSubdomainEntropy(state, detection.DefaultSubdomainEntropyConfig()),
+		detection.NewDGA(state, detection.DefaultDGAConfig()),
 	}
 }

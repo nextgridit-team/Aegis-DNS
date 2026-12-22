@@ -128,6 +128,25 @@ func (c ClientIdentity) PrefixesForTag(tag string) []string {
 	return out
 }
 
+// IDsForTag answers the other direction: which clients a tag covers. Shared tags are legal,
+// so this is the list that says a policy naming one client also governs every other client
+// carrying the same tag — the coverage an operator must see before approving a scoped
+// policy, not just the ids the policy happened to name. Sorted so two readers of the same
+// config list them in one order.
+func (c ClientIdentity) IDsForTag(tag string) []string {
+	if tag == "" || len(c.ids) == 0 {
+		return nil
+	}
+	var out []string
+	for _, id := range c.ids {
+		if c.tagByID[id] == tag {
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // TagsForIDs resolves a policy's client_ids into the distinct tags their bindings produce,
 // sorted. Every id must resolve: an id with no binding would otherwise narrow nothing, and a
 // policy that asked for one client would apply to every client — the failure this whole

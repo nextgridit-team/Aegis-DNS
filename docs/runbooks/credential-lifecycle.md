@@ -469,6 +469,16 @@ your own will not appear in the record you are building.
   refused when the file loads, because a policy's `client_ids` are stored comma-joined and an id
   containing one could never be named back. The file is read once at start-up: change the resolver's
   `clients[]` and restart the management daemon, or the two will disagree until you do.
+- Scoping is by tag, and a tag can be shared. Each named id is compiled to the tag its binding
+  produces, and the compiled rule enforces on the tag — so every client whose binding carries
+  that tag is covered, not only the clients the policy named. Two desks on one guest tag are
+  one scope. The surfaces that say so: the create, temporary-create, update and
+  pending-approval responses carry `client_tags` (one row per named id with the tag it maps
+  to), and the impact preview carries `client_coverage` — for each tag the candidate compiles
+  to, the clients that tag covers, with the true count beside a capped list. Judge a
+  containment by those lists, not by the ids the request spelled: an approval made against a
+  narrower understanding of the scope than the one enforced is the risk the lists exist to
+  close.
 - The `clients[]` block the shipped `deploy/config/resolver.json` carries is an example, not a
   configuration: two bindings on documentation ranges — `192.0.2.0/24` as binding `example-lan`
   carrying tag `lan`, `198.51.100.0/24` as binding `example-guest` carrying tag `guest` — so that a

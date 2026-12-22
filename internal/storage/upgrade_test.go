@@ -155,8 +155,8 @@ func TestAnOlderStoreIsMigratedWithoutLoss(t *testing.T) {
 	if err != nil {
 		t.Fatalf("schemaVersion: %v", err)
 	}
-	if version != 14 {
-		t.Fatalf("schema version after upgrade = %d, want 14", version)
+	if version != 15 {
+		t.Fatalf("schema version after upgrade = %d, want 15", version)
 	}
 	facts, err := cur.Integrity(ctx)
 	if err != nil {
@@ -353,8 +353,8 @@ func TestAStoreFromTheDetectionReleaseUpgrades(t *testing.T) {
 	if err != nil {
 		t.Fatalf("schemaVersion: %v", err)
 	}
-	if version != 14 {
-		t.Fatalf("schema version after upgrade = %d, want 14", version)
+	if version != 15 {
+		t.Fatalf("schema version after upgrade = %d, want 15", version)
 	}
 	row, err := cur.GetPolicy(ctx, "pol_old")
 	if err != nil {
@@ -373,10 +373,10 @@ func TestHeadVersionIsTheHighestMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("headVersion: %v", err)
 	}
-	if head != 14 {
-		t.Fatalf("headVersion = %d, want 14 (migrations/00014_policy_networks.sql)", head)
+	if head != 15 {
+		t.Fatalf("headVersion = %d, want 15 (migrations/00015_findings.sql)", head)
 	}
-	for _, name := range []string{"00010_webhooks.sql", "00012_detection.sql", "00013_findings.sql", "00014_policy_networks.sql"} {
+	for _, name := range []string{"00010_webhooks.sql", "00012_detection.sql", "00014_policy_networks.sql", "00015_findings.sql"} {
 		if _, err := os.Stat(filepath.Join("migrations", name)); err != nil {
 			t.Fatalf("the migration %s is not on disk: %v", name, err)
 		}
