@@ -22,7 +22,7 @@ type QueryService interface {
 	// read the same numbers by construction.
 	Stats(ctx context.Context, f StatsFilter) (Stats, error)
 	// DomainClients [read] [scope: read] lists the clients that contacted one domain
-	// inside a window (contract 1.0.73): who asked, when they first and last asked, and
+	// inside a window (contract 1.0.76): who asked, when they first and last asked, and
 	// how much of their traffic was allowed versus blocked. Same shape on REST and MCP.
 	DomainClients(ctx context.Context, f DomainClientsFilter) (DomainClients, error)
 }
@@ -66,7 +66,7 @@ type DomainClientsFilter struct {
 	Window     time.Duration `json:"window,omitempty"`
 }
 
-// DomainClient is one client's traffic to the domain inside the window (1.0.73). ClientTag
+// DomainClient is one client's traffic to the domain inside the window (1.0.76). ClientTag
 // is the tag on the client's most recent query in the window - not a greatest-of aggregation -
 // and an empty ClientID aggregates the queries from sources no binding matched.
 type DomainClient struct {
@@ -79,7 +79,7 @@ type DomainClient struct {
 	Blocked   int64     `json:"blocked"`
 }
 
-// DomainClients is the per-domain answer (1.0.73: additive). Clients is capped at
+// DomainClients is the per-domain answer (1.0.76: additive). Clients is capped at
 // DomainClientsMaxClients and ordered by most recent activity first, then client id, so
 // two runs over the same rows agree. Truncated says the cap cut clients off: the caller
 // knows to narrow the window rather than to read the list as everyone. A domain nobody
@@ -133,7 +133,7 @@ const (
 	MaxStatsWindow = 24 * time.Hour
 	// StatsTopNames caps TopBlocked.
 	StatsTopNames = 10
-	// DomainClientsMaxClients caps the per-domain client list (1.0.73). A cap an agent
+	// DomainClientsMaxClients caps the per-domain client list (1.0.76). A cap an agent
 	// cannot read is a cap it will mistake for the whole answer, so the answer carries
 	// `truncated` beside it.
 	DomainClientsMaxClients = 200
