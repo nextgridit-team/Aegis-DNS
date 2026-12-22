@@ -413,7 +413,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Network scope as CIDR prefixes; the rule applies only to queries from a source address inside one of them. Absent or empty means unscoped."
+            "description": "Network scope as CIDR prefixes; the rule applies only to queries from a source address inside one of them. Absent or empty means unscoped. Evaluation walks the prefixes linearly, so the per-query cost scales with the list's length."
           }
         }
       },
@@ -458,7 +458,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Network scope as CIDR prefixes; a query sees the policy only from a source address inside one of them. Intersected with each rule's own networks, the same composition client_ids uses."
+            "description": "Network scope as CIDR prefixes; a query sees the policy only from a source address inside one of them. Intersected with each rule's own networks, the same composition client_ids uses. Evaluation walks the prefixes linearly, so the per-query cost scales with the list's length."
           }
         }
       },

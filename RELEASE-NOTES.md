@@ -57,9 +57,10 @@ policy test probes a network-scoped rule from inside its scope, naming the sourc
 The impact preview replays recorded queries from the source addresses the client's bindings
 produce, so a network-scoped rule matches only traffic that could have come from inside the
 scope; a client with no resolvable source is replayed with no address, which such a rule does
-not admit — never a guessed network. Snapshots written with a network scope carry format
-version 3, and a reader that knows only version 2 refuses the file rather than applying a
-scoped rule to everyone.
+not admit — never a guessed network. The snapshot writer emits format version 3 unconditionally, so every generation this
+build publishes — scoped or not — is refused by a pre-network-scope build: after a rollback,
+the older build keeps serving the last generation it can read, rather than mis-scoping a rule
+from a file it cannot parse.
 
 ```
 $ go test -count=1 -run 'TestNetworkScopedRuleFiresBySource' ./internal/dns -v
@@ -75,7 +76,7 @@ The store carries a policy's own network scope in a new `networks` column (migra
 `00011_policy_networks.sql`, schema head 11); a rule's own scope lives inside its JSON with the
 rest of its content. The verify wire between the policy test and the resolver gained a
 `source_addr`, hashed into the probe digest as the address it names, so an IPv4-mapped spelling
-and the plain IPv4 form are one question. Contract 1.0.74: the policy schemas gained `networks`
+and the plain IPv4 form are one question. Contract 1.0.77: the policy schemas gained `networks`
 and the policy-test description says how a scoped probe is placed.
 ## 2026-12-22 — which clients contacted a domain (this tree; in no published image)
 
