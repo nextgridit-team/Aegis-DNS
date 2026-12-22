@@ -69,6 +69,39 @@ window clamp, 200-client cap, truncation flag, normalization), the api suite pin
 over the real router, and the mcp suite proves the tool returns the service's answer rather than
 recomputing it.
 
+## 2026-12-22 — an impact preview counts queries, and says when its window was cut (this tree; in no published image)
+
+**Before:** the impact preview (`POST /api/v1/policies/preview`, MCP `policies.preview`)
+understated its own impact, in two compounding ways. The window read clamped every limit to the
+query log's paging maximum of 500 groups, although the preview asks for a 24-hour window bounded at
+200,000 samples; and each group it did return counted as one query however many queries that group
+stood for. A window of 501 distinct names reported `matched_queries: 500`; a name queried a thousand
+times reported `1`. The response said nothing about any of this, so the numbers read as totals.
+
+**Now:** the window read honours the caller's bound and returns each group's query count, so
+`matched_queries` and each client's `hits_24h` count recorded queries. The response carries
+`history_truncated`, true when the window held more samples than the preview replayed — every count
+is then a lower bound, not a total — and the groups kept are the largest by query count.
+
+```
+$ go test -count=1 -run TestPreviewCountsEveryMatchingQuery ./internal/app -v
+=== RUN   TestPreviewCountsEveryMatchingQuery
+--- PASS: TestPreviewCountsEveryMatchingQuery (0.14s)
+PASS
+ok  	github.com/nextgridit-team/aegis-dns/internal/app	0.140s
+```
+
+The test records 501 distinct names plus one name queried 30 times and requires
+`matched_queries: 531`; before this change it failed with `matched_queries = 500`.
+
+The incident-response drill prints the new counting where an operator meets it: its
+c1b line now reads `matched_queries=40` for the same 40-query spike that used to
+report `1` (the drill was rerun after the change; `drill: PASS 6/6`).
+
+Cost at the documented bound (200,000 samples, `BenchmarkPreview` in the pinned
+benchmark container, 4 CPUs, GOMAXPROCS=4, go1.27.4): 31.8 ms and 35.8 MB per
+preview, 400,017 allocations. The bound itself is unchanged.
+
 ## 2026-12-09 — answers are cached per route view (this tree; in no published image)
 
 **Before:** one answer cache served every client view. Two views of the same name — a route sending

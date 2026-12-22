@@ -395,7 +395,7 @@ func Catalog() []*tool {
 		},
 		{
 			Name: "policies.preview", Title: "Preview a policy",
-			Description: "Answer \"what would this change do\" without changing anything. With a candidate policy it reports impact on recorded query history; with delete_policy_id it returns the diff deleting that policy would apply; with revert_generation it returns the diff reverting to that generation would apply. All three are read scope: an agent plans a destructive change without the authority to make it. The REST route POST /api/v1/policies/preview takes the same fields.",
+			Description: "Answer \"what would this change do\" without changing anything. With a candidate policy it reports impact on recorded query history; with delete_policy_id it returns the diff deleting that policy would apply; with revert_generation it returns the diff reverting to that generation would apply. All three are read scope: an agent plans a destructive change without the authority to make it. matched_queries counts every matching recorded query — a name queried many times counts that many times, not once — and history_truncated is true when the replayed window was cut short, which makes every count a lower bound rather than a total. The REST route POST /api/v1/policies/preview takes the same fields.",
 			Scope:       app.ScopeRead,
 			Service:     "Policies.PreviewPolicy",
 			Schema: object(map[string]any{

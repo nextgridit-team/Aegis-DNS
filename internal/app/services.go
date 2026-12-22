@@ -75,7 +75,11 @@ type RetentionStore interface {
 type QueryStore interface {
 	ListQueries(ctx context.Context, cursor string, limit int) ([]storage.QueryRow, error)
 	GetQuery(ctx context.Context, id int64) (storage.QueryRow, error)
-	QuerySamples(ctx context.Context, since time.Time, limit int) ([]storage.QueryRow, error)
+	// QuerySamples returns the preview window's shape: recorded queries grouped by
+	// (name, qtype, client) with the count each group stands for, so a preview counts
+	// queries rather than groups. Truncated is true when the window held more groups than
+	// the limit returned.
+	QuerySamples(ctx context.Context, since time.Time, limit int) ([]storage.SampleRow, bool, error)
 	// QueryStats aggregates the window in the store, so Stats is one pass over the rows
 	// rather than every row on the wire (contract 1.0.63). clientID narrows the window to one
 	// client in the same statement; empty means every client.

@@ -625,7 +625,8 @@
         "required": [
           "candidate_generation",
           "window_hours",
-          "matched_queries"
+          "matched_queries",
+          "history_truncated"
         ],
         "properties": {
           "candidate_generation": {
@@ -635,7 +636,12 @@
             "type": "integer"
           },
           "matched_queries": {
-            "type": "integer"
+            "type": "integer",
+            "description": "Recorded queries in the window the candidate matched, counted per query: identical queries (same name, qtype and client) each count, not once per group."
+          },
+          "history_truncated": {
+            "type": "boolean",
+            "description": "true when the window held more samples than the preview replayed; every count in this preview is then a lower bound, not a total."
           },
           "affected_clients": {
             "type": "integer"
