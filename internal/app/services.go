@@ -103,9 +103,14 @@ type Publisher interface {
 	RevertRuleset(ctx context.Context, generation uint64) (ingest.CompileResult, error)
 	Generation(ctx context.Context, generation uint64) (ingest.GenerationInfo, error)
 	LatestGeneration(ctx context.Context) (ingest.GenerationInfo, error)
-	// RulesAt returns the rules a published generation carries, for dry runs that must show
-	// the diff a revert would apply without publishing anything.
+	// RulesAt returns the rules a published generation carries as stored, with no
+	// compile-time exclusions applied. It is the generation's own record.
 	RulesAt(ctx context.Context, generation uint64) ([]policy.Rule, error)
+	// RevertRulesAt returns the rules a revert to generation would publish now: the stored
+	// rules minus those owned by policies that are monitor mode at read time. RevertRuleset
+	// applies the same filter, so the preview diff and the published generation cannot
+	// disagree about monitor rules.
+	RevertRulesAt(ctx context.Context, generation uint64) ([]policy.Rule, error)
 }
 
 // Syncer fetches, parses and records one feed.
