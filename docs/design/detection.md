@@ -397,9 +397,17 @@ domain), and a capped history per domain of which client asked for a label first
   no evidence. No zone is excluded by name.
 - *Internationalized names* are decoded first and scored on what is left in ASCII, and only
   when they decode to one script, so the prefix cannot disguise a payload.
-- *Hash lookup services* (hash blocklists, file reputation) and *short-lived workload names*
-  can still raise, because by shape alone they are the same thing. Severity therefore never
-  reaches high here; the tunnel detector combines this signal with others.
+- *Hash lookup services* (hash blocklists, file reputation) are told apart by their answers:
+  names of one digest length, mostly answered "no such name" with some positive answers among
+  them. A tunnel's server answers every query alike, and one that sends data back cannot do it
+  in negative answers.
+- *Short-lived workload names* are told apart by form: a readable name with two short generated
+  parts behind it, which leaves about ten bytes a query for a payload.
+
+Labels with either explanation raise only when they fill the whole history, at low severity,
+and the evidence names the context. Labels without one are judged by themselves first, so
+ordinary names around a payload do not hide it. Neither form is proof, so severity never
+reaches high here; the tunnel detector combines this signal with others.
 
 ### Tunnel indicators (`tunnel.label_shape`)
 

@@ -40,6 +40,17 @@ $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.imag
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
 
+## 2026-12-22 — subdomain entropy tells hash lookups and workload names apart (this tree; in no published image)
+
+**Before:** `entropy.subdomain_labels` named nearly every client that used a hash blocklist or
+resolved many short-lived cluster names, because by label shape alone those are tunnels.
+
+**Now:** labels with one of those two explanations raise only when they fill the whole history, 64
+labels by default instead of 16, at low severity, and the evidence says which explanation applied.
+Hash lookups are recognised by their answers, mostly negative with some positive; workload names by
+their form. Other labels are judged as before, by themselves. The detector's version is now `2`. No
+flag changed. `docs/runbooks/detection.md` says what it can still name.
+
 ## 2026-12-22 — a detector for DGA-like names (this tree; in no published image)
 
 **Before:** a client asking for hundreds of generated names that do not exist raised nothing.
