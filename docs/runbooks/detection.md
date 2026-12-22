@@ -39,6 +39,12 @@ Each detector adds an enable switch and its thresholds:
 | `-detection-subdomain-entropy-min-labels` | `AEGIS_DETECTION_SUBDOMAIN_ENTROPY_MIN_LABELS` | `16` | distinct generated-looking labels under one domain that raise (2 to 256; it also sizes the per-pair history at four times this) |
 | `-detection-subdomain-entropy-min-characters` | `AEGIS_DETECTION_SUBDOMAIN_ENTROPY_MIN_CHARACTERS` | `384` | characters those labels carry together |
 | `-detection-subdomain-entropy-min-bits` | `AEGIS_DETECTION_SUBDOMAIN_ENTROPY_MIN_BITS` | `6` | bits of evidence for generated text over words that one label needs to count |
+| `-detection-dga-enabled` | `AEGIS_DETECTION_DGA_ENABLED` | `true` | run the DGA-like names detector |
+| `-detection-dga-window` | `AEGIS_DETECTION_DGA_WINDOW` | `2h` | how far back failed names count |
+| `-detection-dga-min-names` | `AEGIS_DETECTION_DGA_MIN_NAMES` | `12` | distinct unlikely names that do not exist that raise |
+| `-detection-dga-min-bits` | `AEGIS_DETECTION_DGA_MIN_BITS` | `3` | bits of evidence for generated text that make a name unlikely |
+| `-detection-dga-min-failed` | `AEGIS_DETECTION_DGA_MIN_FAILED` | `40` | distinct names of any kind that do not exist that raise when most lookups fail (2 to 256; it also sizes the per-client histories at four times this) |
+| `-detection-dga-min-failed-percent` | `AEGIS_DETECTION_DGA_MIN_FAILED_PERCENT` | `60` | the share of the client's distinct domains that must fail for that |
 
 They are `aegisd` settings rather than resolver settings because `aegisd` is the process
 that reads the query log: the resolver neither records nor detects, and a bound it cannot
@@ -107,6 +113,26 @@ subdomain), or a tunnel slower than its label threshold per window. The state is
 by `-detection-max-domains`, one per client and domain and one per domain; with both full of
 completely used entries at the defaults they hold on the order of 100 MB. A client that sends
 generated labels to more domains than the cap evicts older pairs, which shows as `evictions`.
+
+## The DGA-like names detector
+
+`dga.nxdomain_run` raises when one client asks for many registered names that do not exist. It
+recognises two shapes and says in the evidence which one crossed:
+
+- **Unlikely names**: at least 12 failed names that read as generated text. Severity `medium`.
+- **A failing run**: at least 40 failed names of any kind, making up most of the domains the
+  client asks for. This is what finds names built from dictionary words, and it is weaker
+  evidence, so its severity is `low`.
+
+Severity is `high` only when the client shows a failing run with at least 48 unlikely names in it.
+A registrable domain counts once, whatever is asked under it. Names that local policy refused,
+domains that resolved for any client inside the window, reverse lookups and private-use suffixes
+such as `internal` and `lan` do not count. The finding is about the client, so its domain is empty.
+
+Expect it to name a mail server that checks the sender domains of junk mail, now and then. A tool
+that looks for unregistered names, such as a brand monitor, has exactly the shape it looks for. It
+does not see an algorithm whose names resolve, nor anything behind an upstream that answers
+missing names with an address instead of NXDOMAIN.
 
 ## Restart: state is replayed, findings are not
 
