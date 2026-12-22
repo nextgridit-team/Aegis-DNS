@@ -50,6 +50,9 @@ Each detector adds an enable switch and its thresholds:
 | `-detection-beacon-min-samples` | `AEGIS_DETECTION_BEACON_MIN_SAMPLES` | `20` | intervals between contacts that raise (10 to 128; the per-name history holds twice this) |
 | `-detection-beacon-min-duration` | `AEGIS_DETECTION_BEACON_MIN_DURATION` | `1h` | how long the name must have been regular |
 | `-detection-beacon-min-regular-percent` | `AEGIS_DETECTION_BEACON_MIN_REGULAR_PERCENT` | `70` | the share of intervals that must fit the schedule |
+| `-detection-breadth-enabled` | `AEGIS_DETECTION_BREADTH_ENABLED` | `true` | run the subdomain breadth detector |
+| `-detection-breadth-window` | `AEGIS_DETECTION_BREADTH_WINDOW` | `4h` | how far back host names count |
+| `-detection-breadth-min-labels` | `AEGIS_DETECTION_BREADTH_MIN_LABELS` | `20` | distinct host names under one parent that raise (5 to 256; the per-parent history holds four times this) |
 
 They are `aegisd` settings rather than resolver settings because `aegisd` is the process
 that reads the query log: the resolver neither records nor detects, and a bound it cannot
@@ -176,6 +179,28 @@ names, an interval longer than 72 minutes, or malware on three or more clients t
 Its window is longer than the other detectors', so after a restart it reads `warming` until a day of
 queries has been seen, and the replay reaches back a day within `-detection-warmup-rows`. A name
 nobody asked for in that time counts as new again.
+
+## The subdomain breadth detector
+
+`breadth.parent_labels` raises when one client asks for at least 20 different host names directly
+under one parent inside the window, at least twice as many as any other client. That is how walking
+a list of likely names looks. The evidence is the number of names, the ratio to the broadest other
+client, how their text reads, how many did not exist, and three examples. Severity is `low`, or
+`medium` when at least half of the names do not exist; it is never `high`.
+
+A name does not count when another client asks for it too, when the client comes back to it twice, or
+when local policy refused it. Names that differ only in their numbers are one name. Service-discovery
+labels, internationalized names, labels over 20 letters and private suffixes are left out.
+
+Expect it to name these ordinary clients, and check the examples before acting:
+
+- **A monitor or inventory tool**, on its first sweeps of a set of hosts.
+- **An audit tool** calling every service of a cloud region once.
+- **A person opening many customer workspaces** that each have their own subdomain.
+
+It does not see a walk over numbered hosts, one slower than its threshold per window, one that asks
+for every name three times with pauses, or two clients walking the same list. Its state is two maps
+capped by `-detection-max-domains`; completely full at the defaults they hold about 135 MB.
 
 ## Restart: state is replayed, findings are not
 
