@@ -26,15 +26,15 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.78` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
-| store schema | head `11` | `ls internal/storage/migrations \| tail -1` prints `00011_findings.sql`; a running instance reports `"store_migrated":"ok: schema 11"` |
+| REST and MCP contract | `1.0.80` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| store schema | head `13` | `ls internal/storage/migrations \| tail -1` prints `00013_findings.sql`; a running instance reports `"store_migrated":"ok: schema 13"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.78
+1.0.80
 $ ls internal/storage/migrations | tail -1
-00011_findings.sql
+00013_findings.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
     ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
@@ -130,7 +130,7 @@ operator decided to do about it — but the store had no table for them, the API
 read one, and the only record of an incident was the temporary policy someone created in
 response, which expires and takes the history with it.
 
-**Now:** the store gains the `findings` table (schema 11) plus a detection cursor the pass
+**Now:** the store gains the `findings` table (schema 13) plus a detection cursor the pass
 advances in the same transaction that writes what it found. A finding names its detector and
 version, the client and domain it is about, the behaviour window, first and last seen,
 occurrences, severity, confidence, the evidence metrics that tripped it, and — computed at read

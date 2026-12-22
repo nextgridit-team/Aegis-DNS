@@ -154,8 +154,8 @@ func TestAnOlderStoreIsMigratedWithoutLoss(t *testing.T) {
 	if err != nil {
 		t.Fatalf("schemaVersion: %v", err)
 	}
-	if version != 11 {
-		t.Fatalf("schema version after upgrade = %d, want 11", version)
+	if version != 13 {
+		t.Fatalf("schema version after upgrade = %d, want 13", version)
 	}
 	facts, err := cur.Integrity(ctx)
 	if err != nil {
@@ -267,7 +267,7 @@ func TestANewerStoreIsRefused(t *testing.T) {
 		t.Fatalf("open raw: %v", err)
 	}
 	if _, err := raw.ExecContext(ctx,
-		`INSERT INTO goose_db_version (version_id, is_applied) VALUES (12, 1)`); err != nil {
+		`INSERT INTO goose_db_version (version_id, is_applied) VALUES (14, 1)`); err != nil {
 		_ = raw.Close()
 		t.Fatalf("record a newer version: %v", err)
 	}
@@ -282,7 +282,7 @@ func TestANewerStoreIsRefused(t *testing.T) {
 	if err == nil {
 		t.Fatal("Migrate accepted a store written by a newer release: goose reports no migrations to run and the build would serve it")
 	}
-	for _, want := range []string{"schema version 12", "head is 11", "newer release"} {
+	for _, want := range []string{"schema version 14", "head is 13", "newer release"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("refusal %q does not name %q", err, want)
 		}
@@ -296,8 +296,8 @@ func TestANewerStoreIsRefused(t *testing.T) {
 	if facts.Tokens != 1 {
 		t.Fatalf("tokens after the refusal = %d, want 1; the refusal was not read-only", facts.Tokens)
 	}
-	if version, err := schemaVersion(ctx, cur.db); err != nil || version != 12 {
-		t.Fatalf("schema version after the refusal = %d (%v), want the 12 it was refused for", version, err)
+	if version, err := schemaVersion(ctx, cur.db); err != nil || version != 14 {
+		t.Fatalf("schema version after the refusal = %d (%v), want the 14 it was refused for", version, err)
 	}
 }
 
@@ -309,10 +309,10 @@ func TestHeadVersionIsTheHighestMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("headVersion: %v", err)
 	}
-	if head != 11 {
-		t.Fatalf("headVersion = %d, want 11 (migrations/00011_findings.sql)", head)
+	if head != 13 {
+		t.Fatalf("headVersion = %d, want 13 (migrations/00013_findings.sql)", head)
 	}
-	for _, name := range []string{"00010_webhooks.sql", "00011_findings.sql"} {
+	for _, name := range []string{"00010_webhooks.sql", "00013_findings.sql"} {
 		if _, err := os.Stat(filepath.Join("migrations", name)); err != nil {
 			t.Fatalf("the migration %s is not on disk: %v", name, err)
 		}
