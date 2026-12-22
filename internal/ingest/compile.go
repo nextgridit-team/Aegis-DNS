@@ -76,6 +76,12 @@ type CompileResult struct {
 	// did not move; it never means nothing was written.
 	Repaired bool        `json:"repaired,omitempty"`
 	Sources  []SourceRef `json:"sources,omitempty"`
+	// MonitorDropped names each monitor policy whose rules the restored generation carried
+	// and the revert did not restore, with the count. A generation published while monitor
+	// policies still compiled carries their rules; the revert drops them, because monitor
+	// rules must never reach the rule table, and reports the drop rather than failing
+	// quietly or restoring them.
+	MonitorDropped []MonitorDrop `json:"monitor_dropped,omitempty"`
 }
 
 // ErrRefused reports that a compile ran and declined to publish: the candidate was built and

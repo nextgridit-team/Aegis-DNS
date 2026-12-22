@@ -35,7 +35,8 @@ type PolicyService interface {
 	// apply. It is the dry run for a destructive operation, reachable with read scope.
 	PreviewDelete(ctx context.Context, id string) (policy.RuleDiff, error)
 	// PreviewRevert [read] [scope: read] returns the content diff reverting the ruleset to a
-	// prior generation would apply, without publishing.
+	// prior generation would apply, without publishing. The target carries the revert's
+	// monitor filtering, so the diff and the revert cannot disagree about monitor rules.
 	PreviewRevert(ctx context.Context, generation uint64) (policy.RuleDiff, error)
 	// CreatePolicy [mutate] [scope: admin] creates a permanent policy.
 	CreatePolicy(ctx context.Context, spec policy.PolicySpec) (policy.Policy, error)
@@ -79,6 +80,12 @@ type RevertReport struct {
 	ToGeneration   uint64 `json:"to_generation"`
 	RulesRemoved   int    `json:"rules_removed"`
 	RulesRestored  int    `json:"rules_restored"`
+	// MonitorDropped names each monitor policy whose rules the stored generation carried
+	// and the revert did not restore, with the count. A generation published while monitor
+	// policies still compiled carries their rules; restoring them would put monitor rules
+	// back on the wire, so the revert drops them and says so here rather than restoring
+	// them quietly.
+	MonitorDropped []ingest.MonitorDrop `json:"monitor_dropped,omitempty"`
 }
 
 type policyService struct{ base }
@@ -229,7 +236,12 @@ func (s *policyService) PreviewRevert(ctx context.Context, generation uint64) (p
 			return policy.RuleDiff{}, Internal(err.Error())
 		}
 	}
-	target, err := s.deps.Publisher.RulesAt(ctx, generation)
+	// The target is what the revert would publish, not the generation's stored record:
+	// rules owned by policies that are monitor mode now are dropped, the same filter
+	// RevertRuleset applies, so the preview can never promise a revert that re-applies
+	// monitor rules. The current side stays as stored — the live set may still carry them,
+	// and their removal is part of the diff an operator needs to see.
+	target, err := s.deps.Publisher.RevertRulesAt(ctx, generation)
 	if errors.Is(err, os.ErrNotExist) {
 		return policy.RuleDiff{}, NotFound("generation", strconv.FormatUint(generation, 10))
 	}
@@ -694,6 +706,7 @@ func (s *policyService) RevertRuleset(ctx context.Context, generation uint64) (R
 		FromGeneration: current.Generation,
 		ToGeneration:   res.Generation,
 		RulesRestored:  res.Rules,
+		MonitorDropped: res.MonitorDropped,
 	}
 	if res.Rules < current.Rules {
 		report.RulesRemoved = current.Rules - res.Rules
@@ -756,6 +769,33 @@ func probeWithTag(p Prober, ctx context.Context, pattern string, expected policy
 	return p.Verify(ctx, []string{pattern}, expected)
 }
 
+// monitorEnforcement reports the enforcement status a monitor policy can honestly carry.
+// A monitor policy's rules never reach a generation, so the states the mode makes possible
+// are unknown and accepted, and no probe can verify blocking for it. A row stamped before
+// monitor policies were excluded from the rule table can carry an enforce-shaped state —
+// the bug compiled their rules and every publish stamped them loaded_by_engine, a probe
+// could even have stamped verified_blocking — and reporting that state as current would
+// claim the engine holds rules it does not. The stamp moves into the detail; the state
+// says what the mode makes true.
+func monitorEnforcement(stored policy.EnforcementStatus) policy.EnforcementStatus {
+	const reason = "monitor policies never reach the rule table: there is no blocking to verify"
+	switch stored.State {
+	case policy.EnforcementUnknown, policy.EnforcementAccepted:
+		stored.Detail = reason
+		return stored
+	default:
+		// A stamp an enforce policy could carry — loaded_by_engine, verified_blocking,
+		// failed — is not one the mode makes possible; the remap below handles it.
+		stored.Detail = "stored state " + stored.State.String() +
+			" predates monitor policies being excluded from the rule table; " + reason
+		stored.State = policy.EnforcementAccepted
+		// Accepted has no probe behind it, and the stamp's own verification time belongs
+		// to the evidence the detail now describes, not to the state being reported.
+		stored.VerifiedAt = time.Time{}
+		return stored
+	}
+}
+
 // TestPolicy is the probe and the single writer of VerifiedBlocking: a rule that says the
 // engine blocks is only "verified" when a probe observed it, so the write happens here and
 // nowhere else.
@@ -793,8 +833,7 @@ func (s *policyService) TestPolicy(ctx context.Context, id, clientTag string) (p
 	// policy. Probing anyway would stamp one policy's evidence onto another's row, so the
 	// stored state plus the reason is the whole answer, and nothing is written.
 	if row.Mode == policy.ModeMonitor.String() {
-		status.Detail = "monitor policies never reach the rule table: there is no blocking to verify"
-		return status, nil
+		return monitorEnforcement(status), nil
 	}
 	prober := s.prober()
 	if prober == nil {

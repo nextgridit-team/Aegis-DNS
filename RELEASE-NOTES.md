@@ -62,23 +62,34 @@ policy — and the preview diff treats mode the way the compiler does: a monitor
 adds no rules, and replacing an enforce policy with a monitor one reports the enforce rules
 leaving the set.
 
+The exclusion also holds on the paths that read stored generations. A generation
+published before this fix carries monitor rules, and reverting to one used to re-apply
+them verbatim; a revert now drops them and names each dropped policy in its response
+(`monitor_dropped`), and the revert preview (`revert_generation`) shows the same filtered
+target, so the dry run and the revert cannot disagree. Publishing stamps every active
+enforce policy with the generation-level outcome, and monitor policies stay out of that:
+their rows keep the state authoring wrote. A monitor row stamped before this fix is
+neither rewritten nor reported as current: `policies.test` and the publish status render
+the states the mode makes possible — `unknown` and `accepted` — and name the stored stamp
+in the detail, so no read claims the engine holds rules it does not.
+
 This changes the behavior of a documented wire value, so the REST and MCP contract moves
 to 1.0.74.
 
 ```
 $ go test -count=1 -run TestMonitorPoliciesNeverBlockResolution ./test/acceptance -v
-    monitor_mode_test.go:165: udp: monitor-watched name and control resolve normally
-    monitor_mode_test.go:165: tcp: monitor-watched name and control resolve normally
-    monitor_mode_test.go:182: policies.test on the monitor policy -> state=accepted detail=monitor policies never reach the rule table: there is no blocking to verify
-    monitor_mode_test.go:220: udp: enforced name NXDOMAIN, monitor-watched name still resolves
-    monitor_mode_test.go:220: tcp: enforced name NXDOMAIN, monitor-watched name still resolves
---- PASS: TestMonitorPoliciesNeverBlockResolution (3.43s)
+    monitor_mode_test.go:168: udp: monitor-watched name and control resolve normally
+    monitor_mode_test.go:168: tcp: monitor-watched name and control resolve normally
+    monitor_mode_test.go:187: policies.test on the monitor policy -> state=accepted detail=monitor policies never reach the rule table: there is no blocking to verify
+    monitor_mode_test.go:224: udp: enforced name NXDOMAIN, monitor-watched name still resolves
+    monitor_mode_test.go:224: tcp: enforced name NXDOMAIN, monitor-watched name still resolves
+--- PASS: TestMonitorPoliciesNeverBlockResolution (2.21s)
 PASS
-ok  	github.com/nextgridit-team/aegis-dns/test/acceptance	3.439s
-$ go test -count=1 -run 'TestMonitorPoliciesContributeNoRules|TestMonitorRulesNeverContestEnforceOrFeedRules|TestRevertGuardIgnoresMonitorPolicies' ./internal/ingest
-ok  	github.com/nextgridit-team/aegis-dns/internal/ingest	0.820s
-$ go test -count=1 -run 'TestMonitorPoliciesNeverReachThePublishedSet|TestTestPolicyNeverClaimsBlockingForAMonitorPolicy|TestPreviewDiffTreatsModeLikeTheCompiler' ./internal/app
-ok  	github.com/nextgridit-team/aegis-dns/internal/app	0.903s
+ok  	github.com/nextgridit-team/aegis-dns/test/acceptance	2.218s
+$ go test -count=1 -run 'TestMonitorPoliciesContributeNoRules|TestMonitorRulesNeverContestEnforceOrFeedRules|TestRevertGuardIgnoresMonitorPolicies|TestRevertDropsMonitorRulesFromStoredGenerations|TestRevertRulesAtAppliesTheRevertFilter' ./internal/ingest
+ok  	github.com/nextgridit-team/aegis-dns/internal/ingest	0.759s
+$ go test -count=1 -run 'TestMonitorPoliciesNeverReachThePublishedSet|TestTestPolicyNeverClaimsBlockingForAMonitorPolicy|TestPreviewDiffTreatsModeLikeTheCompiler|TestPreviewRevertAppliesTheRevertFilterToMonitorRules|TestTestPolicyMapsLegacyStampsOnMonitorRows|TestPublishLeavesMonitorRowsAtTheirAuthoredState' ./internal/app
+ok  	github.com/nextgridit-team/aegis-dns/internal/app	1.101s
 ```
 
 The acceptance test is the three-process proof: a permanent monitor policy with an

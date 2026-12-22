@@ -10,6 +10,9 @@ package app_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -242,5 +245,188 @@ func TestPreviewDiffTreatsModeLikeTheCompiler(t *testing.T) {
 	}
 	if len(preview.Diff.Added) != 0 {
 		t.Fatalf("monitor-over-enforce diff added = %+v, want none: a monitor candidate adds no rules", preview.Diff.Added)
+	}
+}
+
+// plantBuggedSnapshot writes a stored generation carrying a monitor-owned rule, the shape
+// every generation published while monitor policies still compiled has. The fixed compiler
+// never writes such a file, so the test writes it directly, through the same compile and
+// envelope the writer uses.
+func plantBuggedSnapshot(t *testing.T, comp *ingest.Compiler, monitorPolicyID string, rules ...policy.Rule) {
+	t.Helper()
+	var planted []policy.Rule
+	for _, r := range rules {
+		r.PolicyID = monitorPolicyID
+		if r.Priority == 0 {
+			r.Priority = 10
+		}
+		id, err := policy.RuleID(r)
+		if err != nil {
+			t.Fatalf("derive rule id for %s: %v", r.Pattern, err)
+		}
+		r.ID = id
+		planted = append(planted, r)
+	}
+	set, err := policy.Compile(policy.CompileSpec{
+		Generation: 1, Compiler: "0.1.0", CompiledAt: time.Now().UTC(), Rules: planted,
+	})
+	if err != nil {
+		t.Fatalf("compile planted generation: %v", err)
+	}
+	body, err := json.Marshal(policy.SnapshotFile{
+		FormatVersion: 2, Compiler: "0.1.0", WrittenAt: time.Now().UTC(), Set: *set,
+	})
+	if err != nil {
+		t.Fatalf("marshal planted snapshot: %v", err)
+	}
+	plant := filepath.Join(comp.SnapshotDir(), fmt.Sprintf("snapshot-%020d.json", uint64(1)))
+	if err := os.WriteFile(plant, body, 0o644); err != nil {
+		t.Fatalf("plant snapshot: %v", err)
+	}
+}
+
+// TestPreviewRevertAppliesTheRevertFilterToMonitorRules holds the preview to the revert's
+// semantics on the generation that matters: one stored before monitor policies were
+// excluded from the rule table. The dry run must show the diff the revert would actually
+// publish, so a monitor-owned rule in the stored generation never appears as something the
+// revert restores. Before the fix the preview promised exactly the re-application the
+// revert then performed.
+func TestPreviewRevertAppliesTheRevertFilterToMonitorRules(t *testing.T) {
+	ctx := context.Background()
+	svcs, store, admin, comp := monitorHarness(t, &probeEngine{})
+
+	seedPolicy(t, store, "watched", "monitor", []policy.Rule{{
+		Pattern: "mon.example.com", Match: policy.MatchSubdomains, Action: policy.ActionNXDomain, Source: policy.SourceManual,
+	}})
+	plantBuggedSnapshot(t, comp, "pol-watched", policy.Rule{
+		Pattern: "mon.example.com", Match: policy.MatchSubdomains, Action: policy.ActionNXDomain, Source: policy.SourceManual,
+	})
+
+	// A publish moves past the planted generation so the diff has a live side to compare
+	// against; the fixed compile publishes nothing for the monitor policy.
+	if _, err := comp.Compile(ctx); err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	diff, err := svcs.Policies.PreviewRevert(probeCtx(ctx, admin), 1)
+	if err != nil {
+		t.Fatalf("preview revert to generation 1: %v", err)
+	}
+	for _, added := range diff.Added {
+		if added.Pattern == "mon.example.com" {
+			t.Fatalf("preview promises to restore %s: the dry run must show what the revert would publish, and a revert never republishes monitor rules", added.Pattern)
+		}
+	}
+	if len(diff.Added) != 0 {
+		t.Fatalf("preview added = %+v, want none: the planted generation's only rule is monitor-owned and the live side is empty", diff.Added)
+	}
+}
+
+// TestTestPolicyMapsLegacyStampsOnMonitorRows pins the read on rows the bug window already
+// stamped: a monitor policy marked verified_blocking back when its rules compiled and
+// blocked. The read cannot rewrite history, but it must not report the stamp as a live
+// claim either — the state says what the mode makes possible and the detail names the
+// stamp it came from.
+func TestTestPolicyMapsLegacyStampsOnMonitorRows(t *testing.T) {
+	ctx := context.Background()
+	svcs, store, admin, _ := monitorHarness(t, &probeEngine{})
+
+	stamped := time.Now().UTC()
+	if _, err := store.CreatePolicy(ctx, storage.PolicyRow{
+		ID: "pol-stamped", Name: "stamped", Mode: "monitor", Priority: 10, State: "active", Version: 1,
+		RulesJSON: ` [{"pattern":"mon.example.com","match":"subdomains","action":"nxdomain"}]`,
+		CreatedAt: stamped, UpdatedAt: stamped, CreatedBy: "agent-1",
+		Enforcement: policy.EnforcementVerifiedBlocking.String(), EnfGeneration: 5,
+		VerifiedAt: &stamped, EnfDetail: "probe observed nxdomain at generation 5",
+	}); err != nil {
+		t.Fatalf("seed stamped monitor row: %v", err)
+	}
+
+	status, err := svcs.Policies.TestPolicy(probeCtx(ctx, admin), "pol-stamped", "")
+	if err != nil {
+		t.Fatalf("TestPolicy on a stamped monitor row: %v", err)
+	}
+	if status.State != policy.EnforcementAccepted {
+		t.Fatalf("state = %s, want accepted: the states a monitor policy can carry are unknown and accepted, and %s claims a probe verified blocking the mode never enforces", status.State, status.State)
+	}
+	if !strings.Contains(status.Detail, policy.EnforcementVerifiedBlocking.String()) {
+		t.Fatalf("detail = %q, want it to name the stored stamp it mapped away", status.Detail)
+	}
+	if !strings.Contains(status.Detail, "monitor") {
+		t.Fatalf("detail = %q, want it to name monitor mode as the reason nothing was verified", status.Detail)
+	}
+	if !status.VerifiedAt.IsZero() {
+		t.Fatalf("verified_at = %v on a mapped stamp, want zero: accepted has no probe behind it", status.VerifiedAt)
+	}
+	// The read maps, it does not migrate: the stored row keeps the stamp as evidence of
+	// what the bug window did.
+	row, err := store.GetPolicy(ctx, "pol-stamped")
+	if err != nil {
+		t.Fatalf("get stamped row: %v", err)
+	}
+	if row.Enforcement != policy.EnforcementVerifiedBlocking.String() {
+		t.Fatalf("stored enforcement = %s, want it untouched: the mapping is a read-side truth, not a migration", row.Enforcement)
+	}
+}
+
+// TestPublishLeavesMonitorRowsAtTheirAuthoredState holds the status half of the state
+// machine. Publishing stamps every active enforce policy with the generation-level
+// outcome, and a monitor policy must stay out of that: its rules never reach the engine,
+// so stamped loaded_by_engine would claim the engine holds rules it does not. A row
+// already stamped by the bug window keeps its stamp in storage — the read maps it, it does
+// not migrate — and the status view renders both rows at the states the mode makes
+// possible.
+func TestPublishLeavesMonitorRowsAtTheirAuthoredState(t *testing.T) {
+	ctx := context.Background()
+	svcs, store, admin, _ := monitorHarness(t, &probeEngine{})
+
+	seedPolicy(t, store, "fresh watch", "monitor", []policy.Rule{{
+		Pattern: "mon.example.com", Match: policy.MatchSubdomains, Action: policy.ActionNXDomain, Source: policy.SourceManual,
+	}})
+	seedPolicy(t, store, "stamped watch", "monitor", []policy.Rule{{
+		Pattern: "stampedmon.example.com", Match: policy.MatchSubdomains, Action: policy.ActionNXDomain, Source: policy.SourceManual,
+	}})
+	seedPolicy(t, store, "enforced", "enforce", []policy.Rule{{
+		Pattern: "enf.example.com", Match: policy.MatchSubdomains, Action: policy.ActionNXDomain, Source: policy.SourceManual,
+	}})
+	// The bug window's stamp on one monitor row: published generations used to write
+	// loaded_by_engine onto every active policy, monitor rows included.
+	if err := store.SetEnforcement(ctx, "pol-stamped watch", policy.EnforcementLoadedByEngine.String(), 4, time.Now().UTC(), ""); err != nil {
+		t.Fatalf("stamp legacy monitor row: %v", err)
+	}
+
+	if _, err := svcs.Intelligence.Publish(probeCtx(ctx, admin)); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	fresh, err := store.GetPolicy(ctx, "pol-fresh watch")
+	if err != nil {
+		t.Fatalf("get fresh monitor row: %v", err)
+	}
+	if fresh.Enforcement != policy.EnforcementAccepted.String() {
+		t.Fatalf("fresh monitor row stamped %s by the publish, want accepted: a generation-level outcome says nothing about a policy whose rules never reach the engine", fresh.Enforcement)
+	}
+	stamped, err := store.GetPolicy(ctx, "pol-stamped watch")
+	if err != nil {
+		t.Fatalf("get stamped monitor row: %v", err)
+	}
+	if stamped.Enforcement != policy.EnforcementLoadedByEngine.String() {
+		t.Fatalf("stored stamp = %s, want it untouched: the publish must not rewrite history either", stamped.Enforcement)
+	}
+
+	status, err := svcs.Intelligence.PublishStatus(probeCtx(ctx, admin))
+	if err != nil {
+		t.Fatalf("publish status: %v", err)
+	}
+	byName := map[string]string{}
+	for _, p := range status.Enforcement {
+		byName[p.Name] = p.State
+	}
+	if byName["fresh watch"] != policy.EnforcementAccepted.String() {
+		t.Fatalf("status shows fresh watch as %s, want accepted", byName["fresh watch"])
+	}
+	if byName["stamped watch"] != policy.EnforcementAccepted.String() {
+		t.Fatalf("status shows stamped watch as %s, want accepted: a monitor row must not read as the engine holding rules it does not", byName["stamped watch"])
+	}
+	if byName["enforced"] != policy.EnforcementLoadedByEngine.String() {
+		t.Fatalf("status shows enforced as %s, want loaded_by_engine: skipping monitor rows must not skip enforce ones", byName["enforced"])
 	}
 }

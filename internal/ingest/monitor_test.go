@@ -10,6 +10,9 @@ package ingest
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -179,5 +182,115 @@ func TestRevertGuardIgnoresMonitorPolicies(t *testing.T) {
 	}
 	if after.Rules != 0 {
 		t.Fatalf("rules after revert = %d, want none", after.Rules)
+	}
+}
+
+// plantBuggedGeneration seeds one monitor and one enforce policy, then writes generation 1
+// the way the bug window's own publishes did: the monitor policy's rule compiled as a live
+// rule beside the enforce policy's. The fixed compiler never produces such a file, so the
+// test writes it directly — through the same rule-ID derivation, compile and envelope the
+// writer uses, so the planted file is the shape a stored generation really has.
+func plantBuggedGeneration(t *testing.T, h *compileHarness) {
+	t.Helper()
+	h.monitorGroup(t, "pol-watch", "watched", []policy.Rule{{
+		Pattern: "mon.example.com", Match: policy.MatchSubdomains, Action: policy.ActionNXDomain, Source: policy.SourceManual,
+	}})
+	h.activeGroup(t, "pol-enforce", "enforced", []policy.Rule{{
+		Pattern: "enf.example.com", Match: policy.MatchSubdomains, Action: policy.ActionNXDomain, Source: policy.SourceManual,
+	}})
+	var bugged []policy.Rule
+	for _, r := range []policy.Rule{
+		{Pattern: "mon.example.com", Match: policy.MatchSubdomains, Action: policy.ActionNXDomain, Source: policy.SourceManual, PolicyID: "pol-watch", Priority: 10},
+		{Pattern: "enf.example.com", Match: policy.MatchSubdomains, Action: policy.ActionNXDomain, Source: policy.SourceManual, PolicyID: "pol-enforce", Priority: 10},
+	} {
+		id, err := ruleID(r)
+		if err != nil {
+			t.Fatalf("derive rule id for %s: %v", r.Pattern, err)
+		}
+		r.ID = id
+		bugged = append(bugged, r)
+	}
+	set, err := policy.Compile(policy.CompileSpec{
+		Generation: 1, Compiler: compilerSemver, CompiledAt: h.clock.Now(), Rules: bugged,
+	})
+	if err != nil {
+		t.Fatalf("compile planted generation: %v", err)
+	}
+	body, err := json.Marshal(policy.SnapshotFile{
+		FormatVersion: 2, Compiler: compilerSemver, WrittenAt: h.clock.Now(), Set: *set,
+	})
+	if err != nil {
+		t.Fatalf("marshal planted snapshot: %v", err)
+	}
+	plant := filepath.Join(h.dir, fmt.Sprintf("snapshot-%020d.json", uint64(1)))
+	if err := os.WriteFile(plant, body, 0o644); err != nil {
+		t.Fatalf("plant snapshot: %v", err)
+	}
+}
+
+// TestRevertDropsMonitorRulesFromStoredGenerations closes the last path monitor rules could
+// take back onto the wire. A generation published while monitor policies still compiled
+// carries their rules, and RevertRuleset used to republish stored rules verbatim, so
+// reverting to such a generation re-applied the monitor rule and the resolver blocked its
+// pattern again. After the fix the revert drops the monitor-owned rule, reports the drop in
+// its result, and still restores the enforce rule beside it.
+func TestRevertDropsMonitorRulesFromStoredGenerations(t *testing.T) {
+	h := newCompileHarness(t)
+	ctx := context.Background()
+	c := h.compiler()
+	plantBuggedGeneration(t, h)
+
+	// Publish generation 2 without the monitor rule, then revert to the generation that
+	// still carries it.
+	published, err := c.Compile(ctx)
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	if published.Rules != 1 {
+		t.Fatalf("published %d rules, want 1 (the enforce policy's)", published.Rules)
+	}
+	reverted, err := c.RevertRuleset(ctx, 1)
+	if err != nil {
+		t.Fatalf("revert to generation 1: %v", err)
+	}
+	if len(reverted.MonitorDropped) != 1 || reverted.MonitorDropped[0].PolicyID != "pol-watch" ||
+		reverted.MonitorDropped[0].PolicyName != "watched" || reverted.MonitorDropped[0].Rules != 1 {
+		t.Fatalf("monitor drop = %+v, want one entry for pol-watch (\"watched\") with 1 rule", reverted.MonitorDropped)
+	}
+	if reverted.Rules != 1 {
+		t.Fatalf("revert published %d rules, want 1: only the enforce rule is restorable", reverted.Rules)
+	}
+	if d := askName(t, h.dir, "mon.example.com"); d.Action != policy.ActionAllow {
+		t.Fatalf("mon.example.com answers %s after the revert, want allow: reverting a generation that predates the monitor exclusion must not re-apply its rules", d.Action)
+	}
+	if d := askName(t, h.dir, "enf.example.com"); d.Action != policy.ActionNXDomain {
+		t.Fatalf("enf.example.com answers %s after the revert, want nxdomain: dropping monitor rules must not drop the rules beside them", d.Action)
+	}
+}
+
+// TestRevertRulesAtAppliesTheRevertFilter holds the preview half: RevertRulesAt is what
+// PreviewRevert reads, so it must filter exactly what RevertRuleset filters. A dry run
+// built on the stored rules verbatim would promise a revert that re-applies monitor rules.
+func TestRevertRulesAtAppliesTheRevertFilter(t *testing.T) {
+	h := newCompileHarness(t)
+	ctx := context.Background()
+	c := h.compiler()
+	plantBuggedGeneration(t, h)
+
+	// The stored record carries both rules; the revert's answer to the same generation
+	// carries only the enforce one.
+	stored, err := c.RulesAt(ctx, 1)
+	if err != nil {
+		t.Fatalf("RulesAt: %v", err)
+	}
+	if len(stored) != 2 {
+		t.Fatalf("stored generation carries %d rules, want 2", len(stored))
+	}
+	filtered, err := c.RevertRulesAt(ctx, 1)
+	if err != nil {
+		t.Fatalf("RevertRulesAt: %v", err)
+	}
+	if len(filtered) != 1 || filtered[0].PolicyID != "pol-enforce" {
+		t.Fatalf("revert target = %+v, want only the enforce rule: the preview must not promise to restore monitor rules", filtered)
 	}
 }
