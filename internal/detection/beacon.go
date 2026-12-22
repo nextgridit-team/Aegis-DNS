@@ -15,6 +15,8 @@ package detection
 //     hold lifetimes, so an interval at or just above a usual one is marked in the evidence
 //     and stays at low severity.
 //
+// Malware may also keep one schedule over several names; see beacon_rotation.go.
+//
 // Severity is medium only for a name that is new to the deployment, at an interval no usual
 // record lifetime explains. It is never high: the only device of its make on a network, asking
 // for its one cloud name, has the same timing as a beacon.
@@ -29,7 +31,7 @@ import (
 
 const (
 	beaconName    = "beacon.fixed_interval"
-	beaconVersion = "1"
+	beaconVersion = "2"
 
 	// beaconBurst joins the lookups of one contact: A and AAAA, retries, parallel sockets.
 	beaconBurst = 5 * time.Second
@@ -111,6 +113,7 @@ type Beacon struct {
 	contacts *Bounded[contactLog] // by client and name
 	names    *Bounded[nameUse]    // by name, across clients
 	sites    *Bounded[siteUse]    // by client and registrable domain
+	own      *Bounded[ownLog]     // by client: contacts with names nobody else uses
 }
 
 // contactLog is one client's recent contacts with one name, oldest first. It holds one more
@@ -152,6 +155,7 @@ func NewBeacon(f StateFactory, cfg BeaconConfig) *Beacon {
 		contacts: f.Domains[contactLog]("client_name_contacts"),
 		names:    f.Domains[nameUse]("names"),
 		sites:    f.Domains[siteUse]("client_sites"),
+		own:      f.Clients[ownLog]("client_own_names"),
 	}
 }
 
@@ -160,17 +164,26 @@ func (d *Beacon) Describe() Descriptor {
 	return Descriptor{Name: beaconName, Version: beaconVersion, Window: d.cfg.Window}
 }
 
-// Structures reports the three bounded maps.
+// Structures reports the four bounded maps.
 func (d *Beacon) Structures() []Structure {
-	return []Structure{d.contacts.report(), d.names.report(), d.sites.report()}
+	return []Structure{d.contacts.report(), d.names.report(), d.sites.report(), d.own.report()}
 }
 
-// Observe adds this batch's contacts and returns at most one candidate per client and name,
-// measured at the last contact that crossed. Refused queries are left out: policy already
+// Observe adds this batch's contacts and returns at most one candidate per client and name, and
+// one per client for a rotation, measured at the last contact that crossed. Refused queries are left out: policy already
 // stopped them, and a client with nothing to cache retries on its own timer.
 func (d *Beacon) Observe(batch []Record, _ time.Time) []Candidate {
 	var out []Candidate
 	raised := map[string]int{}
+	keep := func(c Candidate) {
+		key := pairKey(c.ClientID, c.Domain)
+		if i, seen := raised[key]; seen {
+			out[i] = c
+			return
+		}
+		raised[key] = len(out)
+		out = append(out, c)
+	}
 	for _, r := range batch {
 		if d.watching == 0 {
 			d.watching = r.At.UnixNano()
@@ -183,17 +196,12 @@ func (d *Beacon) Observe(batch []Record, _ time.Time) []Candidate {
 			continue
 		}
 		name := strings.ToLower(strings.TrimSuffix(r.Name, "."))
-		cand, crossed := d.contact(r, name, domain)
-		if !crossed {
-			continue
+		if cand, crossed := d.contact(r, name, domain); crossed {
+			keep(cand)
 		}
-		key := pairKey(r.ClientID, name)
-		if i, seen := raised[key]; seen {
-			out[i] = cand
-			continue
+		if cand, crossed := d.rotation(r, name, domain); crossed {
+			keep(cand)
 		}
-		raised[key] = len(out)
-		out = append(out, cand)
 	}
 	return out
 }
@@ -286,22 +294,9 @@ func (l *contactLog) measure(cfg BeaconConfig) (beatMeasure, bool) {
 	if n < beaconRegularFrom {
 		return beatMeasure{}, false
 	}
-	var buffer [beaconHistory * maxBeaconSamples]time.Duration
-	intervals := buffer[:n]
-	for i := range intervals {
-		intervals[i] = time.Duration(l.times[i+1] - l.times[i])
-	}
-	slices.Sort(intervals)
-	l.usual = intervals[n/2]
-	fits, distance := 0, 0.0
-	for _, interval := range intervals {
-		if off, ok := offSchedule(interval, l.usual); ok {
-			fits++
-			distance += off
-		}
-	}
-	percent := 100 * float64(fits) / float64(n)
-	if percent < float64(cfg.MinRegularPercent) {
+	fit := fitSchedule(l.times)
+	l.usual = fit.usual
+	if fit.percent < float64(cfg.MinRegularPercent) {
 		l.regularSince = 0
 		return beatMeasure{}, false
 	}
@@ -310,9 +305,38 @@ func (l *contactLog) measure(cfg BeaconConfig) (beatMeasure, bool) {
 	}
 	last := l.times[n]
 	return beatMeasure{
-		samples: n, usual: l.usual, regularPercent: percent, jitter: distance / float64(fits),
+		samples: n, usual: fit.usual, regularPercent: fit.percent, jitter: fit.jitter,
 		since: l.regularSince, last: last, duration: time.Duration(last - l.regularSince),
 	}, true
+}
+
+// scheduleFit is how closely contact times keep to their usual interval.
+type scheduleFit struct {
+	usual   time.Duration
+	percent float64 // share of intervals within tolerance
+	jitter  float64 // mean distance of those from the schedule, as a share of the interval
+}
+
+// fitSchedule compares the intervals between contacts, oldest first, with their median. It
+// takes at least two and at most beaconHistory times maxBeaconSamples plus one of them.
+func fitSchedule(times []int64) scheduleFit {
+	var buffer [beaconHistory * maxBeaconSamples]time.Duration
+	intervals := buffer[:len(times)-1]
+	for i := range intervals {
+		intervals[i] = time.Duration(times[i+1] - times[i])
+	}
+	slices.Sort(intervals)
+	usual := intervals[len(intervals)/2]
+	fits, distance := 0, 0.0
+	for _, interval := range intervals {
+		if off, ok := offSchedule(interval, usual); ok {
+			fits++
+			distance += off
+		}
+	}
+	return scheduleFit{
+		usual: usual, percent: 100 * float64(fits) / float64(len(intervals)), jitter: distance / float64(max(fits, 1)),
+	}
 }
 
 // offSchedule returns how far an interval is from the nearest whole number of beats, as a
