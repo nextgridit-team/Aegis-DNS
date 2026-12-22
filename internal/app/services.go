@@ -177,6 +177,11 @@ type Deps struct {
 	// the deployment runs rather than the default it might have assumed.
 	RetentionPolicy RetentionPolicy
 
+	// Detection is the detector runtime's read for the status payload. Nil means this
+	// process runs no detection pass, and the status carries no detection section rather
+	// than an empty one.
+	Detection DetectionRuntime
+
 	// MaxPageSize clamps every page. Zero means 100.
 	MaxPageSize int
 	// MaxTempTTL clamps a temporary policy's TTL. Zero means 24h (config.policy.max_temp_ttl).

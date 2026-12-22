@@ -187,6 +187,10 @@ Retention is a `aegisd` setting, not a resolver one, and the shipped default kee
 queries for 30 days and the audit log for ever. `docs/runbooks/retention.md` covers the windows,
 what an unset audit window means, and why a pruned audit chain still verifies.
 
+Detection is a `aegisd` setting too, and its pass runs beside the retention sweep, reading
+the queries retention keeps. `docs/runbooks/detection.md` covers the bounds, the durable
+cursor, what a restart replays, and what the `detection` status section reports.
+
 `make compose-smoke` runs the scripted acceptance transcript when that script is present in the
 tree you have. In a public checkout it is not, so the target prints the manual path and exits
 non-zero (2) rather than reporting success for work it did not do: bring up the stack with the

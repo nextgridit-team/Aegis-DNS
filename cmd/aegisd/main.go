@@ -22,6 +22,7 @@ import (
 	"github.com/nextgridit-team/aegis-dns/internal/app"
 	"github.com/nextgridit-team/aegis-dns/internal/auth"
 	"github.com/nextgridit-team/aegis-dns/internal/config"
+	"github.com/nextgridit-team/aegis-dns/internal/detection"
 	"github.com/nextgridit-team/aegis-dns/internal/events"
 	"github.com/nextgridit-team/aegis-dns/internal/events/feedbridge"
 	"github.com/nextgridit-team/aegis-dns/internal/expirysweep"
@@ -108,6 +109,31 @@ func run() error {
 			env.integer("AEGIS_RETENTION_BATCH", retention.DefaultPolicy().BatchSize),
 			"most rows one retention pass removes from one table (env AEGIS_RETENTION_BATCH)")
 
+		// Detection. The pass reads the query log the drain already committed, so every
+		// knob here is a bound on the pass's own work, and none of them can delay the
+		// drain or the resolver: how often a pass starts, how many rows one reads, how
+		// many rows a restart's replay reads, and how much per-client and per-domain
+		// state the detectors keep. Off stops the pass; the status read still reports
+		// the configuration.
+		detectionEnabled = flag.Bool("detection-enabled",
+			env.bool("AEGIS_DETECTION_ENABLED", detection.DefaultConfig().Enabled),
+			"run the behavioural detector pass (env AEGIS_DETECTION_ENABLED)")
+		detectionEvery = flag.Duration("detection-interval",
+			env.duration("AEGIS_DETECTION_INTERVAL", detection.DefaultConfig().Interval),
+			"how often a detector pass starts (env AEGIS_DETECTION_INTERVAL)")
+		detectionBatch = flag.Int("detection-batch",
+			env.integer("AEGIS_DETECTION_BATCH", detection.DefaultConfig().Batch),
+			"most recorded queries one detector pass reads (env AEGIS_DETECTION_BATCH)")
+		detectionWarmup = flag.Int("detection-warmup-rows",
+			env.integer("AEGIS_DETECTION_WARMUP_ROWS", detection.DefaultConfig().WarmupRows),
+			"most rows a restart's state replay reads (env AEGIS_DETECTION_WARMUP_ROWS)")
+		detectionMaxClients = flag.Int("detection-max-clients",
+			env.integer("AEGIS_DETECTION_MAX_CLIENTS", detection.DefaultConfig().MaxClients),
+			"per-client state entries the detectors keep (env AEGIS_DETECTION_MAX_CLIENTS)")
+		detectionMaxDomains = flag.Int("detection-max-domains",
+			env.integer("AEGIS_DETECTION_MAX_DOMAINS", detection.DefaultConfig().MaxDomains),
+			"per-domain state entries the detectors keep (env AEGIS_DETECTION_MAX_DOMAINS)")
+
 		// The resolver's own configuration file, read here for one reason: its clients[]
 		// bindings are the only description of which client tags exist and which binding id
 		// produces each. Publishing a scoped rule needs that universe, and a second copy of
@@ -152,6 +178,21 @@ func run() error {
 		BatchSize:     *retentionBatch,
 	}
 	if err := policy.Validate(); err != nil {
+		return err
+	}
+
+	// The detector runtime's configuration, validated once at start-up for the same
+	// reason as the retention policy: a bound that does not apply is a pass that runs
+	// unbounded, and that failure belongs at start-up, not on the first tick.
+	detectionCfg := detection.Config{
+		Enabled:    *detectionEnabled,
+		Interval:   *detectionEvery,
+		Batch:      *detectionBatch,
+		WarmupRows: *detectionWarmup,
+		MaxClients: *detectionMaxClients,
+		MaxDomains: *detectionMaxDomains,
+	}
+	if err := detectionCfg.Validate(); err != nil {
 		return err
 	}
 
@@ -243,6 +284,20 @@ func run() error {
 		logger.Info("verification channel", "socket", *verifySocket, "timeout", verifyTTL.String())
 	}
 
+	// The detector runtime. It registers no detectors yet — the first one lands with the
+	// findings merge — so today it passes, warms nothing and reports itself in the
+	// status read: the runtime ships wired and observable first, and the runtime itself
+	// is what gets reviewed rather than the runtime plus its first tenant. It reads
+	// rows the drain already committed, through the storage seam only, in its own
+	// goroutine; nothing in the answer or ingest path waits on it.
+	detectors := &detection.Runtime{
+		Rows:   store,
+		Cursor: store,
+		Config: detectionCfg,
+		Now:    now,
+		Log:    logger,
+	}
+
 	deps := app.Deps{
 		Feeds:       store,
 		Policies:    store,
@@ -272,6 +327,7 @@ func run() error {
 		BootstrapLocalOnly: *localBoot,
 		QueryLogDropped:    queryLogDropped,
 		VerifyCounters:     verifyCounters,
+		Detection:          detectors,
 	}
 	if prober != nil {
 		deps.Prober = prober
@@ -318,6 +374,12 @@ func run() error {
 		return err
 	}
 	go pruner.Run(ctx)
+
+	// Detection runs beside the sweeps, on its own cursor through the same query log.
+	// Its start-up reads the durable position and replays state behind it; if the
+	// position cannot be read the runtime refuses to run rather than reprocess
+	// everything, and the refusal is visible in the status read.
+	go detectors.Run(ctx)
 
 	handler := api.New(services, logger, mcp.ToolInfos)
 	srv := &http.Server{
@@ -494,6 +556,19 @@ func (e *envReader) integer(name string, def int) int {
 		return def
 	}
 	return n
+}
+
+func (e *envReader) bool(name string, def bool) bool {
+	raw := os.Getenv(name)
+	if raw == "" {
+		return def
+	}
+	b, err := strconv.ParseBool(raw)
+	if err != nil {
+		e.errs = append(e.errs, fmt.Errorf("%s %q: %w", name, raw, err))
+		return def
+	}
+	return b
 }
 
 func (e *envReader) err() error { return errors.Join(e.errs...) }
