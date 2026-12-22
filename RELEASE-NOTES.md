@@ -40,6 +40,28 @@ $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.imag
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
 
+## 2026-12-22 — the first behavioural detector: subdomain entropy (this tree; in no published image)
+
+**Before:** the detector runtime passed over the query log with no detector registered.
+
+**Now:** `entropy.subdomain_labels` is registered and on by default. It raises a candidate when
+one client asks for many distinct generated-looking subdomains of one registrable domain inside
+two hours, with the measured values, their thresholds and up to three example labels. Nothing
+stores candidates yet, so today its effect is the `candidates` count, and its bounded state, in
+the `detection` section of the status read. It blocks nothing. Five flags tune it or switch it
+off (`-detection-subdomain-entropy-enabled=false`); a threshold that does not apply stops the
+process at start-up.
+
+On the synthetic corpus it names every encoded tunnel and none of the main look-alikes. On unseen
+shapes it also names mail servers that use a hash blocklist and most clients that resolve many
+short-lived workload names, at `low` severity, and it misses payloads encoded as pronounceable
+text. `docs/runbooks/detection.md` says what to check. Those numbers rank detectors against each
+other; they are not a field detection rate.
+
+The evaluation harness gains a split of unseen shapes, a breakdown per behaviour, and `--seeds`
+to add up many corpora. It also builds new detectors for every split; before, one instance would
+have carried its state from the tuning split into the held-out one.
+
 ## 2026-12-22 — a labelled corpus scores the detectors that do not exist yet (this tree; in no published image)
 
 **Before:** the detector runtime shipped wired and observable, with no detector registered, and
