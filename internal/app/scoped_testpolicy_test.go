@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -33,10 +34,10 @@ func (e *scopedEngine) Status() dns.EngineStatus { return dns.EngineStatus{} }
 func (e *scopedEngine) LoadErrors() uint64       { return 0 }
 
 func (e *scopedEngine) Verify(ctx context.Context, patterns []string, expected policy.Action) ([]dns.Verification, error) {
-	return e.VerifyFor(ctx, patterns, expected, "")
+	return e.VerifyFor(ctx, patterns, expected, "", netip.Addr{})
 }
 
-func (e *scopedEngine) VerifyFor(ctx context.Context, patterns []string, expected policy.Action, clientTag string) ([]dns.Verification, error) {
+func (e *scopedEngine) VerifyFor(_ context.Context, patterns []string, expected policy.Action, clientTag string, _ netip.Addr) ([]dns.Verification, error) {
 	e.tags = append(e.tags, clientTag)
 	out := make([]dns.Verification, 0, len(patterns))
 	for _, p := range patterns {

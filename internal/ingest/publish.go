@@ -164,7 +164,10 @@ func (c *Compiler) live(ctx context.Context) (*policy.CompiledSet, uint64, error
 // write stages the candidate, validates it with the loader, and renames it into place.
 func (c *Compiler) write(ctx context.Context, set *policy.CompiledSet, sources []SourceRef) (uint64, error) {
 	file := policy.SnapshotFile{
-		FormatVersion: 2,
+		// 3 is the format that carries Rule.Networks. An older build refuses it
+		// rather than reading the network scope as absent — which is the point:
+		// a scope that build cannot apply must not reach its engine at all.
+		FormatVersion: 3,
 		Compiler:      set.Compiler,
 		WrittenAt:     set.CompiledAt,
 		Set:           *set,
