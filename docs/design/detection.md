@@ -2,8 +2,10 @@
 
 This document designs the behavioural detection pillar: where detectors run, what they
 read, what they keep, and what a finding is. It is the shared shape several planned
-detectors are written against; the issues that follow it implement one detector at a
-time. Nothing here is code yet.
+detectors are written against; the issues that follow it implement one detector at a time.
+The runtime this document designs — bounded passes over the query log behind a durable
+cursor, with the bounded state and the restart replay — has shipped; the detectors, the
+finding model and the surfaces below have not, and land with the findings work.
 
 Two boundaries hold the whole design; every section below rests on one of them:
 
@@ -282,6 +284,12 @@ retention settings' pattern:
 | `-detection-finding-window` | `AEGIS_DETECTION_FINDING_WINDOW` | `720h` | How long a closed finding is kept after `closed_at`; open and acknowledged findings are never pruned |
 | `-detection-max-clients` | `AEGIS_DETECTION_MAX_CLIENTS` | `4096` | Per-detector cap on entries keyed by client: each detector's per-client structures hold at most this many clients, evicted and counted separately per detector |
 | `-detection-max-domains` | `AEGIS_DETECTION_MAX_DOMAINS` | `16384` | Per-detector cap on entries keyed by parent domain, likewise separate per detector |
+
+Of these, the runtime merge shipped `-detection-enabled`, `-detection-interval`,
+`-detection-batch`, `-detection-max-clients`, `-detection-max-domains` and
+`-detection-warmup-rows` — the warm-up replay's row bound, which the table above left
+implicit. `-detection-quiet-close` and `-detection-finding-window` govern findings and land
+with that work. `docs/runbooks/detection.md` is the operator runbook for what shipped.
 
 Per-detector thresholds and enable switches are flags of the same shape
 (`-detection-tunnel-label-shape-enabled` and so on), defaulted per detector in the
