@@ -70,7 +70,7 @@ type tool struct {
 // object they act on. A client that shows tools in order shows them in the order an agent
 // would use them.
 func Catalog() []*tool {
-	return []*tool{
+	tools := []*tool{
 		// --- health ---------------------------------------------------------------
 		{
 			Name: "health.healthz", Title: "Liveness",
@@ -762,6 +762,7 @@ func Catalog() []*tool {
 			},
 		},
 
+		// --- findings --------------------------------------------------------------
 		// --- audit ----------------------------------------------------------------
 		{
 			Name: "audit.list", Title: "List audit entries",
@@ -990,4 +991,5 @@ func Catalog() []*tool {
 			},
 		},
 	}
+	return append(tools, findingsTools()...)
 }

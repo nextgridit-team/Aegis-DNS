@@ -1,12 +1,14 @@
-// Package retention prunes recorded queries and the audit log on a clock, one bounded batch
-// per tick, and reports what it did.
+// Package retention prunes recorded queries, the audit log and closed findings on a clock,
+// one bounded batch per tick, and reports what it did.
 //
 // The rules this package holds, and why:
 //
 //   - A window is the only thing that decides what is due. A zero audit window means the
 //     audit log is never pruned: the log is the record of who changed what, and a default
 //     that removes part of it is a decision an operator did not make. The window's absence is
-//     announced once at start-up rather than every tick.
+//     announced once at start-up rather than every tick. The findings window has no such
+//     zero: a finding names a client, and a store that names clients does not default to
+//     keeping them for ever.
 //   - One batch per table per tick. A table with more work than one batch is drained over
 //     several ticks, so a prune never holds the store's write lock for a whole pass; the
 //     result says `more` so the next tick knows it has more to do.
@@ -36,6 +38,7 @@ import (
 type Store interface {
 	PruneQueries(ctx context.Context, cutoff time.Time, batch int) (storage.PruneResult, error)
 	PruneAudit(ctx context.Context, cutoff time.Time, batch int) (storage.PruneResult, error)
+	PruneFindings(ctx context.Context, cutoff time.Time, batch int) (storage.PruneResult, error)
 	RecordPruneFailure(ctx context.Context, target string, cutoff time.Time, detail string)
 }
 
@@ -54,10 +57,21 @@ type Publisher interface {
 // audit log is the record of who changed what, and removing part of it is a decision an
 // operator makes by setting a window. When set it must be at least as long as the query
 // window, because the audit log records the queries whose retention it outlives.
+//
+// FindingWindow is how long a closed finding is kept after it closed, and it has no zero:
+// unlike the audit log, a finding names a client, so a store that names clients does not
+// keep them for ever by default, and an operator who wants longer history sets a longer
+// window. Open and acknowledged findings are never due whatever the window says, because the
+// store refuses to prune a finding an operator may still be reading; the window starts
+// counting when the finding closes. A finding window longer than the query window is legal
+// and useful - findings are meant to outlive the raw queries they summarise, the same way
+// the audit log does - so the two are validated independently.
 type Policy struct {
 	QueryWindow time.Duration
 	// AuditWindow is how long an audit entry is kept. Zero keeps them for ever.
 	AuditWindow time.Duration
+	// FindingWindow is how long a closed finding is kept after closed_at.
+	FindingWindow time.Duration
 	// SweepInterval is how often a pass runs, so it is also the rate a backlog drains at.
 	SweepInterval time.Duration
 	// BatchSize is the most rows one table loses per pass: it bounds one transaction, not one
@@ -72,7 +86,10 @@ func DefaultPolicy() Policy {
 		// post-incident look back; the table is telemetry, not a record.
 		QueryWindow: 30 * 24 * time.Hour,
 		// Zero is deliberate. See AuditWindow.
-		AuditWindow:   0,
+		AuditWindow: 0,
+		// A month of closed findings matches the query window the findings summarise, and
+		// the design names it: 720h.
+		FindingWindow: 720 * time.Hour,
 		SweepInterval: DefaultInterval,
 		BatchSize:     DefaultBatch,
 	}
@@ -101,6 +118,12 @@ func (p Policy) Validate() error {
 		return fmt.Errorf("retention: the audit window %s must be at least the query window %s "+
 			"(-retention-audit-window): the audit log records the queries whose retention it outlives",
 			p.AuditWindow, p.QueryWindow)
+	}
+	if p.FindingWindow <= 0 {
+		return fmt.Errorf("retention: the finding window %s must be a positive duration "+
+			"(-detection-finding-window): closed findings are pruned after this window, counted "+
+			"from when the finding closed, because a store that names clients does not keep them for ever",
+			p.FindingWindow)
 	}
 	if p.SweepInterval <= 0 {
 		return fmt.Errorf("retention: the sweep interval %s must be a positive duration "+
@@ -168,6 +191,9 @@ func (s *Sweeper) Tick(ctx context.Context) (Report, error) {
 	if s.Policy.AuditWindow > 0 {
 		rep.add(s.prune(ctx, storage.TargetAuditLog, at.Add(-s.Policy.AuditWindow), s.Policy.BatchSize))
 	}
+	// Findings always run: the window has no zero sentinel, so the pass is unconditional
+	// and the store decides what is due - which is closed findings only.
+	rep.add(s.prune(ctx, storage.TargetFindings, at.Add(-s.Policy.FindingWindow), s.Policy.BatchSize))
 	return rep, errors.Join(rep.Errors...)
 }
 
@@ -196,6 +222,8 @@ func (s *Sweeper) prune(ctx context.Context, target string, cutoff time.Time, ba
 		res, err = s.Store.PruneQueries(ctx, cutoff, batch)
 	case storage.TargetAuditLog:
 		res, err = s.Store.PruneAudit(ctx, cutoff, batch)
+	case storage.TargetFindings:
+		res, err = s.Store.PruneFindings(ctx, cutoff, batch)
 	default:
 		return run{err: fmt.Errorf("retention: unknown prune target %q", target)}
 	}

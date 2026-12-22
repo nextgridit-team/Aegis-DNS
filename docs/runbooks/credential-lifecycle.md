@@ -18,13 +18,16 @@ There are three, and authority only widens: `admin` implies `respond` implies `r
 
 | scope | may |
 |---|---|
-| `read` | list and get policies, approvals, tokens (admin only), feeds, queries, stats, events; verify the audit chain; preview a policy |
-| `respond` | everything `read` can, plus create a **temporary** policy (`ttl` + `incident_id`) that expires on its own |
+| `read` | list and get policies, approvals, tokens (admin only), feeds, queries, findings, stats, events; verify the audit chain; preview a policy |
+| `respond` | everything `read` can, plus create a **temporary** policy (`ttl` + `incident_id`) that expires on its own, and acknowledge or close a finding |
 | `admin` | everything `respond` can, plus permanent policy create/update/revert/delete, feeds, publish, token issue/revoke, and deciding an approval |
 
 There is no separate approval scope: deciding is an `admin` operation, and the decider must be a
 principal other than the requester. A `respond` credential asking for a permanent change is refused
-with `403` and `"need":"admin"`; asking to delete a policy is refused the same way.
+with `403` and `"need":"admin"`; asking to delete a policy is refused the same way. Acknowledging
+or closing a finding is `respond` and not `admin` because it is incident response on evidence the
+store already holds — the same class of act as the temporary block a `respond` credential can
+create, and weaker: it records a triage decision and cannot change any policy or configuration.
 
 ## Bootstrap: the first credential
 
