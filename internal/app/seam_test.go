@@ -67,10 +67,12 @@ var storageNamesInServiceLayer = []string{
 	"RetentionState",
 	"SampleRow",
 	"SyncRecord",
+	"WebhookDeliveryCursor",
 	"WebhookDeliveryRow",
 	"WebhookDelivered",
 	"WebhookFailed",
 	"WebhookPending",
+	"WebhookSubscriptionCursor",
 	"WebhookSubscriptionRow",
 }
 

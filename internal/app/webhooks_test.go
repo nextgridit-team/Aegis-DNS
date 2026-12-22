@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nextgridit-team/aegis-dns/internal/app"
 	"github.com/nextgridit-team/aegis-dns/internal/audit"
 	"github.com/nextgridit-team/aegis-dns/internal/events"
+	"github.com/nextgridit-team/aegis-dns/internal/storage"
 )
 
 // TestWebhookSurfaceIsAdminScoped proves the scope claim for the whole surface: a read-scoped
@@ -218,4 +220,92 @@ func TestWebhookLifecycleAndDeliverySurface(t *testing.T) {
 		}
 	}
 	t.Fatal("the not-found delete was not audited as a denial")
+}
+
+// TestWebhookListingsPageByRecency proves the Next link the service hands out is a cursor the
+// same service consumes: following it yields the remaining rows, newest first, on both
+// listings — subscriptions and deliveries.
+func TestWebhookListingsPageByRecency(t *testing.T) {
+	h := newHarness(t)
+	ctx := h.ctx(h.admin, "GET /api/v1/webhooks")
+
+	var created []string
+	for i := 0; i < 3; i++ {
+		w, err := h.services.Webhooks.CreateWebhook(ctx, app.WebhookSpec{
+			URL: "https://example.com/hook", EventTypes: []string{events.TypeFeedStale},
+		})
+		if err != nil {
+			t.Fatalf("create %d: %v", i, err)
+		}
+		created = append(created, w.ID)
+	}
+	first, err := h.services.Webhooks.ListWebhooks(ctx, app.WebhookFilter{Limit: 2})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(first.Webhooks) != 2 || first.Webhooks[0].ID != created[2] || first.Webhooks[1].ID != created[1] {
+		t.Fatalf("first page = %v, want newest two of %v newest first", webhookIDs(first.Webhooks), created)
+	}
+	if first.Next == "" {
+		t.Fatal("first page set no Next cursor")
+	}
+	second, err := h.services.Webhooks.ListWebhooks(ctx, app.WebhookFilter{Cursor: first.Next, Limit: 2})
+	if err != nil {
+		t.Fatalf("list from cursor: %v", err)
+	}
+	if len(second.Webhooks) != 1 || second.Webhooks[0].ID != created[0] {
+		t.Fatalf("second page = %v, want the oldest alone", webhookIDs(second.Webhooks))
+	}
+	if second.Next != "" {
+		t.Fatalf("second page set Next = %q, want none", second.Next)
+	}
+
+	base := time.Now().UTC().Add(-time.Hour)
+	for i, id := range []string{"whd-z", "whd-m", "whd-a"} {
+		at := base.Add(time.Duration(i) * time.Minute)
+		if err := h.store.InsertWebhookDelivery(ctx, storage.WebhookDeliveryRow{
+			ID: id, SubscriptionID: created[0], EventType: events.TypeFeedStale, EventSeq: uint64(i),
+			Payload: `{"id":"` + id + `"}`, State: storage.WebhookPending,
+			NextAttemptAt: at, CreatedAt: at,
+		}); err != nil {
+			t.Fatalf("insert %s: %v", id, err)
+		}
+	}
+	dfirst, err := h.services.Webhooks.ListWebhookDeliveries(ctx, created[0], app.WebhookDeliveryFilter{Limit: 2})
+	if err != nil {
+		t.Fatalf("deliveries: %v", err)
+	}
+	if len(dfirst.Deliveries) != 2 || dfirst.Deliveries[0].ID != "whd-a" || dfirst.Deliveries[1].ID != "whd-m" {
+		t.Fatalf("deliveries first page = %v, want newest two", deliveryIDs(dfirst.Deliveries))
+	}
+	if dfirst.Next == "" {
+		t.Fatal("deliveries first page set no Next cursor")
+	}
+	dsecond, err := h.services.Webhooks.ListWebhookDeliveries(ctx, created[0],
+		app.WebhookDeliveryFilter{Cursor: dfirst.Next, Limit: 2})
+	if err != nil {
+		t.Fatalf("deliveries from cursor: %v", err)
+	}
+	if len(dsecond.Deliveries) != 1 || dsecond.Deliveries[0].ID != "whd-z" {
+		t.Fatalf("deliveries second page = %v, want the oldest alone", deliveryIDs(dsecond.Deliveries))
+	}
+	if dsecond.Next != "" {
+		t.Fatalf("deliveries second page set Next = %q, want none", dsecond.Next)
+	}
+}
+
+func webhookIDs(ws []app.Webhook) []string {
+	out := make([]string, len(ws))
+	for i, w := range ws {
+		out[i] = w.ID
+	}
+	return out
+}
+
+func deliveryIDs(ds []app.WebhookDelivery) []string {
+	out := make([]string, len(ds))
+	for i, d := range ds {
+		out[i] = d.ID
+	}
+	return out
 }

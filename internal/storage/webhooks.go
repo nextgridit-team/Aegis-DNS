@@ -85,25 +85,56 @@ const webhookSubscriptionSelect = `SELECT id, url, event_types, include_client_d
 	allow_private_addresses, secret, created_by, created_at, updated_at
 	FROM webhook_subscriptions`
 
+// webhookSubscriptionListSelect is the listing's read: every field the listing surfaces except
+// the secret. The by-id read above stays the only secret-bearing query, so the comments that
+// confine the secret to the signer name a property the queries actually have.
+const webhookSubscriptionListSelect = `SELECT id, url, event_types, include_client_data,
+	allow_private_addresses, created_by, created_at, updated_at
+	FROM webhook_subscriptions`
+
+// webhookSubscriptionScan holds the raw column values both subscription scans read, so the
+// shared decode takes one value instead of six.
+type webhookSubscriptionScan struct {
+	types     string
+	inclPriv  int
+	allowPriv int
+	createdAt string
+	updatedAt string
+}
+
 func scanWebhookSubscription(row interface{ Scan(...any) error }) (WebhookSubscriptionRow, error) {
 	var w WebhookSubscriptionRow
-	var types string
-	var inclPriv, allowPriv int
-	var createdAt, updatedAt string
-	if err := row.Scan(&w.ID, &w.URL, &types, &inclPriv, &allowPriv, &w.Secret, &w.CreatedBy,
-		&createdAt, &updatedAt); err != nil {
+	var s webhookSubscriptionScan
+	if err := row.Scan(&w.ID, &w.URL, &s.types, &s.inclPriv, &s.allowPriv, &w.Secret, &w.CreatedBy,
+		&s.createdAt, &s.updatedAt); err != nil {
 		return WebhookSubscriptionRow{}, err
 	}
-	if err := json.Unmarshal([]byte(types), &w.EventTypes); err != nil {
+	return finishWebhookSubscription(w, s)
+}
+
+// scanWebhookSubscriptionSummary reads the listing's shape; the row it returns has no secret
+// because the query it reads never selected one.
+func scanWebhookSubscriptionSummary(row interface{ Scan(...any) error }) (WebhookSubscriptionRow, error) {
+	var w WebhookSubscriptionRow
+	var s webhookSubscriptionScan
+	if err := row.Scan(&w.ID, &w.URL, &s.types, &s.inclPriv, &s.allowPriv, &w.CreatedBy,
+		&s.createdAt, &s.updatedAt); err != nil {
+		return WebhookSubscriptionRow{}, err
+	}
+	return finishWebhookSubscription(w, s)
+}
+
+func finishWebhookSubscription(w WebhookSubscriptionRow, s webhookSubscriptionScan) (WebhookSubscriptionRow, error) {
+	if err := json.Unmarshal([]byte(s.types), &w.EventTypes); err != nil {
 		return WebhookSubscriptionRow{}, fmt.Errorf("storage: webhook %s event types: %w", w.ID, err)
 	}
-	w.IncludeClientData = inclPriv != 0
-	w.AllowPrivateAddress = allowPriv != 0
+	w.IncludeClientData = s.inclPriv != 0
+	w.AllowPrivateAddress = s.allowPriv != 0
 	var err error
-	if w.CreatedAt, err = parseTime(createdAt); err != nil {
+	if w.CreatedAt, err = parseTime(s.createdAt); err != nil {
 		return WebhookSubscriptionRow{}, fmt.Errorf("storage: webhook %s created_at: %w", w.ID, err)
 	}
-	if w.UpdatedAt, err = parseTime(updatedAt); err != nil {
+	if w.UpdatedAt, err = parseTime(s.updatedAt); err != nil {
 		return WebhookSubscriptionRow{}, fmt.Errorf("storage: webhook %s updated_at: %w", w.ID, err)
 	}
 	return w, nil
@@ -124,20 +155,30 @@ func (s *Store) GetWebhookSubscription(ctx context.Context, id string) (WebhookS
 	return w, nil
 }
 
-// ListWebhookSubscriptions pages subscriptions newest-first by id. The engine reads them all
-// and matches by event type in memory: a deployment holds a handful of endpoints, and a join
-// table would be machinery for a cardinality this surface does not have.
+// WebhookSubscriptionCursor is the keyset cursor that resumes a subscription listing after w.
+// The listing orders by (created_at, id), so both halves travel in the stored form.
+func WebhookSubscriptionCursor(w WebhookSubscriptionRow) string {
+	return Cursor(formatTime(w.CreatedAt), w.ID)
+}
+
+// ListWebhookSubscriptions pages subscriptions newest-first. The order is (created_at, id)
+// because the ids are random hex and order nothing; the cursor is the last row's keyset,
+// built by WebhookSubscriptionCursor. The engine walks every page and matches by event type
+// in memory: a deployment holds a handful of endpoints, and a join table would be machinery
+// for a cardinality this surface does not have.
 func (s *Store) ListWebhookSubscriptions(ctx context.Context, cursor string, limit int) ([]WebhookSubscriptionRow, error) {
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}
-	q := webhookSubscriptionSelect + ` WHERE 1 = 1`
+	q := webhookSubscriptionListSelect + ` WHERE 1 = 1`
 	args := []any{}
 	if cursor != "" {
-		q += ` AND id < ?`
-		args = append(args, cursor)
+		if at, id, ok := splitCursor(cursor); ok {
+			q += ` AND (created_at < ? OR (created_at = ? AND id < ?))`
+			args = append(args, at, at, id)
+		}
 	}
-	q += ` ORDER BY id DESC LIMIT ?`
+	q += ` ORDER BY created_at DESC, id DESC LIMIT ?`
 	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -146,7 +187,7 @@ func (s *Store) ListWebhookSubscriptions(ctx context.Context, cursor string, lim
 	defer func() { _ = rows.Close() }()
 	var out []WebhookSubscriptionRow
 	for rows.Next() {
-		w, err := scanWebhookSubscription(rows)
+		w, err := scanWebhookSubscriptionSummary(rows)
 		if err != nil {
 			return nil, fmt.Errorf("storage: list webhook subscriptions: %w", err)
 		}
@@ -292,8 +333,16 @@ func (s *Store) CompleteWebhookDelivery(ctx context.Context, id string, u Webhoo
 // ErrNoSuchWebhookDelivery is returned when a delivery id names no row.
 var ErrNoSuchWebhookDelivery = errors.New("storage: no such webhook delivery")
 
+// WebhookDeliveryCursor is the keyset cursor that resumes a delivery listing after d. The
+// listing orders by (created_at, id), so both halves travel in the stored form.
+func WebhookDeliveryCursor(d WebhookDeliveryRow) string {
+	return Cursor(formatTime(d.CreatedAt), d.ID)
+}
+
 // ListWebhookDeliveries pages one subscription's deliveries newest-first, optionally filtered
-// by state. This is the failure surface an operator reads.
+// by state. The order is (created_at, id) because the ids are random hex and order nothing;
+// the cursor is the last row's keyset, built by WebhookDeliveryCursor. This is the failure
+// surface an operator reads.
 func (s *Store) ListWebhookDeliveries(ctx context.Context, subscriptionID, state, cursor string, limit int) ([]WebhookDeliveryRow, error) {
 	if err := s.checkReady(); err != nil {
 		return nil, err
@@ -305,10 +354,12 @@ func (s *Store) ListWebhookDeliveries(ctx context.Context, subscriptionID, state
 		args = append(args, state)
 	}
 	if cursor != "" {
-		q += ` AND id < ?`
-		args = append(args, cursor)
+		if at, id, ok := splitCursor(cursor); ok {
+			q += ` AND (created_at < ? OR (created_at = ? AND id < ?))`
+			args = append(args, at, at, id)
+		}
 	}
-	q += ` ORDER BY id DESC LIMIT ?`
+	q += ` ORDER BY created_at DESC, id DESC LIMIT ?`
 	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {

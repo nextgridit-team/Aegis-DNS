@@ -209,47 +209,58 @@ func (e *Engine) consume(ctx context.Context, sub *events.Subscription) {
 	}
 }
 
+// subscriptionScanPage is the listing page the consumer walks when matching an event. It is a
+// memory bound, not a matching bound: the loop below follows the cursor until a short page, so
+// a deployment with more subscriptions than one page still matches every event.
+const subscriptionScanPage = 500
+
 // enqueue matches one event against the subscriptions and writes one delivery row per match.
 func (e *Engine) enqueue(ctx context.Context, ev events.Event) error {
-	subs, err := e.Store.ListWebhookSubscriptions(ctx, "", 1000)
-	if err != nil {
-		return fmt.Errorf("list subscriptions: %w", err)
-	}
 	now := e.now()
-	for _, sub := range subs {
-		if !subMatches(sub, ev.Type) {
-			continue
-		}
-		// One id names the delivery everywhere: the row, the envelope, the header and the
-		// signature, so a receiver quoting one to an operator names a row the delivery
-		// surface can find.
-		id := e.newID()
-		var body []byte
-		var err error
-		if sub.IncludeClientData {
-			body, err = BuildEnvelopeWithClientData(id, now, ev)
-		} else {
-			body, err = BuildEnvelope(id, now, ev)
-		}
+	cursor := ""
+	for {
+		subs, err := e.Store.ListWebhookSubscriptions(ctx, cursor, subscriptionScanPage)
 		if err != nil {
-			return err
+			return fmt.Errorf("list subscriptions: %w", err)
 		}
-		row := storage.WebhookDeliveryRow{
-			ID:             id,
-			SubscriptionID: sub.ID,
-			EventType:      ev.Type,
-			EventSeq:       ev.Sequence,
-			Payload:        string(body),
-			Attempts:       0,
-			State:          storage.WebhookPending,
-			NextAttemptAt:  now,
-			CreatedAt:      now,
+		for _, sub := range subs {
+			if !subMatches(sub, ev.Type) {
+				continue
+			}
+			// One id names the delivery everywhere: the row, the envelope, the header and the
+			// signature, so a receiver quoting one to an operator names a row the delivery
+			// surface can find.
+			id := e.newID()
+			var body []byte
+			var err error
+			if sub.IncludeClientData {
+				body, err = BuildEnvelopeWithClientData(id, now, ev)
+			} else {
+				body, err = BuildEnvelope(id, now, ev)
+			}
+			if err != nil {
+				return err
+			}
+			row := storage.WebhookDeliveryRow{
+				ID:             id,
+				SubscriptionID: sub.ID,
+				EventType:      ev.Type,
+				EventSeq:       ev.Sequence,
+				Payload:        string(body),
+				Attempts:       0,
+				State:          storage.WebhookPending,
+				NextAttemptAt:  now,
+				CreatedAt:      now,
+			}
+			if err := e.Store.InsertWebhookDelivery(ctx, row); err != nil {
+				return fmt.Errorf("insert delivery for %s: %w", sub.ID, err)
+			}
 		}
-		if err := e.Store.InsertWebhookDelivery(ctx, row); err != nil {
-			return fmt.Errorf("insert delivery for %s: %w", sub.ID, err)
+		if len(subs) < subscriptionScanPage {
+			return nil
 		}
+		cursor = storage.WebhookSubscriptionCursor(subs[len(subs)-1])
 	}
-	return nil
 }
 
 // subMatches reports whether a subscription's event-type filter includes this type.
@@ -292,8 +303,8 @@ func (e *Engine) dispatch(ctx context.Context) {
 }
 
 // deliverBatch groups a batch by endpoint and hands each group its own goroutine, bounded by
-// the dispatch semaphore, so one slow endpoint spends only its own budget while rows for one
-// subscription stay in sequence order within their group.
+// the dispatch semaphore, so one slow endpoint spends only its own budget while one
+// subscription's rows deliver in the order they came due (see deliverGroup).
 func (e *Engine) deliverBatch(ctx context.Context, sem chan struct{}, due []storage.WebhookDeliveryRow) {
 	groups := make(map[string][]storage.WebhookDeliveryRow)
 	for _, d := range due {
@@ -316,9 +327,11 @@ func (e *Engine) deliverBatch(ctx context.Context, sem chan struct{}, due []stor
 	wg.Wait()
 }
 
-// deliverGroup delivers one subscription's due rows in sequence. In-order per endpoint is the
-// cheap promise: a receiver that correlates by event sequence is never asked to reconcile a
-// later event that arrived first.
+// deliverGroup delivers one subscription's due rows in the order they came due. Due order is
+// enqueue order for first attempts, but a row waiting out its backoff is not due while it
+// waits, so a newer event for the same endpoint may be delivered before the retried one — the
+// cheap promise is order among rows due together, not sequence order. Receivers correlate by
+// event.sequence, which is what the envelope's sequence field is for.
 func (e *Engine) deliverGroup(ctx context.Context, subID string, rows []storage.WebhookDeliveryRow) {
 	sub, err := e.Store.GetWebhookSubscription(ctx, subID)
 	if err != nil {

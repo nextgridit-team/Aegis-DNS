@@ -54,7 +54,7 @@ The engine is two loops over one store, connected by a table:
 
 The live-only property of the bus is deliberate. A webhook is a notification, not a queue
 guarantee: the durable record of what happened is the audit log and the event window, and a
-receiver that must not miss anything reads those. The runbook says so.
+receiver that must not miss anything reads those. The webhooks runbook says so.
 
 ## The payload is frozen at enqueue
 
@@ -136,8 +136,10 @@ itself, and a deterministic schedule is one a runbook can state. The budget's en
 terminal `failed` row with the last status and error recorded, visible on the delivery
 surface — delivery failure is a state an operator reads, never a silent drop.
 
-Within one subscription, deliveries run in order: a receiver that correlates by event
-sequence is never asked to reconcile a later event that arrived first. Across
+Within one subscription, deliveries run in the order they come due: first attempts in enqueue
+order, and rows due together in sequence order. A row waiting out its backoff is not due
+while it waits, so a newer event may be delivered before the retried one — receivers
+correlate by `event.sequence`, which is what the envelope's sequence field is for. Across
 subscriptions there is no ordering, and none is promised.
 
 ## SSRF: the address policy

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -42,12 +43,42 @@ func newFakeStore() *fakeStore {
 		now: func() time.Time { return time.Now().UTC() }}
 }
 
-func (f *fakeStore) ListWebhookSubscriptions(_ context.Context, _ string, _ int) ([]storage.WebhookSubscriptionRow, error) {
+// ListWebhookSubscriptions pages exactly as the store does — (created_at, id) descending with
+// a keyset cursor — so the engine's cursor-following loop is exercised against the contract
+// it will meet in production, not against a fake that returns everything at once.
+func (f *fakeStore) ListWebhookSubscriptions(_ context.Context, cursor string, limit int) ([]storage.WebhookSubscriptionRow, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var out []storage.WebhookSubscriptionRow
+	out := make([]storage.WebhookSubscriptionRow, 0, len(f.subs))
 	for _, s := range f.subs {
 		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.After(out[j].CreatedAt)
+		}
+		return out[i].ID > out[j].ID
+	})
+	if cursor != "" {
+		i := strings.LastIndex(cursor, "|")
+		if i >= 0 {
+			at, err := time.Parse(time.RFC3339Nano, cursor[:i])
+			if err != nil {
+				return nil, fmt.Errorf("fake cursor timestamp: %w", err)
+			}
+			id := cursor[i+1:]
+			kept := out[:0]
+			for _, s := range out {
+				if s.CreatedAt.After(at) || (s.CreatedAt.Equal(at) && s.ID > id) {
+					continue
+				}
+				kept = append(kept, s)
+			}
+			out = kept
+		}
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
 	}
 	return out, nil
 }
@@ -109,6 +140,13 @@ func (f *fakeStore) insertSub(s storage.WebhookSubscriptionRow) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.subs[s.ID] = s
+}
+
+// deliveryCount reads the total number of delivery rows under the store's lock.
+func (f *fakeStore) deliveryCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.rows)
 }
 
 func (f *fakeStore) row(id string) (storage.WebhookDeliveryRow, bool) {
@@ -250,6 +288,43 @@ func TestEngineDeliversOnlyMatchingSubscriptions(t *testing.T) {
 	}
 	if sender.attempts(rows[0].ID) != 1 {
 		t.Fatalf("attempts = %d, want 1", sender.attempts(rows[0].ID))
+	}
+}
+
+// TestEngineMatchesSubscriptionsBeyondTheFirstPage proves the consumer walks the whole
+// listing rather than its first page: the only matching subscription sits well past the scan's
+// page boundary, so a single-page read — the bug this closes — would silently never deliver
+// its events, with no error and no row to read.
+func TestEngineMatchesSubscriptionsBeyondTheFirstPage(t *testing.T) {
+	store := newFakeStore()
+	base := time.Now().UTC().Add(-2 * time.Hour)
+	total := subscriptionScanPage + 250
+	matchAt := subscriptionScanPage / 4
+	for i := 0; i < total; i++ {
+		sub := subFor(fmt.Sprintf("https://example.com/hook-%04d", i))
+		sub.ID = fmt.Sprintf("whk-%04d", i)
+		sub.EventTypes = []string{"policy.published"}
+		sub.CreatedAt = base.Add(time.Duration(i) * time.Second)
+		if i == matchAt {
+			sub.EventTypes = []string{"feed.stale"}
+		}
+		store.insertSub(sub)
+	}
+
+	sender := &scriptedSender{statuses: []int{200}}
+	e, bus := testEngine(t, store, sender)
+	runEngine(t, e)
+
+	if _, err := bus.Publish(events.TypeFeedStale, map[string]any{"feed_id": "feed-1"}); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	target := fmt.Sprintf("whk-%04d", matchAt)
+	waitUntil(t, 5*time.Second, func() bool {
+		rows := store.rowsFor(target)
+		return len(rows) == 1 && rows[0].State == storage.WebhookDelivered
+	})
+	if got := store.deliveryCount(); got != 1 {
+		t.Fatalf("deliveries = %d, want 1 (only the subscription past the first page matches)", got)
 	}
 }
 

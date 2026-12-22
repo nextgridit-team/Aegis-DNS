@@ -171,7 +171,7 @@ func (s *webhookService) ListWebhooks(ctx context.Context, f WebhookFilter) (Web
 		page.Webhooks = append(page.Webhooks, webhookView(w))
 	}
 	if len(raw) > limit {
-		page.Next = raw[limit-1].ID
+		page.Next = storage.WebhookSubscriptionCursor(raw[limit-1])
 	}
 	return page, nil
 }
@@ -305,7 +305,7 @@ func (s *webhookService) ListWebhookDeliveries(ctx context.Context, subscription
 		page.Deliveries = append(page.Deliveries, deliveryView(d))
 	}
 	if len(raw) > limit {
-		page.Next = raw[limit-1].ID
+		page.Next = storage.WebhookDeliveryCursor(raw[limit-1])
 	}
 	return page, nil
 }

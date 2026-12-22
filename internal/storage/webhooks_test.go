@@ -80,25 +80,91 @@ func TestWebhookSubscriptionRoundTrip(t *testing.T) {
 }
 
 // TestWebhookSubscriptionListPages proves the cursor contract the app layer builds its Next
-// link from: newest id first, and a cursor resumes without repeating.
+// link from: newest by (created_at, id) — the ids are picked to contradict it, so id order
+// alone would list the oldest first — and a keyset cursor resumes without repeating.
 func TestWebhookSubscriptionListPages(t *testing.T) {
 	s, _ := testStore(t)
-	for _, id := range []string{"whk-a", "whk-b", "whk-c"} {
+	for _, id := range []string{"whk-z", "whk-m", "whk-a"} {
 		mustSubscription(t, s, id)
 	}
 	first, err := s.ListWebhookSubscriptions(context.Background(), "", 2)
 	if err != nil {
 		t.Fatalf("ListWebhookSubscriptions: %v", err)
 	}
-	if len(first) != 2 || first[0].ID != "whk-c" || first[1].ID != "whk-b" {
-		t.Fatalf("first page = %v, want [whk-c whk-b]", ids(first))
+	if len(first) != 2 || first[0].ID != "whk-a" || first[1].ID != "whk-m" {
+		t.Fatalf("first page = %v, want [whk-a whk-m] (created_at order, not id order)", ids(first))
 	}
-	second, err := s.ListWebhookSubscriptions(context.Background(), first[1].ID, 2)
+	second, err := s.ListWebhookSubscriptions(context.Background(), WebhookSubscriptionCursor(first[1]), 2)
 	if err != nil {
 		t.Fatalf("ListWebhookSubscriptions cursor: %v", err)
 	}
-	if len(second) != 1 || second[0].ID != "whk-a" {
-		t.Fatalf("second page = %v, want [whk-a]", ids(second))
+	if len(second) != 1 || second[0].ID != "whk-z" {
+		t.Fatalf("second page = %v, want [whk-z]", ids(second))
+	}
+}
+
+// TestWebhookSubscriptionListReadsNoSecret pins the query-level guard the comments name: the
+// listing's SELECT never carries the secret, so a future field added to a read view cannot
+// start leaking it through the listing path — the by-id read stays the only secret-bearing
+// query.
+func TestWebhookSubscriptionListReadsNoSecret(t *testing.T) {
+	s, _ := testStore(t)
+	mustSubscription(t, s, "whk-a")
+	mustSubscription(t, s, "whk-b")
+	rows, err := s.ListWebhookSubscriptions(context.Background(), "", 10)
+	if err != nil {
+		t.Fatalf("ListWebhookSubscriptions: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("listing = %d rows, want 2", len(rows))
+	}
+	for _, w := range rows {
+		if w.Secret != "" {
+			t.Fatalf("listing carried the secret for %s", w.ID)
+		}
+	}
+}
+
+// TestWebhookDeliveryListPages proves the delivery listing's own cursor contract: newest by
+// (created_at, id) — the ids are picked to contradict it — with the state filter and the
+// keyset cursor both holding across pages.
+func TestWebhookDeliveryListPages(t *testing.T) {
+	s, _ := testStore(t)
+	sub := mustSubscription(t, s, "whk-a")
+	base := time.Now().UTC().Add(-time.Hour)
+	mustDelivery(t, s, "whd-z", sub.ID, base)
+	mustDelivery(t, s, "whd-m", sub.ID, base.Add(time.Minute))
+	d := WebhookDeliveryRow{
+		ID: "whd-a", SubscriptionID: sub.ID, EventType: "feed.stale", EventSeq: 43,
+		Payload: `{"id":"whd-a"}`, State: WebhookFailed,
+		NextAttemptAt: base.Add(2 * time.Minute), CreatedAt: base.Add(2 * time.Minute),
+	}
+	if err := s.InsertWebhookDelivery(context.Background(), d); err != nil {
+		t.Fatalf("InsertWebhookDelivery(whd-a): %v", err)
+	}
+	first, err := s.ListWebhookDeliveries(context.Background(), sub.ID, "", "", 2)
+	if err != nil {
+		t.Fatalf("ListWebhookDeliveries: %v", err)
+	}
+	if len(first) != 2 || first[0].ID != "whd-a" || first[1].ID != "whd-m" {
+		t.Fatalf("first page = [%s %s], want [whd-a whd-m] (created_at order, not id order)",
+			first[0].ID, first[1].ID)
+	}
+	second, err := s.ListWebhookDeliveries(context.Background(), sub.ID, "",
+		WebhookDeliveryCursor(first[1]), 2)
+	if err != nil {
+		t.Fatalf("ListWebhookDeliveries cursor: %v", err)
+	}
+	if len(second) != 1 || second[0].ID != "whd-z" {
+		t.Fatalf("second page = %d rows, want [whd-z]", len(second))
+	}
+	// The state filter composes with the cursor's ordering contract.
+	failed, err := s.ListWebhookDeliveries(context.Background(), sub.ID, "failed", "", 10)
+	if err != nil {
+		t.Fatalf("ListWebhookDeliveries failed: %v", err)
+	}
+	if len(failed) != 1 || failed[0].ID != "whd-a" {
+		t.Fatalf("failed filter = %d rows, want [whd-a]", len(failed))
 	}
 }
 
