@@ -70,7 +70,7 @@ func assertOuterStep(t *testing.T, s *Store, label, query string, args ...any) s
 	if err != nil {
 		t.Fatalf("%s: explain: %v", label, err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var outer []string
 	for rows.Next() {
 		var id, parent, notUsed int
