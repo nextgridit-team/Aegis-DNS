@@ -294,3 +294,38 @@ func TestDescriptorEchoesCarry(t *testing.T) {
 		t.Fatalf("score echoes detector=%q version=%q window=%d", s.Detector, s.Version, s.WindowSeconds)
 	}
 }
+
+// TestRunSeedsAddsCorporaUp pins the total to the single-corpus scores it sums.
+func TestRunSeedsAddsCorporaUp(t *testing.T) {
+	total := RunSeeds(7, 2, Detectors, 500)
+	a, b := RunAll(corpus.Generate(7), Detectors, 500), RunAll(corpus.Generate(8), Detectors, 500)
+	if len(total) == 0 || len(total) != len(a) {
+		t.Fatalf("%d total rows, want %d", len(total), len(a))
+	}
+	for i, s := range total {
+		if s.TruePositives != a[i].TruePositives+b[i].TruePositives ||
+			s.FalsePositives != a[i].FalsePositives+b[i].FalsePositives ||
+			s.Behaviours[0].Clients != 2*a[i].Behaviours[0].Clients {
+			t.Fatalf("row %d is not the sum of its corpora: %+v", i, s)
+		}
+	}
+}
+
+// TestShippedDetectorsKeepTheirMeasuredBehaviour is the regression floor for the shipped
+// defaults: what each detector was built to find stays found, and the main corpus's
+// look-alikes stay unnamed. The challenge split is reported by the command, not pinned.
+func TestShippedDetectorsKeepTheirMeasuredBehaviour(t *testing.T) {
+	for _, s := range RunSeeds(7, 10, Detectors, 500) {
+		if s.Detector != "entropy.subdomain_labels" || s.Split == string(corpus.Challenge) {
+			continue
+		}
+		if s.FalsePositives != 0 {
+			t.Errorf("%s names %d benign clients on %s", s.Detector, s.FalsePositives, s.Split)
+		}
+		for _, b := range s.Behaviours {
+			if b.Name == "tunnel" && b.Named != b.Clients {
+				t.Errorf("%s names %d of %d tunnels on %s", s.Detector, b.Named, b.Clients, s.Split)
+			}
+		}
+	}
+}

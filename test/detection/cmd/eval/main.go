@@ -4,6 +4,7 @@
 //	go run ./test/detection/cmd/eval                 # human-readable
 //	go run ./test/detection/cmd/eval --json           # machine-readable
 //	go run ./test/detection/cmd/eval --seed 7 --batch 500
+//	go run ./test/detection/cmd/eval --seeds 40       # totals over 40 corpora
 //
 // It reads no clock beyond the corpus's own timestamps, touches no store
 // and no network, and finishes in well under a minute. See
@@ -24,15 +25,26 @@ import (
 
 func main() {
 	seed := flag.Int64("seed", 7, "corpus seed: the same seed regenerates the same corpus")
+	seeds := flag.Int("seeds", 1, "how many corpora to add up, from --seed upward")
 	batch := flag.Int("batch", 500, "records per Observe call, mirroring the runtime's pass shape")
 	asJSON := flag.Bool("json", false, "print one machine-readable JSON object instead of the table")
 	flag.Parse()
 
+	if *seeds < 1 {
+		_, _ = fmt.Fprintln(os.Stderr, "eval: --seeds must be at least 1")
+		os.Exit(2)
+	}
+
 	c := corpus.Generate(*seed)
-	scores := eval.RunAll(c, eval.Detectors, *batch)
+	var scores []eval.Score
+	if *seeds == 1 {
+		scores = eval.RunAll(c, eval.Detectors, *batch)
+	} else {
+		scores = eval.RunSeeds(*seed, *seeds, eval.Detectors, *batch)
+	}
 
 	if *asJSON {
-		if err := json.NewEncoder(os.Stdout).Encode(report{Seed: *seed, Corpus: c.String(), Detectors: scores}); err != nil {
+		if err := json.NewEncoder(os.Stdout).Encode(report{Seed: *seed, Seeds: *seeds, Corpus: c.String(), Detectors: scores}); err != nil {
 			_, _ = fmt.Fprintln(os.Stderr, "eval:", err)
 			os.Exit(1)
 		}
@@ -40,6 +52,9 @@ func main() {
 	}
 
 	_, _ = fmt.Printf("corpus %s\n", c)
+	if *seeds > 1 {
+		_, _ = fmt.Printf("totals over %d corpora, seeds %d to %d\n", *seeds, *seed, *seed+int64(*seeds)-1)
+	}
 	if len(scores) == 0 {
 		_, _ = fmt.Println("no detectors registered for evaluation; a detector registers itself in")
 		_, _ = fmt.Println("test/detection/eval/detectors.go when it lands")
@@ -76,10 +91,11 @@ func printScore(s eval.Score) {
 	}
 }
 
-// report is the machine-readable output: the seed that regenerates the
-// corpus, the corpus summary line, and one row per detector per split.
+// report is the machine-readable output: the first seed and how many were
+// added up, the first corpus's summary line, and one row per detector per split.
 type report struct {
 	Seed      int64        `json:"seed"`
+	Seeds     int          `json:"seeds"`
 	Corpus    string       `json:"corpus"`
 	Detectors []eval.Score `json:"detectors"`
 }

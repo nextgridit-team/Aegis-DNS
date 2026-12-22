@@ -25,22 +25,6 @@ import (
 	"github.com/nextgridit-team/aegis-dns/test/detection/corpus"
 )
 
-// Detectors returns fresh instances of the detectors under evaluation, one
-// call per split. It returns none today: the harness ships ahead of its
-// first tenant, so the runtime in main registers no detectors yet. A
-// detector's change adds its instance here — that addition is what opts a
-// detector into measurement, and it happens in the same change that adds
-// the detector, so a detector can never silently drift from the corpus it
-// was tuned on.
-//
-// Instances returned here must be freshly constructed, never shared: the
-// scorer relies on a clean instance per split. A detector that cannot be
-// constructed statelessly should construct its config here and return one
-// instance per call.
-func Detectors() []detection.Detector {
-	return nil
-}
-
 // Score is one detector's result on one split.
 type Score struct {
 	// Detector, Version and WindowSeconds name the judged code, from the
@@ -196,6 +180,42 @@ func RunAll(c *corpus.Corpus, detectors func() []detection.Detector, batchSize i
 		}
 	}
 	return out
+}
+
+// RunSeeds scores the detectors over n corpora, from the given seed upward, and
+// adds the results up per detector and split. One seed is one draw: a behaviour
+// close to a threshold can pass it by luck, and the total shows how often. The
+// client lists are left out, because ids repeat from one corpus to the next.
+func RunSeeds(seed int64, n int, detectors func() []detection.Detector, batchSize int) []Score {
+	total := []Score{}
+	for i := 0; i < n; i++ {
+		scores := RunAll(corpus.Generate(seed+int64(i)), detectors, batchSize)
+		if i == 0 {
+			total = scores
+			for j := range total {
+				total[j].TruePositiveClients, total[j].FalsePositiveClients = []string{}, []string{}
+			}
+			continue
+		}
+		for j, s := range scores {
+			total[j].add(s)
+		}
+	}
+	return total
+}
+
+// add sums another corpus's result for the same detector and split into s.
+func (s *Score) add(o Score) {
+	s.TruePositives += o.TruePositives
+	s.FalsePositives += o.FalsePositives
+	s.FalseNegatives += o.FalseNegatives
+	s.Candidates += o.Candidates
+	s.Precision = ratio(s.TruePositives, s.TruePositives+s.FalsePositives)
+	s.Recall = ratio(s.TruePositives, s.TruePositives+s.FalseNegatives)
+	for i, b := range o.Behaviours {
+		s.Behaviours[i].Named += b.Named
+		s.Behaviours[i].Clients += b.Clients
+	}
 }
 
 func appendOnce(dst []string, id string) []string {
