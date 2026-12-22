@@ -1,5 +1,5 @@
 {
-  "contract_version": "1.0.72",
+  "contract_version": "1.0.73",
   "routes": [
     {
       "method": "GET",
@@ -293,6 +293,51 @@
       "path": "/api/v1/status",
       "scopes": [
         "read"
+      ],
+      "public": false,
+      "destructive": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/webhooks",
+      "scopes": [
+        "admin"
+      ],
+      "public": false,
+      "destructive": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/webhooks",
+      "scopes": [
+        "admin"
+      ],
+      "public": false,
+      "destructive": true
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/webhooks/{id}",
+      "scopes": [
+        "admin"
+      ],
+      "public": false,
+      "destructive": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/webhooks/{id}",
+      "scopes": [
+        "admin"
+      ],
+      "public": false,
+      "destructive": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/webhooks/{id}/deliveries",
+      "scopes": [
+        "admin"
       ],
       "public": false,
       "destructive": false

@@ -165,6 +165,11 @@ type Deps struct {
 	// fail closed rather than silently activating.
 	Approvals ApprovalStore
 
+	// Webhooks stores event-delivery subscriptions and their delivery records. Nil
+	// means this process refuses the webhook surface rather than accepting registrations it
+	// can neither match events against nor deliver; the engine wiring fails the same way.
+	Webhooks WebhookStore
+
 	// Retention is the prune state the status read reports. Nil means this process does not
 	// read the retention tables, and the status carries no retention section rather than an
 	// empty one.
@@ -235,6 +240,7 @@ type Services struct {
 	Events       EventsService
 	Idempotency  IdempotencyService
 	Approvals    ApprovalService
+	Webhooks     WebhookService
 }
 
 // New wires the services.
@@ -253,6 +259,10 @@ func New(d Deps) (*Services, error) {
 		// create path, which is a gate that does not bind. Make the wiring mistake a startup
 		// error instead.
 		return nil, errors.New("app: an Approvals store is required; a nil store would fail open")
+	}
+	if d.Webhooks == nil {
+		// Same rule for webhooks: a nil store would accept subscriptions into a void.
+		return nil, errors.New("app: a Webhooks store is required; a nil store would fail open")
 	}
 	if d.MaxTempTTL <= 0 {
 		d.MaxTempTTL = 24 * time.Hour
@@ -275,6 +285,7 @@ func New(d Deps) (*Services, error) {
 		Health:       &healthService{base: base},
 		Events:       &eventsService{base: base},
 		Idempotency:  &idempotencyService{base: base},
+		Webhooks:     &webhookService{base: base},
 	}, nil
 }
 

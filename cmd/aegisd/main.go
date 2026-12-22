@@ -34,6 +34,7 @@ import (
 	"github.com/nextgridit-team/aegis-dns/internal/unixgram"
 	"github.com/nextgridit-team/aegis-dns/internal/verify"
 	"github.com/nextgridit-team/aegis-dns/internal/web"
+	"github.com/nextgridit-team/aegis-dns/internal/webhook"
 )
 
 // compilerVersion is provenance stamped into generations this build publishes. It is not a
@@ -256,6 +257,7 @@ func run() error {
 		Bus:         bus,
 		Idempotency: store,
 		Approvals:   store,
+		Webhooks:    store,
 		Retention:   store,
 		RetentionPolicy: app.RetentionPolicy{
 			QueryWindow:   policy.QueryWindow,
@@ -318,6 +320,22 @@ func run() error {
 		return err
 	}
 	go pruner.Run(ctx)
+
+	// Webhook delivery: a subscription surface over the same bus. The engine consumes
+	// events into the delivery table and delivers from it, so an endpoint that is slow or
+	// dead spends its own retry budget and never blocks the bus, the REST stream or the MCP
+	// subscription. There is no flag to disable it: with no subscriptions registered the
+	// engine costs one subscription on the bus and a poll every few seconds, and a
+	// "webhooks disabled" mode is a silent no-delivery an operator discovers weeks later.
+	hookEngine := &webhook.Engine{Store: store, Bus: bus, Log: logger}
+	go func() {
+		if err := hookEngine.Run(ctx); err != nil {
+			// The process stays up: management and the data plane do not depend on webhook
+			// delivery. But a webhook engine that cannot run is a broken promise to every
+			// registered endpoint, so it is shouted, not swallowed.
+			logger.Error("webhook engine stopped", "error", err)
+		}
+	}()
 
 	handler := api.New(services, logger, mcp.ToolInfos)
 	srv := &http.Server{

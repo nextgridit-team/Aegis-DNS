@@ -91,6 +91,7 @@ func newHarnessDeps(t *testing.T, clock func() time.Time, clients config.ClientI
 		Syncer:      ingest.NewSyncer(store, ingest.NewFetcher("test"), ingest.NewHostsAdapter, now),
 		Idempotency: store,
 		Approvals:   store,
+		Webhooks:    store,
 		Bus:         bus,
 		Retention:   store,
 		RetentionPolicy: app.RetentionPolicy{

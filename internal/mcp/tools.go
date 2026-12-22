@@ -836,5 +836,123 @@ func Catalog() []*tool {
 				return s.Events.ListEvents(ctx, in)
 			},
 		},
+
+		// --- webhooks --------------------------------------------------------------
+		//
+		// One tool per route, all admin: the tools exist so an operator can register and
+		// inspect event delivery the same way they register feeds, not so any credential
+		// can enumerate where this deployment reports to.
+		{
+			Name: "webhooks.list", Title: "List event-delivery subscriptions",
+			Description: "Page webhook subscriptions: the endpoint URL, the event types each wants, and whether private addresses were allowed. The signing secret is never included; it is shown only by webhooks.create.",
+			Scope:       app.ScopeAdmin,
+			Service:     "Webhooks.ListWebhooks",
+			Schema: object(map[string]any{
+				"cursor": str("Opaque page cursor from a previous call."),
+				"limit":  intProp("Page size. The service clamps it."),
+			}),
+			Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
+				var in app.WebhookFilter
+				if err := args(raw, &in); err != nil {
+					return nil, err
+				}
+				return s.Webhooks.ListWebhooks(ctx, in)
+			},
+		},
+		{
+			Name: "webhooks.create", Title: "Register an event-delivery subscription",
+			Description: "Register an HTTPS endpoint to receive signed webhook deliveries for the named event types. The response carries the HMAC signing secret exactly once: an operator who loses it deletes the subscription and re-registers. The URL is refused at authoring time unless it is public (or private addresses were explicitly allowed), and every delivery dials with the same rule.",
+			Scope:       app.ScopeAdmin,
+			Mutating:    true,
+			Service:     "Webhooks.CreateWebhook",
+			Schema: object(map[string]any{
+				"url":                     str("The endpoint to POST envelopes to. http or https, no userinfo, no fragment."),
+				"event_types":             strArray("Which events to deliver. There is no catch-all, so a new type is never silently delivered."),
+				"include_client_data":     boolProp("Carry query-client context in the envelope. Off by default: client identities are the data plane's business, not a receiver's."),
+				"allow_private_addresses": boolProp("Allow delivery to private, loopback, link-local and CGNAT ranges. Off by default; this is an explicit exception, and it is recorded with the subscription."),
+			}, "url", "event_types"),
+			Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
+				var in app.WebhookSpec
+				if err := args(raw, &in); err != nil {
+					return nil, err
+				}
+				return s.Webhooks.CreateWebhook(ctx, in)
+			},
+		},
+		{
+			Name: "webhooks.get", Title: "Read one event-delivery subscription",
+			Description: "Read one subscription: endpoint, event types, flags. The signing secret is not included in any read.",
+			Scope:       app.ScopeAdmin,
+			Service:     "Webhooks.GetWebhook",
+			Schema: object(map[string]any{
+				"id": str("The subscription id."),
+			}, "id"),
+			Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
+				var in struct {
+					ID string `json:"id"`
+				}
+				if err := args(raw, &in); err != nil {
+					return nil, err
+				}
+				if in.ID == "" {
+					return nil, app.Invalid("id", "a subscription id is required")
+				}
+				return s.Webhooks.GetWebhook(ctx, in.ID)
+			},
+		},
+		{
+			Name: "webhooks.delete", Title: "Delete an event-delivery subscription",
+			Description: "Remove a subscription. Its deliveries go with it: an endpoint an operator removed is not a backlog the platform owes.",
+			Scope:       app.ScopeAdmin,
+			Mutating:    true,
+			Service:     "Webhooks.DeleteWebhook",
+			Schema: object(map[string]any{
+				"id": str("The subscription id."),
+			}, "id"),
+			Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
+				var in struct {
+					ID string `json:"id"`
+				}
+				if err := args(raw, &in); err != nil {
+					return nil, err
+				}
+				if in.ID == "" {
+					return nil, app.Invalid("id", "a subscription id is required")
+				}
+				if err := s.Webhooks.DeleteWebhook(ctx, in.ID); err != nil {
+					return nil, err
+				}
+				return map[string]any{"id": in.ID, "deleted": true}, nil
+			},
+		},
+		{
+			Name: "webhooks.deliveries", Title: "List a subscription's delivery attempts",
+			Description: "Page one subscription's delivery records, newest first: state (pending, delivered, failed), attempts, the last HTTP status or error, and the next attempt time. This is the surface for \"is my endpoint receiving anything\".",
+			Scope:       app.ScopeAdmin,
+			Service:     "Webhooks.ListWebhookDeliveries",
+			Schema: object(map[string]any{
+				"id":     str("The subscription id."),
+				"state":  str("Keep only this state: pending, delivered or failed."),
+				"cursor": str("Opaque page cursor from a previous call."),
+				"limit":  intProp("Page size. The service clamps it."),
+			}, "id"),
+			Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
+				var in struct {
+					ID     string `json:"id"`
+					State  string `json:"state"`
+					Cursor string `json:"cursor"`
+					Limit  int    `json:"limit"`
+				}
+				if err := args(raw, &in); err != nil {
+					return nil, err
+				}
+				if in.ID == "" {
+					return nil, app.Invalid("id", "a subscription id is required")
+				}
+				return s.Webhooks.ListWebhookDeliveries(ctx, in.ID, app.WebhookDeliveryFilter{
+					State: in.State, Cursor: in.Cursor, Limit: in.Limit,
+				})
+			},
+		},
 	}
 }
