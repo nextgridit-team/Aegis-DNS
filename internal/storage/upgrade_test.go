@@ -127,12 +127,12 @@ func authorState(t *testing.T, s *Store) (tokens, policies, feeds, auditEntries 
 }
 
 // TestAnOlderStoreIsMigratedWithoutLoss is the upgrade rehearsal at the layer that performs it.
-// A store left at migration 8 — the head before retention's tables existed — is opened by the
+// A store left at migration 9 — the head before the webhook tables existed — is opened by the
 // current build; goose must take it to head, every row must survive, the audit chain must still
-// verify, and the tables migration 9 adds must be usable afterwards.
+// verify, and the tables migration 10 adds must be usable afterwards.
 func TestAnOlderStoreIsMigratedWithoutLoss(t *testing.T) {
 	ctx := context.Background()
-	old, path := storeAtMigration(t, 8)
+	old, path := storeAtMigration(t, 9)
 	tokens, policies, feeds, auditCount := authorState(t, old)
 	before, err := old.AuditRange(ctx, "", "")
 	if err != nil {
@@ -154,8 +154,8 @@ func TestAnOlderStoreIsMigratedWithoutLoss(t *testing.T) {
 	if err != nil {
 		t.Fatalf("schemaVersion: %v", err)
 	}
-	if version != 11 {
-		t.Fatalf("schema version after upgrade = %d, want 11", version)
+	if version != 13 {
+		t.Fatalf("schema version after upgrade = %d, want 13", version)
 	}
 	facts, err := cur.Integrity(ctx)
 	if err != nil {
@@ -201,6 +201,15 @@ func TestAnOlderStoreIsMigratedWithoutLoss(t *testing.T) {
 	if prunes != 1 {
 		t.Fatalf("retention_prunes rows = %d, want the one just written", prunes)
 	}
+
+	// Migration 10's tables are usable too, through the seam that writes them.
+	if err := cur.CreateWebhookSubscription(ctx, WebhookSubscriptionRow{
+		ID: "whk-upgrade", URL: "https://example.com/hook", EventTypes: []string{"feed.stale"},
+		Secret: "whs-upgrade", CreatedBy: "agent:upgrade",
+		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("webhook_subscriptions is not usable after the upgrade: %v", err)
+	}
 }
 
 // TestANewerStoreIsRefused is the other direction, and it is the one goose gets wrong on its
@@ -221,7 +230,7 @@ func TestANewerStoreIsRefused(t *testing.T) {
 		t.Fatalf("open raw: %v", err)
 	}
 	if _, err := raw.ExecContext(ctx,
-		`INSERT INTO goose_db_version (version_id, is_applied) VALUES (12, 1)`); err != nil {
+		`INSERT INTO goose_db_version (version_id, is_applied) VALUES (14, 1)`); err != nil {
 		_ = raw.Close()
 		t.Fatalf("record a newer version: %v", err)
 	}
@@ -236,7 +245,7 @@ func TestANewerStoreIsRefused(t *testing.T) {
 	if err == nil {
 		t.Fatal("Migrate accepted a store written by a newer release: goose reports no migrations to run and the build would serve it")
 	}
-	for _, want := range []string{"schema version 12", "head is 11", "newer release"} {
+	for _, want := range []string{"schema version 14", "head is 13", "newer release"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("refusal %q does not name %q", err, want)
 		}
@@ -250,8 +259,8 @@ func TestANewerStoreIsRefused(t *testing.T) {
 	if facts.Tokens != 1 {
 		t.Fatalf("tokens after the refusal = %d, want 1; the refusal was not read-only", facts.Tokens)
 	}
-	if version, err := schemaVersion(ctx, cur.db); err != nil || version != 12 {
-		t.Fatalf("schema version after the refusal = %d (%v), want the 12 it was refused for", version, err)
+	if version, err := schemaVersion(ctx, cur.db); err != nil || version != 14 {
+		t.Fatalf("schema version after the refusal = %d (%v), want the 14 it was refused for", version, err)
 	}
 }
 
@@ -263,10 +272,12 @@ func TestHeadVersionIsTheHighestMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("headVersion: %v", err)
 	}
-	if head != 11 {
-		t.Fatalf("headVersion = %d, want 11 (migrations/00011_policy_networks.sql)", head)
+	if head != 13 {
+		t.Fatalf("headVersion = %d, want 13 (migrations/00013_policy_networks.sql)", head)
 	}
-	if _, err := os.Stat(filepath.Join("migrations", "00011_policy_networks.sql")); err != nil {
-		t.Fatalf("the migration the head names is not on disk: %v", err)
+	for _, name := range []string{"00010_webhooks.sql", "00013_policy_networks.sql"} {
+		if _, err := os.Stat(filepath.Join("migrations", name)); err != nil {
+			t.Fatalf("the migration %s is not on disk: %v", name, err)
+		}
 	}
 }

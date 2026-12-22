@@ -72,7 +72,7 @@ func TestPreviewSaysWhenStorageCutTheWindow(t *testing.T) {
 		Feeds: h.store, Policies: h.store, Audit: h.store, Queries: truncatingQueries{h.store},
 		Tokens: h.store, System: h.store, Publisher: h.compiler, Auth: nil,
 		Syncer:      ingest.NewSyncer(h.store, ingest.NewFetcher("test"), ingest.NewHostsAdapter, time.Now),
-		Idempotency: h.store, Approvals: h.store, ApprovalTTL: time.Hour,
+		Idempotency: h.store, Approvals: h.store, ApprovalTTL: time.Hour, Webhooks: h.store,
 		Now: func() time.Time { return time.Now().UTC() }, CompilerVersion: "0.1.0", MaxTempTTL: time.Hour,
 	})
 	if err != nil {

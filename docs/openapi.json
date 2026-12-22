@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Aegis DNS management API",
-    "version": "1.0.77",
+    "version": "1.0.80",
     "description": "The REST face of the single app.Services layer (ADR-0003, D68(a)). Every route here has exactly one service method behind it, and MCP exposes the same methods."
   },
   "servers": [
@@ -1451,86 +1451,86 @@
         }
       },
       "DomainClient": {
-      "type": "object",
-      "required": [
-        "client_id",
-        "client_tag",
-        "first_seen",
-        "last_seen",
-        "queries",
-        "allowed",
-        "blocked"
-      ],
-      "properties": {
-        "client_id": {
-          "type": "string",
-          "description": "The client that issued the queries, as the query log recorded it. Queries from sources no binding matched all carry the empty client_id, so they answer as one client under that empty id."
-        },
-        "client_tag": {
-          "type": "string",
-          "description": "The tag on this client's most recent query for the domain in the window - a binding renamed mid-incident answers with the name it presented last. Empty when the log recorded none."
-        },
-        "first_seen": {
-          "type": "string",
-          "format": "date-time",
-          "description": "The client's first query for the domain inside the window."
-        },
-        "last_seen": {
-          "type": "string",
-          "format": "date-time",
-          "description": "The client's most recent query for the domain inside the window."
-        },
-        "queries": {
-          "type": "integer",
-          "description": "Queries this client issued for the domain in the window, allowed and blocked together."
-        },
-        "allowed": {
-          "type": "integer",
-          "description": "Queries answered without a blocking verdict."
-        },
-        "blocked": {
-          "type": "integer",
-          "description": "Queries answered with a blocking verdict: block, nxdomain or refused."
-        }
-      }
-    },
-    "DomainClients": {
-      "type": "object",
-      "required": [
-        "domain",
-        "include_subdomains",
-        "window_seconds",
-        "truncated",
-        "clients"
-      ],
-      "properties": {
-        "domain": {
-          "type": "string",
-          "description": "The domain the answer is for, lowercased and without a trailing dot, as it was matched."
-        },
-        "include_subdomains": {
-          "type": "boolean",
-          "description": "Whether the match was widened to subdomains at label boundaries."
-        },
-        "window_seconds": {
-          "type": "integer",
-          "description": "The window actually used, after defaulting (15m) and clamping to [1m, 24h]."
-        },
-        "truncated": {
-          "type": "boolean",
-          "description": "True when more clients contacted the domain than the answer carries; the answer holds the 200 most recently active."
-        },
-        "clients": {
-          "type": "array",
-          "maxItems": 200,
-          "description": "Clients that contacted the domain, most recent activity first, then client id ascending.",
-          "items": {
-            "$ref": "#/components/schemas/DomainClient"
+        "type": "object",
+        "required": [
+          "client_id",
+          "client_tag",
+          "first_seen",
+          "last_seen",
+          "queries",
+          "allowed",
+          "blocked"
+        ],
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "description": "The client that issued the queries, as the query log recorded it. Queries from sources no binding matched all carry the empty client_id, so they answer as one client under that empty id."
+          },
+          "client_tag": {
+            "type": "string",
+            "description": "The tag on this client's most recent query for the domain in the window - a binding renamed mid-incident answers with the name it presented last. Empty when the log recorded none."
+          },
+          "first_seen": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The client's first query for the domain inside the window."
+          },
+          "last_seen": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The client's most recent query for the domain inside the window."
+          },
+          "queries": {
+            "type": "integer",
+            "description": "Queries this client issued for the domain in the window, allowed and blocked together."
+          },
+          "allowed": {
+            "type": "integer",
+            "description": "Queries answered without a blocking verdict."
+          },
+          "blocked": {
+            "type": "integer",
+            "description": "Queries answered with a blocking verdict: block, nxdomain or refused."
           }
         }
-      }
-    },
-    "ObservedAnswer": {
+      },
+      "DomainClients": {
+        "type": "object",
+        "required": [
+          "domain",
+          "include_subdomains",
+          "window_seconds",
+          "truncated",
+          "clients"
+        ],
+        "properties": {
+          "domain": {
+            "type": "string",
+            "description": "The domain the answer is for, lowercased and without a trailing dot, as it was matched."
+          },
+          "include_subdomains": {
+            "type": "boolean",
+            "description": "Whether the match was widened to subdomains at label boundaries."
+          },
+          "window_seconds": {
+            "type": "integer",
+            "description": "The window actually used, after defaulting (15m) and clamping to [1m, 24h]."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "True when more clients contacted the domain than the answer carries; the answer holds the 200 most recently active."
+          },
+          "clients": {
+            "type": "array",
+            "maxItems": 200,
+            "description": "Clients that contacted the domain, most recent activity first, then client id ascending.",
+            "items": {
+              "$ref": "#/components/schemas/DomainClient"
+            }
+          }
+        }
+      },
+      "ObservedAnswer": {
         "type": "object",
         "required": [
           "rcode"
@@ -1737,6 +1737,193 @@
             ]
           },
           "detail": {
+            "type": "string"
+          }
+        }
+      },
+      "WebhookSpec": {
+        "type": "object",
+        "required": [
+          "url",
+          "event_types"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The endpoint to POST envelopes to. http or https, no userinfo, no fragment."
+          },
+          "event_types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The event types to deliver. There is no catch-all."
+          },
+          "include_client_data": {
+            "type": "boolean",
+            "description": "Carry query-client context in the envelope. Off by default."
+          },
+          "allow_private_addresses": {
+            "type": "boolean",
+            "description": "Allow delivery to private, loopback, link-local and CGNAT ranges. Off by default."
+          }
+        }
+      },
+      "Webhook": {
+        "type": "object",
+        "required": [
+          "id",
+          "url",
+          "event_types",
+          "created_by",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "event_types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "include_client_data": {
+            "type": "boolean"
+          },
+          "allow_private_addresses": {
+            "type": "boolean"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "WebhookCreated": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Webhook"
+          },
+          {
+            "type": "object",
+            "required": [
+              "secret"
+            ],
+            "properties": {
+              "secret": {
+                "type": "string",
+                "description": "The HMAC signing key for this subscription. The only response that carries it; an operator who loses it deletes and re-registers."
+              }
+            }
+          }
+        ]
+      },
+      "WebhookPage": {
+        "type": "object",
+        "required": [
+          "webhooks"
+        ],
+        "properties": {
+          "webhooks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Webhook"
+            }
+          },
+          "next": {
+            "type": "string"
+          }
+        }
+      },
+      "WebhookDelivery": {
+        "type": "object",
+        "required": [
+          "id",
+          "subscription_id",
+          "event_type",
+          "event_seq",
+          "payload",
+          "attempts",
+          "state",
+          "next_attempt_at",
+          "last_status",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "subscription_id": {
+            "type": "string"
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "event_seq": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "payload": {
+            "type": "string",
+            "description": "The exact bytes the receiver must see on every attempt; the signature is over these."
+          },
+          "attempts": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "delivered",
+              "failed"
+            ]
+          },
+          "next_attempt_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_status": {
+            "type": "integer"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "delivered_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "WebhookDeliveryPage": {
+        "type": "object",
+        "required": [
+          "deliveries"
+        ],
+        "properties": {
+          "deliveries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WebhookDelivery"
+            }
+          },
+          "next": {
             "type": "string"
           }
         }
@@ -4081,6 +4268,359 @@
             "description": "Window shorthand such as 15m or 1h. Defaults to 15m, clamped to [1m, 24h].",
             "schema": {
               "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/webhooks": {
+      "get": {
+        "operationId": "listWebhooks",
+        "summary": "List event-delivery subscriptions",
+        "tags": [
+          "webhooks"
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of subscriptions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks the admin scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "opaque pagination cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "createWebhook",
+        "summary": "Register an event-delivery subscription",
+        "tags": [
+          "webhooks"
+        ],
+        "responses": {
+          "201": {
+            "description": "Subscription registered; the response carries the signing secret exactly once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookCreated"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks the admin scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request body: the URL must be http(s) without userinfo or a fragment, must be public unless private addresses are allowed, and every event type must be one the platform publishes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookSpec"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/webhooks/{id}": {
+      "get": {
+        "operationId": "getWebhook",
+        "summary": "Read one event-delivery subscription",
+        "tags": [
+          "webhooks"
+        ],
+        "responses": {
+          "200": {
+            "description": "The subscription; the signing secret is never included in a read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Webhook"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks the admin scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such subscription",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "resource id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "deleteWebhook",
+        "summary": "Delete an event-delivery subscription",
+        "tags": [
+          "webhooks"
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted, with its deliveries"
+          },
+          "401": {
+            "description": "No credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks the admin scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such subscription",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "resource id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/webhooks/{id}/deliveries": {
+      "get": {
+        "operationId": "listWebhookDeliveries",
+        "summary": "List a subscription's delivery attempts",
+        "tags": [
+          "webhooks"
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of delivery records, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookDeliveryPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks the admin scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such subscription",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "resource id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "description": "keep only this state: pending, delivered or failed",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "opaque pagination cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
             }
           }
         ],

@@ -173,7 +173,7 @@ func TestNetworkScopedPolicyTestProbesFromItsScope(t *testing.T) {
 		Feeds:     store, Policies: store, Audit: store, Queries: store, Tokens: store,
 		System: store, Auth: auth.NewManager(store, "", now), Approvals: store,
 		ApprovalTTL: time.Hour, Now: now, CompilerVersion: "0.1.0", Engine: engine,
-		Clients: clients,
+		Clients: clients, Webhooks: store,
 	})
 	if err != nil {
 		t.Fatalf("new services: %v", err)
@@ -296,7 +296,7 @@ func TestPlainProberRefusesANetworkScopedProbe(t *testing.T) {
 		Feeds:     store, Policies: store, Audit: store, Queries: store, Tokens: store,
 		System: store, Auth: auth.NewManager(store, "", now), Approvals: store,
 		ApprovalTTL: time.Hour, Now: now, CompilerVersion: "0.1.0", Prober: plainProber{},
-		Clients: clients,
+		Clients: clients, Webhooks: store,
 	})
 	if err != nil {
 		t.Fatalf("new services: %v", err)
