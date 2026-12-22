@@ -26,13 +26,13 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.84` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| REST and MCP contract | `1.0.85` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
 | store schema | head `14` | `ls internal/storage/migrations \| tail -1` prints `00014_policy_networks.sql`; a running instance reports `"store_migrated":"ok: schema 14"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.84
+1.0.85
 $ ls internal/storage/migrations | tail -1
 00014_policy_networks.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
@@ -102,7 +102,7 @@ Enforcement is unchanged: the compiled rule still keys on the tag, and changing 
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.84
+1.0.85
 $ python3 -c 'import json;s=json.load(open("docs/openapi.json"))["components"]["schemas"];print("ClientTagRef" in s, "TagCoverage" in s, "client_tags" in s["Policy"]["properties"], "client_coverage" in s["ImpactPreview"]["properties"])'
 True True True True
 ```
