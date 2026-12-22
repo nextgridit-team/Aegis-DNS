@@ -26,9 +26,13 @@ import (
 // Challenge is the set of unseen shapes a finished detector is measured on once.
 const Challenge Split = "challenge"
 
-// challengeInstances is how many clients each challenge behaviour gets. It is small so that the
-// list of behaviours can grow inside the corpus's size limit; --seeds gives the sample size.
-const challengeInstances = 2
+// challengeInstances is how many clients each challenge behaviour gets: three,
+// the sample the split was built with. The cut to two that sat here before was
+// made to fit the corpus's old record limit, not for any statistical reason;
+// with the limit derived from the harness's time budget (see the size test in
+// corpus_test.go) there is no room to save, so the sample is whole again.
+// --seeds gives the sample size across corpora.
+const challengeInstances = 3
 
 // sharedInstances is how many clients a behaviour gets when they share names: enough for a
 // name to have more than two users.
@@ -109,11 +113,11 @@ var challengeBehaviours = []behaviour{
 	{name: "cloud-console", attack: false, emit: emitCloudConsole},
 	{name: "host-monitor", attack: false, emit: emitHostMonitor},
 	// One schedule over several names; see challenge_rotation.go.
-	{name: "rotation-jitter", attack: true, single: true, emit: emitRotationJitter},
-	{name: "rotation-browsing", attack: true, single: true, emit: emitRotationBrowsing},
-	{name: "uptime-checker", attack: false, single: true, emit: emitUptimeChecker},
-	{name: "feed-reader", attack: false, single: true, emit: emitFeedReader},
-	{name: "few-sites", attack: false, single: true, emit: emitFewSites},
+	{name: "rotation-jitter", attack: true, emit: emitRotationJitter},
+	{name: "rotation-browsing", attack: true, emit: emitRotationBrowsing},
+	{name: "uptime-checker", attack: false, emit: emitUptimeChecker},
+	{name: "feed-reader", attack: false, emit: emitFeedReader},
+	{name: "few-sites", attack: false, emit: emitFewSites},
 }
 
 // generateChallenge builds the challenge clients, numbered after the main corpus's.
@@ -127,9 +131,6 @@ func generateChallenge(seed int64, firstID int) []Client {
 		instances := challengeInstances
 		if b.shared {
 			instances = sharedInstances
-		}
-		if b.single {
-			instances = 1
 		}
 		for i := 0; i < instances; i++ {
 			out = append(out, Client{
