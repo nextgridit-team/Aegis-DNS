@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Aegis DNS management API",
-    "version": "1.0.82",
+    "version": "1.0.84",
     "description": "The REST face of the single app.Services layer (ADR-0003, D68(a)). Every route here has exactly one service method behind it, and MCP exposes the same methods."
   },
   "servers": [
@@ -451,6 +451,13 @@
           },
           "priority": {
             "type": "integer"
+          },
+          "networks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Network scope as CIDR prefixes; the rule applies only to queries from a source address inside one of them. Absent or empty means unscoped. Evaluation walks the prefixes linearly, so the per-query cost scales with the list's length."
           }
         }
       },
@@ -489,6 +496,13 @@
             "items": {
               "type": "string"
             }
+          },
+          "networks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Network scope as CIDR prefixes; a query sees the policy only from a source address inside one of them. Intersected with each rule's own networks, the same composition client_ids uses. Evaluation walks the prefixes linearly, so the per-query cost scales with the list's length."
           }
         }
       },
@@ -688,7 +702,7 @@
           },
           "matched_queries": {
             "type": "integer",
-            "description": "Recorded queries in the window the candidate matched, counted per query: identical queries (same name, qtype and client) each count, not once per group."
+            "description": "Recorded queries in the window the candidate matched, counted per query: identical queries (same name, qtype and client) each count, not once per group. A query is replayed from a source address of the client its row names - every binding its tag resolves to - so a network-scoped rule matches only a query that could have come from inside the scope; a client with no resolvable source is replayed with no address, which such a rule does not admit."
           },
           "history_truncated": {
             "type": "boolean",
@@ -728,6 +742,20 @@
           },
           "action": {
             "type": "string"
+          },
+          "clients": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Client scope, printed with the ref so a rule narrowed to another client set is a visible change, not noise."
+          },
+          "networks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Network scope, printed with the ref for the same reason: a rule narrowed to another network is a change."
           }
         }
       },
@@ -1591,6 +1619,7 @@
           "action",
           "category",
           "clients",
+          "networks",
           "priority",
           "not_before",
           "not_after"
@@ -1615,6 +1644,13 @@
               "type": "string"
             },
             "description": "Client scope; an empty array means unscoped and is printed rather than omitted."
+          },
+          "networks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Network scope as CIDR prefixes; printed rather than omitted for the same reason clients is."
           },
           "priority": {
             "type": "integer",
@@ -4364,7 +4400,7 @@
       "post": {
         "operationId": "testPolicy",
         "summary": "Probe the live rule table for this policy and report the observed answer",
-        "description": "Evaluates the policy's patterns with the same resolver the data plane uses. A policy scoped by client_ids is probed for each tag those resolve to, then for each tag a rule declares for itself, unless ?client_tag names one; a policy and rules naming no tag anywhere are probed once, unscoped. The result names the tag it probed. A table that cannot take a client tag refuses a tag-scoped probe rather than answering it unscoped.",
+        "description": "Evaluates the policy's patterns with the same resolver the data plane uses. A policy scoped by client_ids is probed for each tag those resolve to, then for each tag a rule declares for itself, unless ?client_tag names one; a policy and rules naming no tag anywhere are probed once, unscoped. A policy or rule scoped by networks is probed from a source address inside that scope (the base address of its lexically smallest prefix), and a rule carrying both scopes is probed once per tag and source pair. The result names the tag and the source it probed. A table that cannot take a client tag refuses a tag-scoped probe, and one that cannot take a source address - an older snapshot - refuses a network-scoped probe, rather than answering either unscoped.",
         "tags": [
           "policies"
         ],

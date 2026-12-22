@@ -162,6 +162,10 @@ func (c *Compiler) ruleGroups(ctx context.Context) ([]ruleGroup, error) {
 		if err != nil {
 			return nil, err
 		}
+		nets, err := policyNetworks(p)
+		if err != nil {
+			return nil, err
+		}
 		rules := make([]policy.Rule, 0, len(authored))
 		for _, r := range authored {
 			r.ID = ""
@@ -174,6 +178,11 @@ func (c *Compiler) ruleGroups(ctx context.Context) ([]ruleGroup, error) {
 				return nil, fmt.Errorf("ingest: policy %q rule %q has no match type", p.ID, r.Pattern)
 			}
 			if err := policy.RestrictClients(&r, scope); err != nil {
+				return nil, fmt.Errorf("ingest: policy %q rule %q: %w", p.ID, r.Pattern, err)
+			}
+			// The network scope is re-read from the stored row for the same reason the
+			// client scope is: both must survive every path into the data plane.
+			if err := policy.RestrictNetworks(&r, nets); err != nil {
 				return nil, fmt.Errorf("ingest: policy %q rule %q: %w", p.ID, r.Pattern, err)
 			}
 			id, err := ruleID(r)
@@ -307,6 +316,27 @@ func (c *Compiler) policyScope(p storage.PolicyRow) ([]string, error) {
 		return nil, fmt.Errorf("ingest: policy %q: client_ids: %w", p.ID, err)
 	}
 	return tags, nil
+}
+
+// policyNetworks splits a stored policy's network scope into its prefixes, validating the
+// spelling through the same canonicaliser the compiler runs: a row whose scope does not
+// parse refuses the publish (naming the policy), because a dropped prefix would widen the
+// policy to every source, which is the worse failure.
+func policyNetworks(p storage.PolicyRow) ([]string, error) {
+	if strings.TrimSpace(p.Networks) == "" {
+		return nil, nil
+	}
+	var nets []string
+	for _, n := range strings.Split(p.Networks, ",") {
+		if n = strings.TrimSpace(n); n != "" {
+			nets = append(nets, n)
+		}
+	}
+	canonical, err := policy.CanonicalNetworks(nets, "networks")
+	if err != nil {
+		return nil, fmt.Errorf("ingest: policy %q: networks: %w", p.ID, err)
+	}
+	return canonical, nil
 }
 
 // ruleID derives a rule's identifier from its own canonical encoding, using policy's encoder

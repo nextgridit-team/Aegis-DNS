@@ -39,7 +39,10 @@ func compileFile(t *testing.T, gen uint64, rules []policy.Rule, compiler string)
 		t.Fatalf("Compile: %v", err)
 	}
 	return policy.SnapshotFile{
-		FormatVersion: 2,
+		// 3 is what the management plane's publisher writes now that rules can
+		// carry a network scope; the loader accepts it and every older format it
+		// can read without losing a scope (see TestLoaderReadsFormatVersion2).
+		FormatVersion: 3,
 		Compiler:      compiler,
 		WrittenAt:     testNow,
 		Set:           *set,
@@ -161,9 +164,13 @@ func TestLoaderRejectsMalformed(t *testing.T) {
 			},
 		},
 		{
-			name: "format_version 3",
+			// The forward gate: a version this build does not know may carry a
+			// scope it cannot apply, so it is refused rather than read as
+			// "no scope". (Version 3 — the one that adds Rule.Networks — is
+			// accepted; see the acceptance tests.)
+			name: "format_version 4",
 			tamper: func(t *testing.T, dir string, file policy.SnapshotFile) {
-				file.FormatVersion = 3
+				file.FormatVersion = 4
 				writeFile(t, dir, 2, file)
 			},
 		},

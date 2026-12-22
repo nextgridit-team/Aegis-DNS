@@ -1,0 +1,151 @@
+# Detection evaluation harness
+
+One command scores every registered detector against a labelled synthetic
+corpus, so tuning a detector is measurement, not guesswork:
+
+```sh
+go run ./test/detection/cmd/eval          # human-readable table
+go run ./test/detection/cmd/eval --json   # one machine-readable object
+go run ./test/detection/cmd/eval --seed 7 --batch 500
+```
+
+It needs no network, reads no clock beyond the corpus's own timestamps, and
+finishes in well under a minute (the default corpus is ~9,000 records; the
+whole run is a few hundred milliseconds of compute).
+
+## The corpus
+
+`test/detection/corpus` generates the corpus from one seed: the same seed
+regenerates the same corpus record for record, so a score is reproducible and
+a threshold change that moves a score is the change, not the corpus.
+
+The corpus's unit is the **client**. Each client is one instance of one
+behaviour, with a binding (`desk-NN`, a client tag) and a label — `attack` or
+`benign` — and the queries that behaviour produced over a three-hour window.
+A score labels a candidate by the client it is about: a candidate naming an
+attack client is a true positive, one naming a benign client is a false
+positive, and an attack client no candidate names is a false negative.
+
+### Attack behaviours
+
+| Behaviour | Shape |
+| --- | --- |
+| `tunnel` | many distinct high-entropy labels under one parent, on TXT — the tunnelling shape |
+| `dga` | distinct random second-level names, mostly NXDOMAIN |
+| `beacon` | one name on a fixed 60s interval for the whole window |
+| `frequency` | a high sustained query rate over ordinary names |
+| `breadth` | many distinct dictionary subdomain labels under one parent |
+| `newdest` | a stable baseline, then a burst of distinct new names |
+
+### Benign look-alikes
+
+The benign set is deliberately made of traffic that shares a shape with the
+attacks — the interesting question for a detector is not whether it fires on
+obvious traffic but whether it can tell the attack shape from the benign
+shape that shares it:
+
+| Behaviour | Shape it shares |
+| --- | --- |
+| `cdn` | hashed distribution labels on cloud/CDN hosts — high-entropy labels like tunnels, but a small fixed set (cache warming) |
+| `telemetry` | several endpoints on regular cadences — periodic like beacons, but interleaved multi-endpoint |
+| `updates` | version-stamped cache-busting labels on update hosts — distinct-looking labels, fixed hosts |
+| `mailauth` | SPF/DMARC TXT and MX on send, plus reversed-quad blocklist probes — encoded-looking labels under a fixed zone |
+| `reversedns` | in-addr.arpa and ip6.arpa — long uniform-alphabet labels (32 nibbles for IPv6) |
+| `discovery` | SRV lookups under `_service._tcp` labels — many labels under a few parents |
+| `idn` | internationalized names in punycode wire form (`xn--`) — labels that read as encoded data |
+| `browsing` | plain browsing on a handful of ordinary names — the control group |
+
+### The split
+
+Each behaviour gets five clients; the last two of every five are **held out**.
+Both splits therefore contain every behaviour, and the split is deterministic:
+the same seed always sends the same clients to the same split. The discipline
+the split exists for: tune thresholds on the tuning split, then confirm on the
+held-out split. A score that holds on tuning but drops on held-out is
+overfitting to the generator, and that is exactly what the held-out split is
+for.
+
+The two splits are scored with **fresh detector instances** — a detector
+keeps state, so scoring held-out through a detector that had already consumed
+the tuning set would measure the concatenation, not the split.
+
+## Registering a detector
+
+The harness ships ahead of its first tenant: the runtime in `main` registers
+no detectors yet, so `eval.Detectors()` returns none and the command reports
+that. A detector opts into measurement by constructing a fresh instance in
+`test/detection/eval/detectors.go` — in the same change that adds the
+detector, so a detector can never silently drift from the corpus it was
+tuned on. Instances must be freshly constructed per call; the command calls
+the registry once per split.
+
+## Reading the result
+
+```
+corpus seed=7 clients=42+28 records=9375 behaviours=14
+
+tuning split
+  fixture.txt_shape        v1    window=0s    TP=3  FP=3  FN=15  candidates=153  precision=0.50 recall=0.17
+    false positive: desk-53
+    ...
+held-out split
+  ...
+```
+
+- **TP / FP / FN** are counted **per client**, not per candidate: a detector
+  that raises fifty candidates about one client has found that client once.
+  A score that counted candidates would reward verbosity instead of
+  detection.
+- **precision** is TP / (TP + FP): of the clients the detector named, the
+  share that were attacks. **recall** is TP / (TP + FN): of the attack
+  clients, the share the detector found. A detector that fires on nobody
+  reads precision 1 and recall 0 — it is silent, not precise.
+- **candidates** is the raw count before per-client collapsing, so a noisy
+  detector is visible as a large gap between candidates and hits.
+- The false-positive client ids are listed under each row, so a report can
+  say *which* benign look-alike fooled the detector — that is the
+  actionable half of a false positive.
+- Compare the two splits. **Tuning is where thresholds are tuned; held-out
+  is where they are confirmed.** A gap between them is the overfitting
+  signal.
+
+`--json` prints the same rows as one object: `{"seed":…, "corpus":"…",
+"detectors":[{detector, version, window_seconds, split, true_positives,
+false_positives, false_negatives, candidates, precision, recall,
+true_positive_clients, false_positive_clients}, …]}`. CI or a benchmark
+harness can diff that object across changes; the seed regenerates the corpus
+exactly.
+
+## What a synthetic score does not prove
+
+Stated plainly, because a number that is not qualified gets quoted without
+its qualifications:
+
+- **It does not prove a detection rate on real traffic.** The corpus is one
+  generator's model of what attacks and look-alikes look like. Real tunnels
+  do not use base32 labels of uniform length, real DGAs family, real
+  telemetry stacks jitter under sleep and reconnect, and real networks
+  carry mixtures no generator imagined. A score here ranks detectors
+  against each other on a fixed corpus; it is not a field false-positive
+  rate.
+- **It does not prove robustness against an adversary who knows the
+  detector.** The attack behaviours are honest shapes, not evasions. A
+  tunnel that adds jitter, pads label lengths, or mixes in benign-looking
+  traffic is a different evaluation, and this corpus does not contain it.
+- **A high score can be memorization.** The corpus is generated by code in
+  this tree; a detector tuned hard enough on the tuning split is fitting
+  the generator's choices. That is exactly what the held-out split
+  catches — but only the overfitting that survives into held-out data from
+  the same generator. It cannot catch agreement with the generator itself.
+- **The benign set is a floor, not a ceiling.** Passing the eight
+  look-alikes here says nothing about the look-alikes nobody wrote down.
+  A detector with a perfect score on this corpus can still page an
+  operator nightly on some ordinary stack nobody thought to model.
+- **The label is the client, so partial credit does not exist.** A
+  detector that names the right behaviour on the wrong client, or the
+  wrong behaviour on the right client, scores the same as one that is
+  simply wrong. Evidence quality is the detector's own review's job.
+
+The number this harness prints is good for exactly one thing: comparing
+detectors, and versions of a detector, against the same fixed corpus. That
+is what tuning needs — and everything it needs.

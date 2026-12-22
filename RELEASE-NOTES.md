@@ -26,19 +26,41 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.82` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
-| store schema | head `12` | `ls internal/storage/migrations \| tail -1` prints `00012_detection.sql`; a running instance reports `"store_migrated":"ok: schema 12"` |
-
+| REST and MCP contract | `1.0.84` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| store schema | head `14` | `ls internal/storage/migrations \| tail -1` prints `00014_policy_networks.sql`; a running instance reports `"store_migrated":"ok: schema 14"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.82
+1.0.84
 $ ls internal/storage/migrations | tail -1
-00012_detection.sql$ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
+00014_policy_networks.sql
+$ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
     ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
+
+## 2026-12-22 — a labelled corpus scores the detectors that do not exist yet (this tree; in no published image)
+
+**Before:** the detector runtime shipped wired and observable, with no detector registered, and
+the issues that would add the first detectors were queued behind it. Nothing could say whether
+a threshold was better than another one: tuning a detector would have been guesswork, and a
+reviewer comparing two versions of a detector would have been comparing opinions.
+
+**Now:** `test/detection` holds a repeatable evaluation harness. A seeded generator builds a
+labelled synthetic corpus — six attack behaviours (tunnelling, DGA-like names, fixed-interval
+beaconing, abnormal frequency, subdomain breadth, new-destination bursts) and eight benign
+look-alikes chosen because they share a shape with an attack (CDN and cloud names, telemetry,
+software updates, mail authentication and blocklist lookups, reverse DNS, service discovery,
+internationalized names, plain browsing) — split deterministically into a tuning set and a
+held-out set, both containing every behaviour. One command, `go run ./test/detection/cmd/eval`,
+feeds each split through every registered detector and prints true and false positives per
+detector, counted per client, with `--json` for machine reading. It runs in a fraction of a
+second and needs no network. The registry is empty today — the harness ships ahead of its first
+tenant, and a detector registers itself in the same change that adds it. The README states what
+a synthetic score does not prove: it ranks detectors against a fixed corpus, it is not a field
+detection rate, it cannot catch agreement with the generator itself, and the benign set is a
+floor.
 
 ## 2026-12-22 — the query log records which client asked (this tree; in no published image)
 
@@ -80,7 +102,7 @@ Enforcement is unchanged: the compiled rule still keys on the tag, and changing 
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.82
+1.0.84
 $ python3 -c 'import json;s=json.load(open("docs/openapi.json"))["components"]["schemas"];print("ClientTagRef" in s, "TagCoverage" in s, "client_tags" in s["Policy"]["properties"], "client_coverage" in s["ImpactPreview"]["properties"])'
 True True True True
 ```
@@ -177,6 +199,45 @@ The first test is the receiver's own recipe executed against a live server: the 
 boots an endpoint, receives a signed request, and verifies the signature exactly as a receiver
 must. The second proves the event consumer walks the whole subscription listing — a matching
 subscription past the first page of the scan still gets its delivery.
+
+## 2026-12-22 — policies can be scoped by source network, and older readers refuse instead of widening (this tree; in no published image)
+
+**Before:** a policy could be scoped by client tag but not by source address. A rule intended for
+one subnet — "block telemetry from the lab range" — had no spelling: it applied to every client,
+and nothing in the preview, the policy test or the rule diff could see the difference. A snapshot
+reader built before network scope existed would have read a scoped rule and applied it to everyone.
+
+**Now:** a policy and each rule can carry `networks`, a list of CIDR prefixes. A query sees the rule
+only when it comes from a source address inside one of them; the policy's networks intersect with
+each rule's own, the same composition client scope uses. Scope is content: it is canonicalised
+(masked, sorted, deduplicated) when the rules are compiled, it is part of the rule's identity and
+content hash, and it survives preview, test, update, revert and diff. The resolver evaluates the
+scope from the client's source address — 284.6 ns per lookup in the benchmark below — and the
+policy test probes a network-scoped rule from inside its scope, naming the source it probed.
+The impact preview replays recorded queries from the source addresses the client's bindings
+produce, so a network-scoped rule matches only traffic that could have come from inside the
+scope; a client with no resolvable source is replayed with no address, which such a rule does
+not admit — never a guessed network. The snapshot writer emits format version 3 unconditionally, so every generation this
+build publishes — scoped or not — is refused by a pre-network-scope build: after a rollback,
+the older build keeps serving the last generation it can read, rather than mis-scoping a rule
+from a file it cannot parse.
+
+```
+$ go test -count=1 -run 'TestNetworkScopedRuleFiresBySource' ./internal/dns -v
+=== RUN   TestNetworkScopedRuleFiresBySource
+--- PASS: TestNetworkScopedRuleFiresBySource (0.00s)
+PASS
+ok  	github.com/nextgridit-team/aegis-dns/internal/dns	0.006s
+$ go test -count=1 -bench BenchmarkEvaluateNetworkScope -benchtime 2s -run xxx ./internal/policy
+BenchmarkEvaluateNetworkScope-32   	7952509	    284.6 ns/op	    208 B/op	    1 allocs/op
+```
+
+The store carries a policy's own network scope in a new `networks` column (migration
+`00014_policy_networks.sql`, schema head 14); a rule's own scope lives inside its JSON with the
+rest of its content. The verify wire between the policy test and the resolver gained a
+`source_addr`, hashed into the probe digest as the address it names, so an IPv4-mapped spelling
+and the plain IPv4 form are one question. Contract 1.0.83: the policy schemas gained `networks`
+and the policy-test description says how a scoped probe is placed.
 
 ## 2026-12-22 — which clients contacted a domain (this tree; in no published image)
 
