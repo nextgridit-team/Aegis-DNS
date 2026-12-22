@@ -86,3 +86,36 @@ func emitDeskInventory(rng *rand.Rand, start time.Time, span time.Duration) []de
 		return query{name: fmt.Sprintf("pc-%03d", i+1) + parent, qtype: typeA, rcode: missingOneIn(rng, 3)}
 	}))
 }
+
+func emitWalkShortNames(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// Very short names, as abbreviations are, one after another; half do not exist.
+	parent, stem := "."+label(rng, 7)+".example.", []string{"db", "vm", "fw", "dc", "sql"}[rng.Intn(5)]
+	return records(spread(rng, start, span/2, 32, func(i int) query {
+		return query{name: fmt.Sprintf("%s%d", stem, i+1) + parent, qtype: typeA, rcode: missingOneIn(rng, 2)}
+	}))
+}
+
+func emitFarmLarge(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// A scheduler going through all 120 machines of a cluster; one in ten is gone for good.
+	parent, first := "."+label(rng, 5)+"-grid.example.", rng.Intn(10)
+	return records(spread(rng, start.Add(span/4), 20*time.Minute, 120, func(i int) query {
+		q := query{name: fmt.Sprintf("compute-%03d", i+1) + parent, qtype: typeA}
+		if i%10 == first {
+			q.rcode = rcodeNXDomain
+		}
+		return q
+	}))
+}
+
+func emitFarmsMixed(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// A monitoring agent with an old configuration: five groups of eight hosts, one or two of
+	// each retired.
+	parent, roles := "."+label(rng, 5)+"-ops.example.", shuffled(rng, 5)
+	return records(spread(rng, start, span/3, 40, func(i int) query {
+		q := query{name: fmt.Sprintf("%s%d", roles[i%5], i/5+1) + parent, qtype: typeA}
+		if i/5 == 3 || (i/5 == 6 && i%2 == 0) {
+			q.rcode = rcodeNXDomain
+		}
+		return q
+	}))
+}
