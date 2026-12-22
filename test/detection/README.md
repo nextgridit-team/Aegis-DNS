@@ -120,8 +120,8 @@ held-out split
   attack in the split, so a detector built for one behaviour reads low there and
   should be judged on its own line.
 - **One seed is one draw.** A behaviour close to a threshold can pass on the
-  default seed by luck. `--seeds 60` adds up 60 corpora, which is 120 clients for each
-  challenge behaviour; quote that when a result matters.
+  default seed by luck. `--seeds 60` adds up 60 corpora, which is at least 120 clients
+  for each challenge behaviour; quote that when a result matters.
 - The false-positive client ids are listed under each row, so a report can
   say *which* benign look-alike fooled the detector — that is the
   actionable half of a false positive.
