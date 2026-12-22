@@ -495,17 +495,16 @@ your own will not appear in the record you are building.
   sends one JSON record per answered query over the local query-log socket
   (`AEGIS_QUERY_LOG_SOCKET`), and that record carries `client_ip` — the peer the socket
   observed — whether or not the source matched a `clients[]` prefix. A tagged source produces
-  `{"client_tag":"gw","client_ip":"127.0.0.1",...}`; an unmatched one produces
-  `{"client_ip":"127.0.0.2",...}` with no tag. So the address **does** leave the resolver
+  `{"client_id":"gateway","client_tag":"gw","client_ip":"127.0.0.1",...}`; an unmatched one produces
+  `{"client_ip":"127.0.0.2",...}` with no id and no tag. So the address **does** leave the resolver
   process: it crosses the local socket into the management plane, where the receiver parses it
   and the drain turns it into a stored row.
   What the durable row keeps is narrower. The stored row
-  (`GET /api/v1/queries`, `aegisctl query list`) carries `client_tag` only when a tag applied,
-  omits it otherwise, and leaves `client_id` empty; the address itself is not written to the
-  database. That is the real split: **the socket record names the address; the stored row
-  does not.** Tag-level evidence is therefore available — "the guest tag was refused this
-  name 40 times" is answerable from the log and from `GET /api/v1/queries` — and the
-  `client_id` filter on the query listing and on the stats endpoint matches nothing on a live
-  deployment. There is no `client_tag` filter parameter either, so a tag-level question is put
-  to the listed rows: `aegisctl query list --limit 100` and read `client_tag`, or read the
-  same field out of `GET /api/v1/queries`.
+  (`GET /api/v1/queries`, `aegisctl query list`) carries `client_id` and `client_tag` when a
+  binding matched the source, and empty client fields when none did; the address itself is not
+  written to the database. That is the real split: **the socket record names the address; the
+  stored row does not.** Client-level evidence is therefore answerable from the log —
+  "client `tv` asked for this name 40 times" via `GET /api/v1/queries?client_id=tv`, or the
+  same field out of `aegisctl query list` — and the stats endpoint narrows the same window by
+  either spelling: `?client_id=tv` or `?client_tag=media` (the binding's tag), with an
+  unknown client answering zeros rather than everyone's traffic.

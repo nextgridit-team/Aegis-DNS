@@ -73,7 +73,7 @@ func (s *Server) handleGetQuery(w http.ResponseWriter, r *http.Request) {
 // is a bag of hints, strict where the input is a document. Neither face accepts `until` as a
 // synonym for `to`, so no caller ever gets two names for one filter.
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
-	f := app.StatsFilter{ClientID: r.URL.Query().Get("client_id")}
+	f := app.StatsFilter{ClientID: r.URL.Query().Get("client_id"), ClientTag: r.URL.Query().Get("client_tag")}
 	if v := r.URL.Query().Get("window"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil {

@@ -42,11 +42,15 @@ type QueryFilter struct {
 // StatsFilter bounds an aggregation window. Window is the shorthand an agent uses when it has
 // no explicit bounds: it defaults to 15 minutes and is clamped to [1m, 24h]. From/To win when
 // both are set. The answer always states the window it used, so the numbers are interpretable.
+// ClientID and ClientTag narrow every count to one client — by the binding's id or by its
+// tag, the spelling an operator knows a client by; an empty filter counts every client, and a
+// filter that recorded nothing answers zeros rather than everyone's traffic.
 type StatsFilter struct {
-	From     time.Time     `json:"from,omitempty"`
-	To       time.Time     `json:"to,omitempty"`
-	ClientID string        `json:"client_id,omitempty"`
-	Window   time.Duration `json:"window,omitempty"`
+	From      time.Time     `json:"from,omitempty"`
+	To        time.Time     `json:"to,omitempty"`
+	ClientID  string        `json:"client_id,omitempty"`
+	ClientTag string        `json:"client_tag,omitempty"`
+	Window    time.Duration `json:"window,omitempty"`
 }
 
 // NameCount is one name and how often the window saw it (1.0.63).
@@ -258,7 +262,9 @@ func (s *queryService) Stats(ctx context.Context, f StatsFilter) (Stats, error) 
 		since = until.Add(-MaxStatsWindow)
 	}
 
-	agg, err := s.deps.Queries.QueryStats(ctx, since, until, f.ClientID, StatsTopNames)
+	agg, err := s.deps.Queries.QueryStats(ctx, storage.QueryStatsFilter{
+		Since: since, Until: until, ClientID: f.ClientID, ClientTag: f.ClientTag, Top: StatsTopNames,
+	})
 	if err != nil {
 		return Stats{}, Internal(err.Error())
 	}

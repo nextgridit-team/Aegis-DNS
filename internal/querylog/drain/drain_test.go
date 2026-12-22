@@ -99,7 +99,7 @@ func TestDrainedBatchLandsInQueryLogAndStatsCountsIt(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	agg, err := store.QueryStats(ctx, time.Now().Add(-time.Hour), time.Now().Add(time.Hour), "", 10)
+	agg, err := store.QueryStats(ctx, storage.QueryStatsFilter{Since: time.Now().Add(-time.Hour), Until: time.Now().Add(time.Hour), Top: 10})
 	if err != nil {
 		t.Fatalf("stats: %v", err)
 	}
@@ -117,6 +117,9 @@ func TestDrainedBatchLandsInQueryLogAndStatsCountsIt(t *testing.T) {
 	if rows[0].Generation != 7 || rows[0].Rcode != 3 || rows[0].ElapsedUS != 1500 {
 		t.Fatalf("stored row = %+v, want generation 7, rcode 3, 1500us", rows[0])
 	}
+	if rows[0].ClientID != "" || rows[0].ClientTag != "" {
+		t.Fatalf("stored row client = %q/%q, want empty/empty: these facts carry no identity", rows[0].ClientID, rows[0].ClientTag)
+	}
 
 	cancel()
 	select {
@@ -126,6 +129,85 @@ func TestDrainedBatchLandsInQueryLogAndStatsCountsIt(t *testing.T) {
 	}
 	if got := sink.Dropped(); got != 0 {
 		t.Fatalf("dropped = %d, want 0: nothing was lost", got)
+	}
+}
+
+// TestDrainedRowCarriesTheClientsItResolvedTo is the client-id handoff end to end: an
+// event that resolved to a bound client lands in query_log with that client's id and
+// tag, an event from an unbound source lands with both empty, and the stats read can
+// then answer "how much did this client query" by either spelling.
+func TestDrainedRowCarriesTheClientsItResolvedTo(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store, err := storage.Open(ctx, t.TempDir()+"/aegis.db")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	sink := querylog.New(64)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		drain.Run(ctx, drain.Options{Sink: sink, Recorder: store, Batch: 8, Flush: 10 * time.Millisecond})
+	}()
+
+	bound := fact("bound.example")
+	bound.ClientTag, bound.ClientID = "lab", "lab-1"
+	other := fact("other.example")
+	other.ClientTag, other.ClientID = "guest", "guest-2"
+	unbound := fact("unbound.example")
+	sink.Emit(bound)
+	sink.Emit(bound)
+	sink.Emit(other)
+	sink.Emit(unbound)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		rows, err := store.ListQueries(ctx, "", 10)
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		if len(rows) == 4 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("drained rows = %d, want 4", len(rows))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	lo, hi := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	byID, err := store.QueryStats(ctx, storage.QueryStatsFilter{Since: lo, Until: hi, ClientID: "lab-1", Top: 10})
+	if err != nil {
+		t.Fatalf("stats by client id: %v", err)
+	}
+	if byID.Total != 2 || byID.Blocked != 2 {
+		t.Fatalf("stats for lab-1 = %d/%d, want 2/2: the client's own queries only", byID.Total, byID.Blocked)
+	}
+	byTag, err := store.QueryStats(ctx, storage.QueryStatsFilter{Since: lo, Until: hi, ClientTag: "lab", Top: 10})
+	if err != nil {
+		t.Fatalf("stats by client tag: %v", err)
+	}
+	if byTag.Total != 2 {
+		t.Fatalf("stats for tag lab = %d, want 2: the tag names the same rows the id does", byTag.Total)
+	}
+	unknown, err := store.QueryStats(ctx, storage.QueryStatsFilter{Since: lo, Until: hi, ClientID: "nobody", Top: 10})
+	if err != nil {
+		t.Fatalf("stats for unknown client: %v", err)
+	}
+	if unknown.Total != 0 {
+		t.Fatalf("stats for unknown client = %d, want 0, not everyone's traffic", unknown.Total)
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("drainer did not stop")
 	}
 }
 
