@@ -196,14 +196,18 @@ func splitRegistrable(name string) (sub, domain string, ok bool) {
 	return name[:len(name)-len(domain)-1], domain, true
 }
 
-// add records one generated-looking subdomain and, when it is new, measures the pair.
+// add records one generated-looking subdomain and measures the pair, unless the label is a
+// host name.
 func (d *SubdomainEntropy) add(r Record, sub, domain string, score textScore) (Candidate, bool) {
 	hash := maphash.String(d.seed, sub)
 	host := d.sharedWithAnother(r.ClientID, domain, hash)
 	h := d.pairs.Entry(pairKey(r.ClientID, domain), func() labelHistory { return labelHistory{} })
 	if known := h.find(hash); known != nil {
 		known.host = known.host || host || since(r.At, known.first) >= reuseAfter
-		return Candidate{}, false
+		if known.host {
+			return Candidate{}, false
+		}
+		return d.measure(r, domain, h) // a pass that is run again must raise again
 	}
 	label := seenLabel{
 		hash: hash, first: r.At.UnixNano(), host: host, chars: int32(score.chars), // #nosec G115 -- a name is at most 253 characters

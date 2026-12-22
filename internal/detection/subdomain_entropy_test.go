@@ -85,6 +85,20 @@ func TestSubdomainEntropyRaisesOncePerPairAndPass(t *testing.T) {
 	}
 }
 
+// TestARepeatedPassRaisesAgain covers a pass that failed after detection: the runtime feeds the
+// same rows again, and the finding must not be lost because the labels are already known.
+func TestARepeatedPassRaisesAgain(t *testing.T) {
+	d := newEntropy()
+	batch := asks("c1", payloads(1, 20), entropyStart, time.Second)
+	first, second := d.Observe(batch, time.Time{}), d.Observe(batch, time.Time{})
+	if len(first) != 1 || len(second) != 1 {
+		t.Fatalf("the pass raised %d, its repeat %d; want 1 and 1", len(first), len(second))
+	}
+	if a, b := first[0].Evidence[0].Value, second[0].Evidence[0].Value; a != 20 || b != 20 {
+		t.Fatalf("measured %v then %v labels, want 20 both times", a, b)
+	}
+}
+
 // TestHostNamesStopCounting covers the two signs that a hashed label is a host rather than a
 // payload. Each case would raise without its rule.
 func TestHostNamesStopCounting(t *testing.T) {
