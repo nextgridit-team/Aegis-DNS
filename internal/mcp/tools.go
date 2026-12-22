@@ -329,7 +329,7 @@ func Catalog() []*tool {
 		},
 		{
 			Name: "rules.revert", Title: "Revert the ruleset",
-			Description: "Restore the compiled set to a prior generation. It reports which rules were removed and restored; the policy objects themselves are untouched. A revert is a data-plane rollback only: the guard asks what the next publish would compile, so it refuses only when an active source (a policy, or a feed's stored entries) would re-assert a rule the target generation lacks — a source shadowed by another active source, or one whose rule the target already carries, does not block. On refusal it returns code revert_blocked_by_policy and names each blocking source by kind, id and name, with every field of every rule it would re-assert (pattern, match, action, category, clients, priority, not_before, not_after — zero values included). Fix the named sources — revoke the policies (DELETE /api/v1/policies/{id}), or correct the feeds' documents and sync them (POST /api/v1/feeds/{id}/sync) or unregister the feeds — then call rules.revert again.",
+			Description: "Restore the compiled set to a prior generation. It reports which rules were removed and restored; the policy objects themselves are untouched. A stored generation published while monitor policies still compiled carries their rules: restoring it verbatim would put monitor rules back on the wire, so the revert drops them and names each dropped policy in monitor_dropped instead. A revert is a data-plane rollback only: the guard asks what the next publish would compile, so it refuses only when an active source (a policy, or a feed's stored entries) would re-assert a rule the target generation lacks — a source shadowed by another active source, or one whose rule the target already carries, does not block. On refusal it returns code revert_blocked_by_policy and names each blocking source by kind, id and name, with every field of every rule it would re-assert (pattern, match, action, category, clients, priority, not_before, not_after — zero values included). Fix the named sources — revoke the policies (DELETE /api/v1/policies/{id}), or correct the feeds' documents and sync them (POST /api/v1/feeds/{id}/sync) or unregister the feeds — then call rules.revert again.",
 			Scope:       app.ScopeAdmin, Mutating: true,
 			Service: "Policies.RevertRuleset",
 			Schema: object(map[string]any{
@@ -401,7 +401,7 @@ func Catalog() []*tool {
 			Schema: object(map[string]any{
 				"name":             str("Candidate name (required when no dry-run switch is given)."),
 				"description":      str("Candidate description."),
-				"mode":             enumOf("Candidate mode.", "monitor", "enforce"),
+				"mode":             enumOf("Candidate mode. A monitor candidate never reaches the live rule set: its preview reports what the rules would match, and its diff is empty unless it replaces an enforce policy, whose rules the change removes.", "monitor", "enforce"),
 				"priority":         map[string]any{"type": "integer", "description": "Tie-break priority; higher wins at equal specificity."},
 				"client_ids":       strArray("Client ids the candidate is scoped to. Empty means every client."),
 				"rules":            ruleSchema(),
@@ -444,7 +444,7 @@ func Catalog() []*tool {
 			Schema: object(map[string]any{
 				"name":        str("Policy name, unique among active policies."),
 				"description": str("Why this policy exists."),
-				"mode":        enumOf("monitor records hits without blocking; enforce blocks.", "monitor", "enforce"),
+				"mode":        enumOf("monitor stores the policy for observation: its rules never reach the live rule set, and policies.preview reports what they would match; enforce blocks.", "monitor", "enforce"),
 				"priority":    map[string]any{"type": "integer", "description": "Tie-break priority; higher wins at equal specificity."},
 				"client_ids":  strArray("Client ids this policy is scoped to. Empty means every client."),
 				"rules":       ruleSchema(),

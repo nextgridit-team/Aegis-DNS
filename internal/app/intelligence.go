@@ -452,19 +452,30 @@ func (s *intelligenceService) PublishStatus(ctx context.Context) (PublishStatus,
 // markEnforcement stamps every active policy with a generation-level outcome. It is a
 // best-effort derivation: a storage failure here must not turn a successful publish into a
 // failed call, but the next status read will show the state that was actually written.
+//
+// Monitor policies are stamped by nobody: their rules never reach the engine, so a
+// generation-level outcome says nothing about them — stamping one would claim the engine
+// holds rules it does not, or failed to hold them, when the mode guarantees it holds none.
+// The state authoring wrote is the whole truth for a monitor row; enforcementView and
+// TestPolicy render it accordingly.
 func (s *intelligenceService) markEnforcement(ctx context.Context, state string, generation uint64, detail string) {
 	rows, err := s.deps.Policies.ActivePolicies(ctx)
 	if err != nil {
 		return
 	}
 	for _, row := range rows {
+		if row.Mode == policy.ModeMonitor.String() {
+			continue
+		}
 		_ = s.deps.Policies.SetEnforcement(ctx, row.ID, state, generation, s.now(), detail)
 	}
 }
 
 // enforcementView renders the per-policy state machine and its counts. It reads every
 // policy, including revoked ones, so a state that has vanished is visible rather than
-// silently absent.
+// silently absent. Monitor rows are rendered through monitorEnforcement — the states the
+// mode makes possible — so a stamp written before monitor policies were excluded from the
+// rule table cannot read here as the engine holding (or failing to hold) their rules.
 func (s *intelligenceService) enforcementView(ctx context.Context) ([]PolicyEnforcement, map[string]int) {
 	rows, err := s.deps.Policies.ListPolicies(ctx, "", "", 1000)
 	if err != nil {
@@ -477,10 +488,24 @@ func (s *intelligenceService) enforcementView(ctx context.Context) ([]PolicyEnfo
 		if state == "" {
 			state = policy.EnforcementUnknown.String()
 		}
+		detail := row.EnfDetail
+		if row.Mode == policy.ModeMonitor.String() {
+			var stored policy.EnforcementState
+			if err := stored.UnmarshalText([]byte(state)); err != nil {
+				// A stored state that is not a wire value cannot be rendered as one;
+				// unknown is the honest rendering for a row no valid state wrote.
+				stored = policy.EnforcementUnknown
+			}
+			mapped := monitorEnforcement(policy.EnforcementStatus{
+				State: stored, Generation: row.EnfGeneration, Detail: detail,
+			})
+			state = mapped.State.String()
+			detail = mapped.Detail
+		}
 		counts[state]++
 		out = append(out, PolicyEnforcement{
 			PolicyID: row.ID, Name: row.Name, State: state,
-			Generation: row.EnfGeneration, Detail: row.EnfDetail,
+			Generation: row.EnfGeneration, Detail: detail,
 		})
 	}
 	return out, counts

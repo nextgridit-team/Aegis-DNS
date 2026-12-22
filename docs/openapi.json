@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Aegis DNS management API",
-    "version": "1.0.73",
+    "version": "1.0.74",
     "description": "The REST face of the single app.Services layer (ADR-0003, D68(a)). Every route here has exactly one service method behind it, and MCP exposes the same methods."
   },
   "servers": [
@@ -1025,6 +1025,30 @@
           },
           "rules_restored": {
             "type": "integer"
+          },
+          "monitor_dropped": {
+            "type": "array",
+            "description": "Present when the restored generation carried rules owned by policies that are monitor mode now: each entry names the policy and the rules the revert did not restore. Monitor rules never reach the rule table, so a revert drops them instead of replaying them.",
+            "items": {
+              "type": "object",
+              "required": [
+                "policy_id",
+                "policy_name",
+                "rules"
+              ],
+              "properties": {
+                "policy_id": {
+                  "type": "string"
+                },
+                "policy_name": {
+                  "type": "string"
+                },
+                "rules": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
           }
         }
       },
@@ -2033,7 +2057,6 @@
           },
           "409": {
             "description": "A feed with that name is already registered, or an Idempotency-Key was reused with a different request body, or the previous attempt's outcome is unknown; nothing was re-applied",
-
             "content": {
               "application/json": {
                 "schema": {
@@ -2676,7 +2699,7 @@
             "bearerAuth": []
           }
         ],
-        "description": "Create a policy. A body with a ttl and incident_id creates a temporary policy, which is active on creation in any mode \u2014 the respond fast path includes enforce, so a responder can block immediately for the TTL (clamped by policy.max_temp_ttl). Without a ttl the policy is permanent; an enforce permanent policy is stored pending_approval until a second admin approves it."
+        "description": "Create a policy. A body with a ttl and incident_id creates a temporary policy, which is active on creation in any mode — the respond fast path includes enforce, so a responder can block immediately for the TTL (clamped by policy.max_temp_ttl). Without a ttl the policy is permanent; an enforce permanent policy is stored pending_approval until a second admin approves it."
       }
     },
     "/api/v1/policies/preview": {
