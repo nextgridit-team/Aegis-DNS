@@ -70,6 +70,18 @@ var challengeBehaviours = []behaviour{
 	{name: "search-suffix", attack: false, emit: emitSearchSuffix},
 	{name: "policy-refused", attack: false, emit: emitPolicyRefused},
 	{name: "dead-non-english", attack: false, emit: emitDeadNonEnglish},
+	// Regular timing; see challenge_timing.go.
+	{name: "beacon-jitter", attack: true, emit: emitBeaconJitter},
+	{name: "beacon-half-random", attack: true, emit: emitBeaconHalfRandom},
+	{name: "beacon-missed-beats", attack: true, emit: emitBeaconMissedBeats},
+	{name: "beacon-rotating", attack: true, emit: emitBeaconRotating},
+	{name: "open-page", attack: false, emit: emitOpenPage},
+	{name: "mail-polling", attack: false, emit: emitMailPolling},
+	{name: "time-sync", attack: false, emit: emitTimeSync},
+	{name: "connectivity-check", attack: false, emit: emitConnectivityCheck},
+	{name: "lone-appliance", attack: false, emit: emitLoneAppliance},
+	{name: "frequent-visits", attack: false, emit: emitFrequentVisits},
+	{name: "refused-retries", attack: false, emit: emitRefusedRetries},
 }
 
 // generateChallenge builds the challenge clients, numbered after the main corpus's.
