@@ -11,8 +11,19 @@ package detection
 // hosts are re-resolved and shared, while a payload is sent once by one machine.
 //
 // It raises when enough such labels, carrying enough characters, fall inside the window. The
-// severity stays below high on purpose. Label shape cannot tell an encoded payload from a
-// lookup service keyed by a hash, so this is evidence to combine, not a verdict.
+// severity stays below high on purpose: label shape is evidence to combine, not a verdict.
+//
+// Two kinds of label have an ordinary explanation (see labelcontext.go) and count apart:
+//
+//   - Hash lookups: labels of one digest length that were mostly answered "no such name", with
+//     some positive answers among them. That is a service being asked which hashes it lists. A
+//     tunnel's server answers every query alike, and one that sends data back cannot do it in
+//     negative answers.
+//   - Workload names: a readable name with two short generated parts behind it.
+//
+// They do not raise until they fill the whole history, and then at low severity with the
+// reason in the evidence. The labels without an explanation are judged by themselves first, so
+// a payload among ordinary names raises as it would alone.
 
 import (
 	"errors"
@@ -26,7 +37,7 @@ import (
 
 const (
 	entropyName    = "entropy.subdomain_labels"
-	entropyVersion = "1"
+	entropyVersion = "2"
 
 	// entropyMinRatio is the share of a random string's expected entropy a label must
 	// reach. Random text of any length sits near 1.
@@ -34,6 +45,9 @@ const (
 	// volumeBand is how many times the label threshold the higher bands need. It is also
 	// what sizes the per-pair history, so the top band is a full history.
 	volumeBand = 4
+	// lookupNegativePercent is the share of negative answers from which digest-length labels
+	// read as lookups, provided at least one answer was positive.
+	lookupNegativePercent = 75
 	// reuseAfter separates a retry, or an A and AAAA pair, from a client returning to a
 	// host name it already resolved.
 	reuseAfter = time.Minute
@@ -100,9 +114,10 @@ type SubdomainEntropy struct {
 // labelHistory is the recent generated-looking labels one client asked for under one
 // domain: at most volumeBand times MinLabels of them, oldest overwritten first.
 type labelHistory struct {
-	labels   []seenLabel
-	next     int // the slot overwritten when full
-	examples []string
+	labels    []seenLabel
+	next      int      // the slot overwritten when full
+	examples  []string // the newest labels that are not workload names
+	workloads []string // the newest workload names
 }
 
 // seenLabel is one distinct subdomain. The text is not kept, only a hash of it.
@@ -113,6 +128,30 @@ type seenLabel struct {
 	entropy float32
 	chars   int32
 	host    bool // reused or shared: a name, not a payload
+	shape   labelShape
+	answer  labelAnswer
+}
+
+// labelAnswer is what the upstream said about a label.
+type labelAnswer uint8
+
+const (
+	answerOther labelAnswer = iota // a failure, or decided by local policy
+	answerPositive
+	answerNegative
+	answerCount
+)
+
+func answerOf(r Record) labelAnswer {
+	switch {
+	case r.Action != actionAllow:
+		return answerOther
+	case r.Rcode == rcodeSuccess:
+		return answerPositive
+	case r.Rcode == rcodeNXDomain:
+		return answerNegative
+	}
+	return answerOther
 }
 
 // domainHistory is the recent generated-looking labels of one domain and who asked first.
@@ -211,7 +250,7 @@ func (d *SubdomainEntropy) add(r Record, sub, domain string, score textScore) (C
 	}
 	label := seenLabel{
 		hash: hash, first: r.At.UnixNano(), host: host, chars: int32(score.chars), // #nosec G115 -- a name is at most 253 characters
-		bits: float32(score.bits), entropy: float32(score.entropy),
+		bits: float32(score.bits), entropy: float32(score.entropy), shape: shapeOf(sub), answer: answerOf(r),
 	}
 	if len(h.labels) < volumeBand*d.cfg.MinLabels {
 		h.labels = append(h.labels, label)
@@ -225,11 +264,20 @@ func (d *SubdomainEntropy) add(r Record, sub, domain string, score textScore) (C
 	if host {
 		return Candidate{}, false
 	}
-	if len(h.examples) == exampleLabels {
-		h.examples = slices.Delete(h.examples, 0, 1)
+	if label.shape == shapeWorkload {
+		h.workloads = keepExample(h.workloads, sub)
+	} else {
+		h.examples = keepExample(h.examples, sub)
 	}
-	h.examples = append(h.examples, strings.Clone(sub))
 	return d.measure(r, domain, h)
+}
+
+// keepExample appends a label, dropping the oldest of a full list.
+func keepExample(list []string, sub string) []string {
+	if len(list) == exampleLabels {
+		list = slices.Delete(list, 0, 1)
+	}
+	return append(list, strings.Clone(sub))
 }
 
 // since is how long before at a stored moment was.
@@ -274,43 +322,116 @@ func (d *SubdomainEntropy) sharedWithAnother(client, domain string, hash uint64)
 	return false
 }
 
-// measure totals the labels that still count and compares them with the thresholds.
-func (d *SubdomainEntropy) measure(r Record, domain string, h *labelHistory) (Candidate, bool) {
-	var labels, chars int
-	var bits, entropy float64
-	first := r.At.UnixNano()
+// labelTotals adds up the labels of one kind.
+type labelTotals struct {
+	labels, chars int
+	bits, entropy float64
+	answers       [answerCount]int
+	first         int64
+}
+
+func (t *labelTotals) add(o labelTotals) {
+	if o.labels == 0 {
+		return
+	}
+	if t.labels == 0 || o.first < t.first {
+		t.first = o.first
+	}
+	t.labels += o.labels
+	t.chars += o.chars
+	t.bits += o.bits
+	t.entropy += o.entropy
+	for i, n := range o.answers {
+		t.answers[i] += n
+	}
+}
+
+func (t *labelTotals) negativePercent() float64 {
+	return 100 * float64(t.answers[answerNegative]) / float64(max(t.labels, 1))
+}
+
+// areLookups reports whether labels of one digest length were answered the way a service that
+// lists some hashes answers.
+func (t *labelTotals) areLookups() bool {
+	return t.answers[answerPositive] > 0 && t.negativePercent() >= lookupNegativePercent
+}
+
+// total adds up the labels that still count: those without an ordinary explanation, hash
+// lookups and workload names.
+func (d *SubdomainEntropy) total(at time.Time, h *labelHistory) (plain, lookups, workloads labelTotals) {
+	var byShape [shapeCount]labelTotals
 	for _, l := range h.labels {
-		if l.host || since(r.At, l.first) > d.cfg.Window {
+		if l.host || since(at, l.first) > d.cfg.Window {
 			continue
 		}
-		labels++
-		chars += int(l.chars)
-		bits += float64(l.bits)
-		entropy += float64(l.entropy)
-		first = min(first, l.first)
+		one := labelTotals{labels: 1, chars: int(l.chars), bits: float64(l.bits), entropy: float64(l.entropy), first: l.first}
+		one.answers[l.answer] = 1
+		byShape[l.shape].add(one)
 	}
-	if labels < d.cfg.MinLabels || chars < d.cfg.MinCharacters {
+	for shape, t := range byShape {
+		switch {
+		case labelShape(shape) == shapeWorkload:
+			workloads.add(t)
+		case labelShape(shape) != shapeOther && t.areLookups():
+			lookups.add(t)
+		default:
+			plain.add(t)
+		}
+	}
+	return plain, lookups, workloads
+}
+
+// measure compares the labels that still count with the thresholds: first those without an
+// ordinary explanation, then all of them against a full history.
+func (d *SubdomainEntropy) measure(r Record, domain string, h *labelHistory) (Candidate, bool) {
+	plain, lookups, workloads := d.total(r.At, h)
+	if plain.labels >= d.cfg.MinLabels && plain.chars >= d.cfg.MinCharacters {
+		c := d.candidate(r, domain, plain, d.cfg.MinLabels, h.examples)
+		c.Severity, c.Confidence = d.bands(plain.labels, plain.bits/float64(plain.labels))
+		return c, true
+	}
+	all := plain
+	all.add(lookups)
+	all.add(workloads)
+	full := volumeBand * d.cfg.MinLabels
+	if all.labels < full || all.chars < d.cfg.MinCharacters {
 		return Candidate{}, false
 	}
-	bits /= float64(labels)
-	entropy /= float64(labels)
-	severity, confidence := d.bands(labels, bits)
+	examples := h.examples
+	if workloads.labels > lookups.labels {
+		examples = h.workloads
+	}
+	c := d.candidate(r, domain, all, full, examples)
+	c.Severity, c.Confidence = "low", "low"
+	if lookups.labels > 0 {
+		c.Evidence = append(c.Evidence,
+			Evidence{Metric: "context_hash_lookup_labels", Value: float64(lookups.labels), Threshold: 1, Comparator: ">="},
+			Evidence{Metric: "context_hash_lookup_negative_percent", Value: lookups.negativePercent(), Threshold: lookupNegativePercent, Comparator: ">="})
+	}
+	if workloads.labels > 0 {
+		c.Evidence = append(c.Evidence,
+			Evidence{Metric: "context_workload_name_labels", Value: float64(workloads.labels), Threshold: 1, Comparator: ">="})
+	}
+	return c, true
+}
+
+// candidate describes the labels that crossed. The caller sets severity and confidence.
+func (d *SubdomainEntropy) candidate(r Record, domain string, t labelTotals, minLabels int, examples []string) Candidate {
+	n := float64(t.labels)
 	return Candidate{
 		ClientID:      r.ClientID,
 		ClientTag:     r.ClientTag,
 		Domain:        strings.Clone(domain),
 		WindowSeconds: int(d.cfg.Window / time.Second),
-		FirstSeen:     time.Unix(0, first).UTC(),
+		FirstSeen:     time.Unix(0, t.first).UTC(),
 		LastSeen:      r.At,
-		Severity:      severity,
-		Confidence:    confidence,
 		Evidence: []Evidence{
-			{Metric: "distinct_labels", Value: float64(labels), Threshold: float64(d.cfg.MinLabels), Comparator: ">=", Examples: slices.Clone(h.examples)},
-			{Metric: "label_characters", Value: float64(chars), Threshold: float64(d.cfg.MinCharacters), Comparator: ">="},
-			{Metric: "mean_generated_text_bits", Value: bits, Threshold: float64(d.cfg.MinBits), Comparator: ">="},
-			{Metric: "mean_entropy_ratio", Value: entropy, Threshold: entropyMinRatio, Comparator: ">="},
+			{Metric: "distinct_labels", Value: n, Threshold: float64(minLabels), Comparator: ">=", Examples: slices.Clone(examples)},
+			{Metric: "label_characters", Value: float64(t.chars), Threshold: float64(d.cfg.MinCharacters), Comparator: ">="},
+			{Metric: "mean_generated_text_bits", Value: t.bits / n, Threshold: float64(d.cfg.MinBits), Comparator: ">="},
+			{Metric: "mean_entropy_ratio", Value: t.entropy / n, Threshold: entropyMinRatio, Comparator: ">="},
 		},
-	}, true
+	}
 }
 
 // bands assigns severity from volume and confidence from volume and label evidence. Neither

@@ -106,12 +106,24 @@ the mean entropy ratio, each with its threshold, and up to three of the newest l
 examples. Severity is `low`, or `medium` when the history is full; it is never `high`, because
 the shape of a label cannot tell a payload from a lookup keyed by a hash.
 
+Two kinds of label have an ordinary explanation and need a full history (four times
+`-detection-subdomain-entropy-min-labels`, 64 by default) before they raise, always at `low`
+severity. The evidence then says which it was:
+
+- `context_hash_lookup_labels` and `context_hash_lookup_negative_percent`: names of one digest
+  length, at least 75% answered "no such name" and at least one answered positively, as a service
+  that lists some hashes does.
+- `context_workload_name_labels`: a readable name with two generated parts of at most ten
+  characters behind it, as cluster workloads have.
+
 Expect it to name these ordinary clients, and check the examples before acting:
 
-- **A mail server using a hash blocklist**, or any client whose software looks up hashes nobody
-  else asks about. Every query is a new random label, exactly like a tunnel.
-- **A client resolving many short-lived workload names** that end in a template hash and a pod
-  suffix, when it resolves dozens of new ones in the window.
+- **A mail server using a hash blocklist** that has had no positive answer yet, or that looks up
+  more than 64 new hashes in the window.
+- **A client resolving more than 64 new workload names** in the window.
+
+An upload-only tunnel can copy a hash lookup service, down to an occasional positive answer. It is
+then named only from 64 labels in the window instead of 16.
 
 It does not see payloads encoded as pronounceable text, random registered names (they have no
 subdomain), or a tunnel slower than its label threshold per window. The state is two maps capped

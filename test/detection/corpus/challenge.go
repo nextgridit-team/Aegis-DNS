@@ -26,8 +26,13 @@ import (
 // Challenge is the set of unseen shapes a finished detector is measured on once.
 const Challenge Split = "challenge"
 
-// challengeInstances is how many clients each challenge behaviour gets.
-const challengeInstances = 3
+// challengeInstances is how many clients each challenge behaviour gets. It is small so that the
+// list of behaviours can grow inside the corpus's size limit; --seeds gives the sample size.
+const challengeInstances = 2
+
+// sharedInstances is how many clients a behaviour gets when they share names: enough for a
+// name to have more than two users.
+const sharedInstances = 3
 
 // challengeSeedOffset separates the challenge stream from the main corpus's stream.
 const challengeSeedOffset = 1_000_003
@@ -49,15 +54,15 @@ var challengeBehaviours = []behaviour{
 	{name: "tunnel-short-mixed", attack: true, emit: emitTunnelShortMixed},
 	{name: "tunnel-multilabel-burst", attack: true, emit: emitTunnelMultilabelBurst},
 	{name: "tunnel-words", attack: true, emit: emitTunnelWords},
-	{name: "cdn-many-hosts", attack: false, emit: emitCDNManyHosts},
-	{name: "file-reputation", attack: false, emit: emitFileReputation},
+	{name: "cdn-many-hosts", attack: false, shared: true, emit: emitCDNManyHosts},
+	{name: "file-reputation", attack: false, shared: true, emit: emitFileReputation},
 	{name: "hash-blocklist", attack: false, emit: emitHashBlocklist},
 	{name: "long-slugs", attack: false, emit: emitLongSlugs},
-	{name: "idn-subdomains", attack: false, emit: emitIDNSubdomains},
+	{name: "idn-subdomains", attack: false, shared: true, emit: emitIDNSubdomains},
 	{name: "pod-names", attack: false, emit: emitPodNames},
 	{name: "ipv6-blocklist", attack: false, emit: emitIPv6Blocklist},
 	{name: "session-ids", attack: false, emit: emitSessionIDs},
-	{name: "non-english", attack: false, emit: emitNonEnglish},
+	{name: "non-english", attack: false, shared: true, emit: emitNonEnglish},
 	// Generated registered names and failed lookups; see challenge_names.go.
 	{name: "dga-words", attack: true, emit: emitDGAWords},
 	{name: "dga-hex-slow", attack: true, emit: emitDGAHexSlow},
@@ -65,11 +70,11 @@ var challengeBehaviours = []behaviour{
 	{name: "dga-syllables", attack: true, emit: emitDGASyllables},
 	{name: "dead-links", attack: false, emit: emitDeadLinks},
 	{name: "mail-senders", attack: false, emit: emitMailSenders},
-	{name: "typing-errors", attack: false, emit: emitTypingErrors},
+	{name: "typing-errors", attack: false, shared: true, emit: emitTypingErrors},
 	{name: "internal-hosts", attack: false, emit: emitInternalHosts},
 	{name: "search-suffix", attack: false, emit: emitSearchSuffix},
 	{name: "policy-refused", attack: false, emit: emitPolicyRefused},
-	{name: "dead-non-english", attack: false, emit: emitDeadNonEnglish},
+	{name: "dead-non-english", attack: false, shared: true, emit: emitDeadNonEnglish},
 	// Regular timing; see challenge_timing.go.
 	{name: "beacon-jitter", attack: true, emit: emitBeaconJitter},
 	{name: "beacon-half-random", attack: true, emit: emitBeaconHalfRandom},
@@ -77,11 +82,21 @@ var challengeBehaviours = []behaviour{
 	{name: "beacon-rotating", attack: true, emit: emitBeaconRotating},
 	{name: "open-page", attack: false, emit: emitOpenPage},
 	{name: "mail-polling", attack: false, emit: emitMailPolling},
-	{name: "time-sync", attack: false, emit: emitTimeSync},
-	{name: "connectivity-check", attack: false, emit: emitConnectivityCheck},
+	{name: "time-sync", attack: false, shared: true, emit: emitTimeSync},
+	{name: "connectivity-check", attack: false, shared: true, emit: emitConnectivityCheck},
 	{name: "lone-appliance", attack: false, emit: emitLoneAppliance},
 	{name: "frequent-visits", attack: false, emit: emitFrequentVisits},
 	{name: "refused-retries", attack: false, emit: emitRefusedRetries},
+	// Subdomain entropy with context; see challenge_context.go.
+	{name: "tunnel-nxdomain-fixed", attack: true, emit: emitTunnelNXDomainFixed},
+	{name: "tunnel-prefixed", attack: true, emit: emitTunnelPrefixed},
+	{name: "tunnel-prefixed-short", attack: true, emit: emitTunnelPrefixedShort},
+	{name: "tunnel-lossy", attack: true, emit: emitTunnelLossy},
+	{name: "tunnel-decoy-answers", attack: true, emit: emitTunnelDecoyAnswers},
+	{name: "hash-lookups", attack: false, emit: emitHashLookups},
+	{name: "preview-hosts", attack: false, emit: emitPreviewHosts},
+	{name: "job-names", attack: false, emit: emitJobNames},
+	{name: "pod-names-busy", attack: false, emit: emitPodNamesBusy},
 }
 
 // generateChallenge builds the challenge clients, numbered after the main corpus's.
@@ -90,9 +105,13 @@ func generateChallenge(seed int64, firstID int) []Client {
 	// reads this stream.
 	rng := rand.New(rand.NewSource(seed + challengeSeedOffset))
 	start := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
-	out := make([]Client, 0, len(challengeBehaviours)*challengeInstances)
+	out := make([]Client, 0, len(challengeBehaviours)*sharedInstances)
 	for _, b := range challengeBehaviours {
-		for i := 0; i < challengeInstances; i++ {
+		instances := challengeInstances
+		if b.shared {
+			instances = sharedInstances
+		}
+		for i := 0; i < instances; i++ {
 			out = append(out, Client{
 				ID:        fmt.Sprintf("desk-%d", firstID+len(out)),
 				Tag:       "staff",
