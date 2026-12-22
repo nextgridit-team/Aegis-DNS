@@ -64,6 +64,12 @@ const (
 	// whose republish was refused did not change enforcement, so it emits nothing.
 	TypePolicyDeleted = "policy.deleted"
 
+	// TypeFindingClosed is emitted when a finding ends: closed by an operator's triage
+	// decision or, once the detection pass exists, by a quiet interval with no repeats.
+	// Payload is app.FindingClosedEvent: the finding's id, the reason it ended and when.
+	// A finding that opens, repeats or is merely acknowledged emits nothing on this type.
+	TypeFindingClosed = "finding.closed"
+
 	// TypeRetentionPruned is emitted once per pass that removed rows, per table. The payload
 	// is internal/retention's Payload: the table, the cutoff applied, what it removed, the
 	// oldest row that survived and whether more of the table is due. A pass that found

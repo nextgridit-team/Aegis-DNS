@@ -14,7 +14,8 @@ type Scope = auth.Scope
 const (
 	// ScopeRead permits all read methods. It is the default for a new token.
 	ScopeRead Scope = auth.ScopeRead
-	// ScopeRespond permits temporary, expiring incident-response policies.
+	// ScopeRespond permits temporary, expiring incident-response policies, and
+	// acknowledging or closing a finding.
 	ScopeRespond Scope = auth.ScopeRespond
 	// ScopeAdmin permits every mutating method, including credential management.
 	ScopeAdmin Scope = auth.ScopeAdmin

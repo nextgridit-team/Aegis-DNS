@@ -2,14 +2,15 @@
 
 This runbook is for the operator who decides how long the deployment keeps what it records, and
 for the reader who wants to know why pruning the audit log does not destroy the evidence in it.
-It describes the two windows, what an absent one means, what a prune does to each table, and the
+It describes the three windows, what an absent one means, what a prune does to each table, and the
 one request that shows what the deployment is actually doing.
 
 Three facts hold the design together, and every section below is one of them:
 
 - **A window is a promise, and an absent window is a promise too.** Recorded queries have a
   window by default; the audit log does not, because pruning the record of who changed what is a
-  decision an operator makes.
+  decision an operator makes. Findings always have a window, because a finding names a client, and
+  a store that names clients does not keep them for ever.
 - **A prune is bounded.** One pass removes at most one batch from one table, in one short
   transaction, and says whether that batch was full. A table with a month of backlog drains over
   several passes instead of holding the store for one long delete.
@@ -24,6 +25,7 @@ The management plane is `aegisd`, and it takes these from flags with an environm
 | --- | --- | --- | --- |
 | `-retention-query-window` | `AEGIS_RETENTION_QUERY_WINDOW` | `720h` (30 days) | a recorded query older than this is removed |
 | `-retention-audit-window` | `AEGIS_RETENTION_AUDIT_WINDOW` | `0` | how long an audit entry is kept; **`0` never prunes** |
+| `-detection-finding-window` | `AEGIS_DETECTION_FINDING_WINDOW` | `720h` (30 days) | how long a **closed** finding is kept, counted from when it closed |
 | `-retention-interval` | `AEGIS_RETENTION_INTERVAL` | `5m` | how often a pass runs, and so the rate a backlog drains at |
 | `-retention-batch` | `AEGIS_RETENTION_BATCH` | `1000` | the most rows one pass removes from one table |
 
@@ -67,6 +69,17 @@ retained, whether the pass hit its batch limit, and how long the transaction too
 
 **The query log** loses its oldest rows past the cutoff, up to the batch size, oldest first. Rows
 inside the window are untouched, and so are rows at it.
+
+**The findings table** loses closed findings past the cutoff, counted from when each one closed —
+not from when it was first seen, because a finding's life is the incident it names, and the
+incident ends when the finding closes. A closed finding is immutable history, so there is no
+reordering to respect: the pass removes the oldest due rows, up to the batch size. Open and
+acknowledged findings are never due, whatever the window: the window decides when a record of a
+finished incident may go, not when an operator's unread triage queue may go. Unlike the audit
+window there is no zero that turns this prune off — a finding names a client, and a store that
+names clients does not keep them for ever by default. The window's default equals the query
+window, because a finding summarises query-log behaviour and is kept for the month the queries
+it summarises are kept.
 
 **The audit log** can only lose a **prefix**. The log is a hash chain — each row commits to the
 previous row's hash — and its order is the entry sequence, so removing a row from the middle
@@ -149,10 +162,13 @@ outcome per table:
       },
       "query_oldest_at": "2026-11-08T09:14:00.123456Z",
       "audit_oldest_at": "2026-02-01T00:00:00.000001Z",
+      "findings_oldest_at": "2026-11-20T18:02:00.000000Z",
       "audit_anchors": 0,
       "last_prune": [
         {"target":"query_log","cutoff":"…","pruned_at":"…","rows_deleted":1000,
-         "oldest_retained_at":"…","more":true,"duration_ms":7,"outcome":"pruned"}
+         "oldest_retained_at":"…","more":true,"duration_ms":7,"outcome":"pruned"},
+        {"target":"findings","cutoff":"…","pruned_at":"…","rows_deleted":0,
+         "oldest_retained_at":"…","more":false,"duration_ms":2,"outcome":"pruned"}
       ]
     }
 

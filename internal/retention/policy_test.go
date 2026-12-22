@@ -7,7 +7,8 @@ import (
 )
 
 // TestDefaultPolicyKeepsTheAuditLog pins the decision the defaults encode: recorded queries are
-// pruned after a month, and the audit log is pruned by nobody until an operator says so.
+// pruned after a month, and the audit log is pruned by nobody until an operator says so. A
+// closed finding is kept for the same month the queries it summarises are.
 func TestDefaultPolicyKeepsTheAuditLog(t *testing.T) {
 	p := DefaultPolicy()
 	if p.QueryWindow != 30*24*time.Hour {
@@ -15,6 +16,9 @@ func TestDefaultPolicyKeepsTheAuditLog(t *testing.T) {
 	}
 	if p.AuditWindow != 0 {
 		t.Fatalf("audit window = %s, want 0 (never prune)", p.AuditWindow)
+	}
+	if p.FindingWindow != 720*time.Hour {
+		t.Fatalf("finding window = %s, want 720h", p.FindingWindow)
 	}
 	if err := p.Validate(); err != nil {
 		t.Fatalf("the defaults do not validate: %v", err)
@@ -26,6 +30,7 @@ func TestDefaultPolicyKeepsTheAuditLog(t *testing.T) {
 // growing and a window applied by mistake deletes rows nobody agreed to lose.
 func TestPolicyValidationNamesTheSetting(t *testing.T) {
 	day := 24 * time.Hour
+	month := 30 * 24 * time.Hour
 	for _, tc := range []struct {
 		name   string
 		policy Policy
@@ -33,32 +38,42 @@ func TestPolicyValidationNamesTheSetting(t *testing.T) {
 	}{
 		{
 			name:   "query window zero",
-			policy: Policy{QueryWindow: 0, SweepInterval: time.Minute, BatchSize: 10},
+			policy: Policy{QueryWindow: 0, FindingWindow: month, SweepInterval: time.Minute, BatchSize: 10},
 			want:   "-retention-query-window",
 		},
 		{
 			name:   "query window negative",
-			policy: Policy{QueryWindow: -time.Hour, SweepInterval: time.Minute, BatchSize: 10},
+			policy: Policy{QueryWindow: -time.Hour, FindingWindow: month, SweepInterval: time.Minute, BatchSize: 10},
 			want:   "-retention-query-window",
 		},
 		{
 			name:   "audit window negative",
-			policy: Policy{QueryWindow: day, AuditWindow: -time.Hour, SweepInterval: time.Minute, BatchSize: 10},
+			policy: Policy{QueryWindow: day, AuditWindow: -time.Hour, FindingWindow: month, SweepInterval: time.Minute, BatchSize: 10},
 			want:   "-retention-audit-window",
 		},
 		{
 			name:   "audit window shorter than the query window",
-			policy: Policy{QueryWindow: day, AuditWindow: time.Hour, SweepInterval: time.Minute, BatchSize: 10},
+			policy: Policy{QueryWindow: day, AuditWindow: time.Hour, FindingWindow: month, SweepInterval: time.Minute, BatchSize: 10},
 			want:   "-retention-audit-window",
 		},
 		{
+			name:   "finding window zero",
+			policy: Policy{QueryWindow: day, FindingWindow: 0, SweepInterval: time.Minute, BatchSize: 10},
+			want:   "-detection-finding-window",
+		},
+		{
+			name:   "finding window negative",
+			policy: Policy{QueryWindow: day, FindingWindow: -time.Hour, SweepInterval: time.Minute, BatchSize: 10},
+			want:   "-detection-finding-window",
+		},
+		{
 			name:   "sweep interval zero",
-			policy: Policy{QueryWindow: day, SweepInterval: 0, BatchSize: 10},
+			policy: Policy{QueryWindow: day, FindingWindow: month, SweepInterval: 0, BatchSize: 10},
 			want:   "-retention-interval",
 		},
 		{
 			name:   "batch size zero",
-			policy: Policy{QueryWindow: day, SweepInterval: time.Minute, BatchSize: 0},
+			policy: Policy{QueryWindow: day, FindingWindow: month, SweepInterval: time.Minute, BatchSize: 0},
 			want:   "-retention-batch",
 		},
 	} {
@@ -77,7 +92,7 @@ func TestPolicyValidationNamesTheSetting(t *testing.T) {
 // TestAuditWindowMayBeLongerThanTheQueryWindow is the shape the policy exists for: the record of
 // who changed what outlives the traffic it describes.
 func TestAuditWindowMayBeLongerThanTheQueryWindow(t *testing.T) {
-	p := Policy{QueryWindow: 24 * time.Hour, AuditWindow: 365 * 24 * time.Hour,
+	p := Policy{QueryWindow: 24 * time.Hour, AuditWindow: 365 * 24 * time.Hour, FindingWindow: 30 * 24 * time.Hour,
 		SweepInterval: time.Minute, BatchSize: 100}
 	if err := p.Validate(); err != nil {
 		t.Fatalf("a longer audit window was refused: %v", err)
@@ -87,7 +102,7 @@ func TestAuditWindowMayBeLongerThanTheQueryWindow(t *testing.T) {
 // TestAuditWindowEqualToTheQueryWindowIsAllowed: the rule is "not shorter", and the boundary is
 // inside it.
 func TestAuditWindowEqualToTheQueryWindowIsAllowed(t *testing.T) {
-	p := Policy{QueryWindow: 24 * time.Hour, AuditWindow: 24 * time.Hour,
+	p := Policy{QueryWindow: 24 * time.Hour, AuditWindow: 24 * time.Hour, FindingWindow: 30 * 24 * time.Hour,
 		SweepInterval: time.Minute, BatchSize: 100}
 	if err := p.Validate(); err != nil {
 		t.Fatalf("equal windows were refused: %v", err)

@@ -90,11 +90,13 @@ func run() error {
 		verifyTTL = flag.Duration("verify-timeout", verify.DefaultTimeout,
 			"how long one policy probe may wait for the resolver's answer")
 
-		// Retention. The windows are how long recorded queries and audit entries are kept; an
-		// audit window of zero keeps audit entries for ever, which is the default because
-		// pruning the record of who changed what is an operator's decision. Each flag has an
-		// environment form because the shipped deployment configures the process through the
-		// compose environment, and a flag spelled out in a compose file is a setting an
+		// Retention. The windows are how long recorded queries, audit entries and closed
+		// findings are kept; an audit window of zero keeps audit entries for ever, which is
+		// the default because pruning the record of who changed what is an operator's
+		// decision. The finding window has no zero: a finding names a client, and a store
+		// that names clients does not keep them for ever by default. Each flag has an
+		// environment form because the shipped deployment configures the process through
+		// the compose environment, and a flag spelled out in a compose file is a setting an
 		// operator cannot change without editing the file.
 		retentionQueries = flag.Duration("retention-query-window",
 			env.duration("AEGIS_RETENTION_QUERY_WINDOW", retention.DefaultPolicy().QueryWindow),
@@ -102,6 +104,9 @@ func run() error {
 		retentionAudit = flag.Duration("retention-audit-window",
 			env.duration("AEGIS_RETENTION_AUDIT_WINDOW", retention.DefaultPolicy().AuditWindow),
 			"how long an audit entry is kept; 0 never prunes (env AEGIS_RETENTION_AUDIT_WINDOW)")
+		retentionFindings = flag.Duration("detection-finding-window",
+			env.duration("AEGIS_DETECTION_FINDING_WINDOW", retention.DefaultPolicy().FindingWindow),
+			"how long a closed finding is kept, counted from when it closed (env AEGIS_DETECTION_FINDING_WINDOW)")
 		retentionEvery = flag.Duration("retention-interval",
 			env.duration("AEGIS_RETENTION_INTERVAL", retention.DefaultPolicy().SweepInterval),
 			"how often a retention pass runs (env AEGIS_RETENTION_INTERVAL)")
@@ -175,6 +180,7 @@ func run() error {
 	policy := retention.Policy{
 		QueryWindow:   *retentionQueries,
 		AuditWindow:   *retentionAudit,
+		FindingWindow: *retentionFindings,
 		SweepInterval: *retentionEvery,
 		BatchSize:     *retentionBatch,
 	}
@@ -315,11 +321,13 @@ func run() error {
 		Bus:         bus,
 		Idempotency: store,
 		Approvals:   store,
+		Findings:    store,
 		Webhooks:    store,
 		Retention:   store,
 		RetentionPolicy: app.RetentionPolicy{
 			QueryWindow:   policy.QueryWindow,
 			AuditWindow:   policy.AuditWindow,
+			FindingWindow: policy.FindingWindow,
 			SweepInterval: policy.SweepInterval,
 			BatchSize:     policy.BatchSize,
 		},
