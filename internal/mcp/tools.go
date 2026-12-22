@@ -664,10 +664,11 @@ func Catalog() []*tool {
 			Scope:       app.ScopeRead,
 			Service:     "Queries.Stats",
 			Schema: object(map[string]any{
-				"window":    str("Window shorthand such as 15m or 1h. Defaults to 15m, clamped to [1m, 24h]."),
-				"from":      str("Start of an explicit window, RFC 3339. Wins together with to."),
-				"to":        str("End of an explicit window, RFC 3339. Same field name as the query string."),
-				"client_id": str("Keep only queries from this client, applied inside the same window as every other count. An unknown client answers zeros rather than every client's traffic."),
+				"window":     str("Window shorthand such as 15m or 1h. Defaults to 15m, clamped to [1m, 24h]."),
+				"from":       str("Start of an explicit window, RFC 3339. Wins together with to."),
+				"to":         str("End of an explicit window, RFC 3339. Same field name as the query string."),
+				"client_id":  str("Keep only queries from this client, applied inside the same window as every other count. An unknown client answers zeros rather than every client's traffic."),
+				"client_tag": str("Keep only queries from clients carrying this binding tag — the spelling an operator knows a client by, where client_id is the binding's id. Same window and same zeros-not-everyone rule as client_id."),
 			}),
 			Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
 				// The field is `to`, not `until`: the same filter has one name on every face,
@@ -677,15 +678,16 @@ func Catalog() []*tool {
 				// other way round (it ignores every unknown parameter, `until` included);
 				// see handleStats for why the two differ.
 				var in struct {
-					Window   string `json:"window"`
-					From     string `json:"from"`
-					To       string `json:"to"`
-					ClientID string `json:"client_id"`
+					Window    string `json:"window"`
+					From      string `json:"from"`
+					To        string `json:"to"`
+					ClientID  string `json:"client_id"`
+					ClientTag string `json:"client_tag"`
 				}
 				if err := args(raw, &in); err != nil {
 					return nil, err
 				}
-				f := app.StatsFilter{ClientID: in.ClientID}
+				f := app.StatsFilter{ClientID: in.ClientID, ClientTag: in.ClientTag}
 				if in.Window != "" {
 					d, err := time.ParseDuration(in.Window)
 					if err != nil {

@@ -1,5 +1,6 @@
 {
-"contract_version": "1.0.79",  "routes": [
+  "contract_version": "1.0.81",
+  "routes": [
     {
       "method": "GET",
       "path": "/api/v1/approvals",
