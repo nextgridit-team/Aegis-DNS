@@ -7,10 +7,11 @@ corpus, so tuning a detector is measurement, not guesswork:
 go run ./test/detection/cmd/eval          # human-readable table
 go run ./test/detection/cmd/eval --json   # one machine-readable object
 go run ./test/detection/cmd/eval --seed 7 --batch 500
+go run ./test/detection/cmd/eval --seeds 40   # totals over 40 corpora, a few seconds
 ```
 
 It needs no network, reads no clock beyond the corpus's own timestamps, and
-finishes in well under a minute (the default corpus is ~9,000 records; the
+finishes in well under a minute (the default corpus is ~14,000 records; the
 whole run is a few hundred milliseconds of compute).
 
 ## The corpus
@@ -65,15 +66,26 @@ held-out split. A score that holds on tuning but drops on held-out is
 overfitting to the generator, and that is exactly what the held-out split is
 for.
 
-The two splits are scored with **fresh detector instances** — a detector
+### The challenge split
+
+The held-out clients come from the same generators as the tuning clients, so they cannot show
+agreement with the generator itself. The `challenge` split (`corpus/challenge.go`) holds
+different shapes of the same causes: attacks that avoid the obvious form, and the ordinary
+traffic closest to it. It has its own random stream, so adding to it never moves the other two
+splits.
+
+Its rules: a behaviour is added **before** the change it judges, and is never edited afterwards
+to improve a score. Do not tune against it. When a result there leads to a change, that
+behaviour has become tuning data for it, and the change needs new, unseen behaviours to confirm
+it. Some behaviours are expected to fail and stay for that reason.
+
+Every split is scored with **fresh detector instances** — a detector
 keeps state, so scoring held-out through a detector that had already consumed
 the tuning set would measure the concatenation, not the split.
 
 ## Registering a detector
 
-The harness ships ahead of its first tenant: the runtime in `main` registers
-no detectors yet, so `eval.Detectors()` returns none and the command reports
-that. A detector opts into measurement by constructing a fresh instance in
+A detector opts into measurement by constructing a fresh instance in
 `test/detection/eval/detectors.go` — in the same change that adds the
 detector, so a detector can never silently drift from the corpus it was
 tuned on. Instances must be freshly constructed per call; the command calls
@@ -82,10 +94,12 @@ the registry once per split.
 ## Reading the result
 
 ```
-corpus seed=7 clients=42+28 records=9375 behaviours=14
+corpus seed=7 clients=42+28+39 records=13599 behaviours=14+13
 
 tuning split
-  fixture.txt_shape        v1    window=0s    TP=3  FP=3  FN=15  candidates=153  precision=0.50 recall=0.17
+  fixture.txt_shape          v1    window=0s     TP=3   FP=3   FN=15  candidates=153  precision=0.50 recall=0.17
+    named 3/3 mailauth (benign)
+    named 3/3 tunnel (attack)
     false positive: desk-53
     ...
 held-out split
@@ -102,6 +116,12 @@ held-out split
   reads precision 1 and recall 0 — it is silent, not precise.
 - **candidates** is the raw count before per-client collapsing, so a noisy
   detector is visible as a large gap between candidates and hits.
+- **named n/m** lines give the clients named per behaviour. Recall is over every
+  attack in the split, so a detector built for one behaviour reads low there and
+  should be judged on its own line.
+- **One seed is one draw.** A behaviour close to a threshold can pass on the
+  default seed by luck. `--seeds 40` adds up 40 corpora; quote that when a
+  result matters.
 - The false-positive client ids are listed under each row, so a report can
   say *which* benign look-alike fooled the detector — that is the
   actionable half of a false positive.
@@ -109,10 +129,10 @@ held-out split
   is where they are confirmed.** A gap between them is the overfitting
   signal.
 
-`--json` prints the same rows as one object: `{"seed":…, "corpus":"…",
+`--json` prints the same rows as one object: `{"seed":…, "seeds":…, "corpus":"…",
 "detectors":[{detector, version, window_seconds, split, true_positives,
 false_positives, false_negatives, candidates, precision, recall,
-true_positive_clients, false_positive_clients}, …]}`. CI or a benchmark
+true_positive_clients, false_positive_clients, behaviours}, …]}`. CI or a benchmark
 harness can diff that object across changes; the seed regenerates the corpus
 exactly.
 

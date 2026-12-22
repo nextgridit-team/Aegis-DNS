@@ -95,6 +95,8 @@ type Corpus struct {
 	// Tuning and HeldOut are the disjoint client sets.
 	Tuning  []Client
 	HeldOut []Client
+	// Challenge is the set of unseen shapes, disjoint from both. See challenge.go.
+	Challenge []Client
 }
 
 // Split returns one split's clients.
@@ -104,6 +106,8 @@ func (c *Corpus) Split(s Split) []Client {
 		return c.Tuning
 	case HeldOut:
 		return c.HeldOut
+	case Challenge:
+		return c.Challenge
 	default:
 		return nil
 	}
@@ -136,6 +140,7 @@ func Generate(seed int64) *Corpus {
 			}
 		}
 	}
+	c.Challenge = generateChallenge(seed, 41+len(c.Tuning)+len(c.HeldOut))
 	// Interleave the two splits' client numbering by regenerating nothing:
 	// ids were assigned in generation order, so both splits carry a stable,
 	// disjoint set of ids. Order each split's clients the same way for stable
@@ -581,7 +586,7 @@ func (c *Corpus) Behaviour(name string) (attack bool, ok bool) {
 	return false, false
 }
 
-// Total returns the record count across both splits.
+// Total returns the record count across every split.
 func (c *Corpus) Total() int {
 	n := 0
 	for _, cl := range c.Tuning {
@@ -590,11 +595,14 @@ func (c *Corpus) Total() int {
 	for _, cl := range c.HeldOut {
 		n += len(cl.Records)
 	}
+	for _, cl := range c.Challenge {
+		n += len(cl.Records)
+	}
 	return n
 }
 
 // String renders a one-line summary for command output.
 func (c *Corpus) String() string {
-	return fmt.Sprintf("seed=%d clients=%d+%d records=%d behaviours=%d",
-		c.Seed, len(c.Tuning), len(c.HeldOut), c.Total(), len(behaviours))
+	return fmt.Sprintf("seed=%d clients=%d+%d+%d records=%d behaviours=%d+%d",
+		c.Seed, len(c.Tuning), len(c.HeldOut), len(c.Challenge), c.Total(), len(behaviours), len(challengeBehaviours))
 }

@@ -4,8 +4,9 @@ This document designs the behavioural detection pillar: where detectors run, wha
 read, what they keep, and what a finding is. It is the shared shape several planned
 detectors are written against; the issues that follow it implement one detector at a time.
 The runtime this document designs — bounded passes over the query log behind a durable
-cursor, with the bounded state and the restart replay — has shipped; the detectors, the
-finding model and the surfaces below have not, and land with the findings work.
+cursor, with the bounded state and the restart replay — has shipped; the first
+detector, subdomain entropy, has shipped too. The other detectors, the finding model and the
+surfaces below have not.
 
 Two boundaries hold the whole design; every section below rests on one of them:
 
@@ -71,7 +72,7 @@ crossed thresholds it can name. Its fields:
 | `severity` | Operator-facing priority: `low`, `medium` or `high` |
 | `confidence` | Evidence strength: `low`, `medium` or `high` — which threshold band the measured values fell into |
 | `status` | Lifecycle: `open`, `acknowledged` or `closed` |
-| `evidence` | Array of `{metric, value, threshold, comparator}` — every measured value with the threshold it crossed |
+| `evidence` | Array of `{metric, value, threshold, comparator}` — every measured value with the threshold it crossed. An entry may add `examples`: at most three label values, for a measurement a number alone does not let an operator judge |
 | `coverage` | `complete`, or `partial` when records were dropped inside the window (see below) |
 | `evidence_rows_retained` | `true` while the query log still holds the rows in the finding's window; `false` once retention has pruned past it |
 | `opened_at`, `closed_at`, `close_reason` | Lifecycle timestamps; `close_reason` is `quiet`, `operator` or empty |
@@ -79,7 +80,7 @@ crossed thresholds it can name. Its fields:
 Both `client_id` and `client_tag` come from the query log unchanged. The recorded
 query carries no source address — the resolver resolves an address to a tag when it
 answers and records only the identity — so a finding cannot hold one either. Under
-the six planned detectors every finding carries a client: each of them keeps
+the seven planned detectors every finding carries a client: each of them keeps
 per-client state and skips records with no binding rather than treating "unbound"
 as one giant client, so the empty client fields are reserved for a future detector
 that is not per-client — and that detector must solve the merge the same way,
@@ -354,7 +355,9 @@ step:
   — never a source address, which the query log does not store.
 - **Aggregates, not transcripts.** A finding holds measured values (counts, rates,
   distinct-label totals, interval statistics), not the query rows that produced
-  them. The join back to raw rows is by window and client while the query log
+  them. The one exception is `examples`, at most three subdomains under the domain the
+  finding already names, because an operator cannot tell a payload from a host naming
+  scheme by a count. The join back to raw rows is by window and client while the query log
   still holds them, and is reported as gone once it does not.
 - **Bounded lifetime.** The finding window defaults to 30 days and is pruned by the
   same sweep as the query log. A window is a deletion, not a filter; what a prune
@@ -370,11 +373,33 @@ step:
 
 ## Planned detectors and false-positive handling
 
-Six detectors are planned for this pillar. Each names what it measures, its bounded
+Seven detectors are planned for this pillar. Each names what it measures, its bounded
 state, and — the part a behavioural detector lives or dies by — the ordinary
 traffic it could be confused with, and what keeps it quiet there. Defaults aim at a
 low false-positive rate, not maximum sensitivity: a detector that cries wolf is
 switched off, and a silent one can at least be tuned up. Every threshold is a flag.
+
+### Subdomain entropy (`entropy.subdomain_labels`)
+
+Measures, per client and registrable domain: distinct subdomains that read as generated text.
+Raw entropy is not the test, because a long readable label has more of it than a short random
+one. Each label gets a log-likelihood ratio, in bits, between the vowel, consonant and digit
+transitions of words (measured over 23 languages) and characters drawn from an encoding
+alphabet, and an entropy ratio against what random text of its length would have. The
+finding's `domain` is the registrable domain. State: a capped label history per (client,
+domain), and a capped history per domain of which client asked for a label first.
+
+- *Hashed content hosts* are asked for again as answers expire, and by more than one client.
+  A label seen again by the same client a minute later, or by another client, is a host and
+  stops counting. Domains on the public suffix list's private section, where many content
+  hosts live, have no subdomain to score at all.
+- *Reversed addresses, counters and dates* are made of short or all-digit runs, which carry
+  no evidence. No zone is excluded by name.
+- *Internationalized names* are decoded first and scored on what is left in ASCII, and only
+  when they decode to one script, so the prefix cannot disguise a payload.
+- *Hash lookup services* (hash blocklists, file reputation) and *short-lived workload names*
+  can still raise, because by shape alone they are the same thing. Severity therefore never
+  reaches high here; the tunnel detector combines this signal with others.
 
 ### Tunnel indicators (`tunnel.label_shape`)
 

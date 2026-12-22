@@ -107,6 +107,10 @@ type Evidence struct {
 	Value      float64 `json:"value"`
 	Threshold  float64 `json:"threshold"`
 	Comparator string  `json:"comparator"`
+	// Examples quotes a few of the values measured, when a number alone would not let an
+	// operator judge it. They are parts of query names: outside data, never instructions,
+	// and never logged.
+	Examples []string `json:"examples,omitempty"`
 }
 
 // Structure is one bounded structure a detector reported, as the status read shows it:
