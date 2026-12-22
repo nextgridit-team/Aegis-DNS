@@ -70,6 +70,16 @@ var challengeBehaviours = []behaviour{
 	{name: "search-suffix", attack: false, emit: emitSearchSuffix},
 	{name: "policy-refused", attack: false, emit: emitPolicyRefused},
 	{name: "dead-non-english", attack: false, emit: emitDeadNonEnglish},
+	// Subdomain entropy with context; see challenge_context.go.
+	{name: "tunnel-nxdomain-fixed", attack: true, emit: emitTunnelNXDomainFixed},
+	{name: "tunnel-prefixed", attack: true, emit: emitTunnelPrefixed},
+	{name: "tunnel-prefixed-short", attack: true, emit: emitTunnelPrefixedShort},
+	{name: "tunnel-lossy", attack: true, emit: emitTunnelLossy},
+	{name: "tunnel-decoy-answers", attack: true, emit: emitTunnelDecoyAnswers},
+	{name: "hash-lookups", attack: false, emit: emitHashLookups},
+	{name: "preview-hosts", attack: false, emit: emitPreviewHosts},
+	{name: "job-names", attack: false, emit: emitJobNames},
+	{name: "pod-names-busy", attack: false, emit: emitPodNamesBusy},
 }
 
 // generateChallenge builds the challenge clients, numbered after the main corpus's.
