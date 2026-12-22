@@ -65,6 +65,10 @@ ok  	github.com/nextgridit-team/aegis-dns/internal/app	0.140s
 The test records 501 distinct names plus one name queried 30 times and requires
 `matched_queries: 531`; before this change it failed with `matched_queries = 500`.
 
+The incident-response drill prints the new counting where an operator meets it: its
+c1b line now reads `matched_queries=40` for the same 40-query spike that used to
+report `1` (the drill was rerun after the change; `drill: PASS 6/6`).
+
 Cost at the documented bound (200,000 samples, `BenchmarkPreview` in the pinned
 benchmark container, 4 CPUs, GOMAXPROCS=4, go1.27.4): 31.8 ms and 35.8 MB per
 preview, 400,017 allocations. The bound itself is unchanged.

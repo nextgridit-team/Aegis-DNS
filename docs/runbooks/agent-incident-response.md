@@ -319,10 +319,11 @@ reading statistics changes nothing.
 ### c1b — preview the impact
 
 ```
-[c1] preview collateral_risk=false matched_queries=1 affected_clients=0 diff.added=1
+[c1] preview collateral_risk=false matched_queries=40 affected_clients=0 diff.added=1
 ```
 
-Expected: `collateral_risk=false` with one added rule. **Reversal:** a preview is a dry run and
+Expected: `collateral_risk=false` with one added rule. `matched_queries` counts queries, not
+distinct names: the drill's 40 identical queries for one name count 40. **Reversal:** a preview is a dry run and
 changes nothing.
 
 ### c1c — create the temporary block
@@ -599,7 +600,7 @@ not.
 
 | # | Criterion | Drill output that proves it |
 |---|---|---|
-| 1 | Detect, preview, temporary block, verify, report, expiry, ≥ 6 audit entries, no gaps, zero human actions | `[c1] detect stats window_seconds=60 total=41 blocked=0 query_log_rows_flare.drill.test=40 threshold=25 => spike` · `[c1] preview collateral_risk=false matched_queries=1 affected_clients=0 diff.added=1` · `[c1] block policy=pol_… state=active ttl=2s expires_at=… by=drill-respond` · `[c1] verify enforcement=verified_blocking observed.rcode=3 generation=2 …` · `[c1] report incident=… target=flare.drill.test policy=pol_… expires_at=…` · `[c1] audit entries=14 gaps=0 human_actions=0 window=7..20` · `drill: window base_seq=6 entries=14` |
+| 1 | Detect, preview, temporary block, verify, report, expiry, ≥ 6 audit entries, no gaps, zero human actions | `[c1] detect stats window_seconds=60 total=41 blocked=0 query_log_rows_flare.drill.test=40 threshold=25 => spike` · `[c1] preview collateral_risk=false matched_queries=40 affected_clients=0 diff.added=1` · `[c1] block policy=pol_… state=active ttl=2s expires_at=… by=drill-respond` · `[c1] verify enforcement=verified_blocking observed.rcode=3 generation=2 …` · `[c1] report incident=… target=flare.drill.test policy=pol_… expires_at=…` · `[c1] audit entries=14 gaps=0 human_actions=0 window=7..20` · `drill: window base_seq=6 entries=14` |
 | 2 | Self-approval impossible | `[c2] respond_decide status=403 code=forbidden need=admin detail=…` · `[c2] self_approval status=400 code=bad_request detail="an approval must be decided by a principal other than the requester"` · `[c2] self_approval_audit seq=… outcome=denied reason="self-approval refused; requester is the decider"` |
 | 3 | Expiry real; `policy.expired` exactly once; t+3s resolves | `[c3] expiry ttl=2s expires_at=… restored_at=… wall_after_expiry=234ms answer=192.0.2.7 rcode=0 probes=23` · `[c3] policy.expired count=1 policy=pol_… backlog_total_policy.expired=1 follow=0` |
 | 4 | Revert is real | No drill line: `  c4    n/a  revert is admin-only; the drill stays inside the responder's authority`. See "What the drill deliberately does not do". |
