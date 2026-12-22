@@ -62,6 +62,17 @@ as pronounceable text (the subdomain breadth detector names that one); it also m
 that hop registrable domains. It names one benign challenge shape, the busy
 container-platform names, which the subdomain entropy detector also names, at medium severity.
 `docs/runbooks/detection.md` says what it can still name.
+
+## 2026-12-22 — the beaconing detector follows a schedule over several names (this tree; in no published image)
+
+**Before:** `beacon.fixed_interval` looked at one name at a time, so malware that kept one schedule but
+picked a different name for each contact raised nothing.
+
+**Now:** it also raises when 2 to 8 names that only one client uses, under different registrable
+domains, together keep a schedule. The finding has an empty domain and quotes the names. A script that
+checks several sites in turn looks the same and can be named. The detector's version is now `2`; no
+flag changed, and findings about single names are as before.
+
 ## 2026-12-22 — a detector for subdomain breadth (this tree; in no published image)
 
 **Before:** a client walking a list of likely host names under one domain raised nothing.

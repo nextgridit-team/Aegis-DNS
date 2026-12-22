@@ -487,6 +487,12 @@ which names of one registrable domain a client uses regularly.
   asks for no new collection; an interval at or just above a usual lifetime is marked in the
   evidence and stays at low severity.
 - *Sleep/wake patterns*: a gap far beyond the usual interval starts the history again.
+- *Several names*: one schedule over a few names that only this client uses, under different
+  registrable domains, raises for the client as a whole, with an empty `domain`. Names asked for
+  together at each beat are a page or a feed reader and do not, and neither does a set in which one
+  name is regular by itself. A stricter share of intervals must fit, because contacts at random
+  moments look regular now and then. A script checking several sites in turn is not separable.
+  State: a capped list of recent contacts with such names per client.
 - *A single device of its make* has a beacon's timing and is raised at low or medium severity.
   Nothing in the query log separates the two.
 
