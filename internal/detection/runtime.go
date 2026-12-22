@@ -401,15 +401,16 @@ func (r *Runtime) recordPass(started time.Time, counts passCounts, outcome strin
 }
 
 // recordFault counts a detector's panic for the status read and logs it by detector
-// name — never with a client's data in it.
+// name only. A panic value can carry a client's query in its message, so the raw fault
+// text is kept out of the log line — it lives in the status read, behind admin scope.
 func (r *Runtime) recordFault(i int, d Detector, fault error, now time.Time) {
 	r.mu.Lock()
 	r.faults[i].count++
 	r.faults[i].last = fault.Error()
 	r.faults[i].at = now
 	r.mu.Unlock()
-	r.log().Warn("detector faulted; pass continues without it",
-		"detector", d.Describe().Name, "error", fault)
+	r.log().Warn("detector faulted; pass continues without it; fault detail is in the detection status read",
+		"detector", d.Describe().Name)
 }
 
 // warmUp rebuilds detector state after a restart by replaying rows at or behind the

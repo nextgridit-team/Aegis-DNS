@@ -26,15 +26,15 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.74` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
-| store schema | head `10` | `ls internal/storage/migrations \| tail -1` prints `00010_detection.sql`; a running instance reports `"store_migrated":"ok: schema 10"` |
+| REST and MCP contract | `1.0.78` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| store schema | head `12` | `ls internal/storage/migrations \| tail -1` prints `00012_detection.sql`; a running instance reports `"store_migrated":"ok: schema 12"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.74
+1.0.78
 $ ls internal/storage/migrations | tail -1
-00010_detection.sql
+00012_detection.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
     ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
@@ -49,7 +49,7 @@ per-client state in memory would have been unbounded — every client the networ
 held forever.
 
 **Now:** `internal/detection` runs the design's pass. Each pass reads one batch of query-log
-rows past a durable cursor (`detection_cursor`, migration `00010`), feeds them to the
+rows past a durable cursor (`detection_cursor`, migration `00012`), feeds them to the
 registered detectors, and advances the cursor only after its other writes succeeded — a failed
 pass re-reads the same rows, so a partial write loses nothing. Detectors keep per-client and
 per-domain state in bounded maps (`Bounded`, built through `StateFactory`) that evict the
@@ -79,6 +79,92 @@ commit and the healthy detector's candidates to survive a peer's panic. A pass c
 iterations: 21208 ns_per_record), so a batch of 10,000 queries holds the pass for roughly a
 fifth of a second and never touches the answer path — the data plane is denied
 `internal/detection` by the isolation lint.
+
+## 2026-12-22 — which clients contacted a domain (this tree; in no published image)
+
+**Before:** the query log answered how much traffic a window held (`GET /api/v1/stats`) and what
+one query was (`GET /api/v1/queries/{id}`), but the question an operator asks when a name looks
+suspicious — *which of my clients is talking to it?* — had no endpoint: the answer had to be
+assembled by pulling raw query pages and grouping them by hand.
+
+**Now:** `GET /api/v1/domains/{domain}/clients` answers it in one read. The domain is matched
+exactly by default; `?subdomains=true` widens it to subdomains at label boundaries
+(`a.example.com` counts for `example.com`, `notexample.com` does not). The answer lists each
+client's query count, allowed/blocked split, first and last contact in the window (default 15m,
+clamped to `[1m, 24h]`), most recent activity first, capped at 200 clients with a `truncated`
+flag. The same read is the MCP tool `queries.domain_clients`. A domain with no traffic is an
+empty list, not a 404; a domain that cannot be a domain is a 422 naming the field.
+
+```
+$ git show 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad:internal/api/routes.go | grep -c 'domains/{domain}/clients'
+0
+$ go test -count=1 -run TestDomainClients ./internal/api ./internal/app ./internal/mcp
+ok  	github.com/nextgridit-team/aegis-dns/internal/api\t4.275s
+ok  	github.com/nextgridit-team/aegis-dns/internal/app\t5.957s
+ok  	github.com/nextgridit-team/aegis-dns/internal/mcp\t1.923s
+```
+
+The three suites are the demonstration: the app suite proves the aggregation (label boundary,
+window clamp, 200-client cap, truncation flag, normalization), the api suite pins the wire shape
+over the real router, and the mcp suite proves the tool returns the service's answer rather than
+recomputing it.
+## 2026-12-22 — monitor-mode policies stop blocking (this tree; in no published image)
+
+**Before:** a monitor-mode policy blocked the names its rules matched. Nothing between
+authoring and the wire read `mode`: neither the active-policy read the compiler builds its
+rule groups from nor any later stage distinguished monitor from enforce, so a policy created
+to observe answered NXDOMAIN for every name it watched — permanent and temporary alike. And
+because the compiler keeps one rule per (pattern, match) pair and reads policies in name
+order, a monitor policy named before an enforce policy could win the pair and decide what
+the data plane served, including neutralising an enforce block or a feed entry with an
+allow rule. `policies.test` would then stamp `verified_blocking` on the monitor policy for
+a block that was never supposed to exist.
+
+**Now:** the compiler reads mode, in the one place every later stage reads from: a monitor
+policy's rules are authoring material for the preview and never enter the rule groups, so
+a monitor policy cannot block, cannot shadow an enforce policy or a feed entry, and cannot
+pin the live set against a rollback (the revert guard reads the same groups).
+`policies.test` on a monitor policy answers from the stored state and names the reason
+instead of probing — the block a probe would observe on its patterns belongs to an enforce
+policy — and the preview diff treats mode the way the compiler does: a monitor candidate
+adds no rules, and replacing an enforce policy with a monitor one reports the enforce rules
+leaving the set.
+
+The exclusion also holds on the paths that read stored generations. A generation
+published before this fix carries monitor rules, and reverting to one used to re-apply
+them verbatim; a revert now drops them and names each dropped policy in its response
+(`monitor_dropped`), and the revert preview (`revert_generation`) shows the same filtered
+target, so the dry run and the revert cannot disagree. Publishing stamps every active
+enforce policy with the generation-level outcome, and monitor policies stay out of that:
+their rows keep the state authoring wrote. A monitor row stamped before this fix is
+neither rewritten nor reported as current: `policies.test` and the publish status render
+the states the mode makes possible — `unknown` and `accepted` — and name the stored stamp
+in the detail, so no read claims the engine holds rules it does not.
+
+This changes the behavior of a documented wire value, so the REST and MCP contract moves
+to 1.0.74.
+
+```
+$ go test -count=1 -run TestMonitorPoliciesNeverBlockResolution ./test/acceptance -v
+    monitor_mode_test.go:168: udp: monitor-watched name and control resolve normally
+    monitor_mode_test.go:168: tcp: monitor-watched name and control resolve normally
+    monitor_mode_test.go:187: policies.test on the monitor policy -> state=accepted detail=monitor policies never reach the rule table: there is no blocking to verify
+    monitor_mode_test.go:224: udp: enforced name NXDOMAIN, monitor-watched name still resolves
+    monitor_mode_test.go:224: tcp: enforced name NXDOMAIN, monitor-watched name still resolves
+--- PASS: TestMonitorPoliciesNeverBlockResolution (2.21s)
+PASS
+ok  	github.com/nextgridit-team/aegis-dns/test/acceptance	2.218s
+$ go test -count=1 -run 'TestMonitorPoliciesContributeNoRules|TestMonitorRulesNeverContestEnforceOrFeedRules|TestRevertGuardIgnoresMonitorPolicies|TestRevertDropsMonitorRulesFromStoredGenerations|TestRevertRulesAtAppliesTheRevertFilter' ./internal/ingest
+ok  	github.com/nextgridit-team/aegis-dns/internal/ingest	0.759s
+$ go test -count=1 -run 'TestMonitorPoliciesNeverReachThePublishedSet|TestTestPolicyNeverClaimsBlockingForAMonitorPolicy|TestPreviewDiffTreatsModeLikeTheCompiler|TestPreviewRevertAppliesTheRevertFilterToMonitorRules|TestTestPolicyMapsLegacyStampsOnMonitorRows|TestPublishLeavesMonitorRowsAtTheirAuthoredState' ./internal/app
+ok  	github.com/nextgridit-team/aegis-dns/internal/app	1.101s
+```
+
+The acceptance test is the three-process proof: a permanent monitor policy with an
+NXDOMAIN rule, a monitor allow rule named before the temporary enforce policy that blocks
+the same name, and the answers read off the wire on UDP and TCP. On the tree before this
+change the same test failed with `monitor_mode_test.go: timed out after 25s waiting for the
+monitor-watched name to resolve` — the monitor policy was blocking the name.
 
 ## 2026-12-22 — an impact preview counts queries, and says when its window was cut (this tree; in no published image)
 

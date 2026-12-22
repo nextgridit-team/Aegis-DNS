@@ -76,6 +76,12 @@ type CompileResult struct {
 	// did not move; it never means nothing was written.
 	Repaired bool        `json:"repaired,omitempty"`
 	Sources  []SourceRef `json:"sources,omitempty"`
+	// MonitorDropped names each monitor policy whose rules the restored generation carried
+	// and the revert did not restore, with the count. A generation published while monitor
+	// policies still compiled carries their rules; the revert drops them, because monitor
+	// rules must never reach the rule table, and reports the drop rather than failing
+	// quietly or restoring them.
+	MonitorDropped []MonitorDrop `json:"monitor_dropped,omitempty"`
 }
 
 // ErrRefused reports that a compile ran and declined to publish: the candidate was built and
@@ -136,6 +142,14 @@ func (c *Compiler) ruleGroups(ctx context.Context) ([]ruleGroup, error) {
 	}
 	groups := make([]ruleGroup, 0, len(policies))
 	for _, p := range policies {
+		// A monitor policy never reaches the rule table: its rules are authoring material
+		// for the preview (what would match), not for the data plane, so only enforce
+		// policies compile. Skipping them here also keeps them out of the (pattern,
+		// match) contest and out of the revert guard's blocks, which read these same
+		// groups - a monitor rule must never decide, shadow, or pin a live answer.
+		if p.Mode == policy.ModeMonitor.String() {
+			continue
+		}
 		var authored []policy.Rule
 		if err := json.Unmarshal([]byte(p.RulesJSON), &authored); err != nil {
 			return nil, fmt.Errorf("ingest: policy %q: decode rules: %w", p.ID, err)

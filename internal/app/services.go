@@ -84,6 +84,13 @@ type QueryStore interface {
 	// rather than every row on the wire (contract 1.0.63). clientID narrows the window to one
 	// client in the same statement; empty means every client.
 	QueryStats(ctx context.Context, since, until time.Time, clientID string, top int) (storage.QueryStats, error)
+	// DomainClients aggregates query_log per client for one domain (contract 1.0.76), so
+	// the read is one grouped statement rather than every row on the wire. The exact
+	// match seeks query_log_name; the filter's Subdomains widens the match to names
+	// under the domain, at label boundaries only, and a %.domain LIKE cannot seek that
+	// index - its arm is a window-bounded index walk, the same cost class as QueryStats
+	// over the same window. The plan is pinned by a storage test, not asserted here.
+	DomainClients(ctx context.Context, f storage.DomainClientsFilter) ([]storage.ClientActivity, error)
 }
 
 // TokenStore is the credential repository.
@@ -103,9 +110,14 @@ type Publisher interface {
 	RevertRuleset(ctx context.Context, generation uint64) (ingest.CompileResult, error)
 	Generation(ctx context.Context, generation uint64) (ingest.GenerationInfo, error)
 	LatestGeneration(ctx context.Context) (ingest.GenerationInfo, error)
-	// RulesAt returns the rules a published generation carries, for dry runs that must show
-	// the diff a revert would apply without publishing anything.
+	// RulesAt returns the rules a published generation carries as stored, with no
+	// compile-time exclusions applied. It is the generation's own record.
 	RulesAt(ctx context.Context, generation uint64) ([]policy.Rule, error)
+	// RevertRulesAt returns the rules a revert to generation would publish now: the stored
+	// rules minus those owned by policies that are monitor mode at read time. RevertRuleset
+	// applies the same filter, so the preview diff and the published generation cannot
+	// disagree about monitor rules.
+	RevertRulesAt(ctx context.Context, generation uint64) ([]policy.Rule, error)
 }
 
 // Syncer fetches, parses and records one feed.

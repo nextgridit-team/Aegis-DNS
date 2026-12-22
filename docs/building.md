@@ -202,6 +202,10 @@ smoke override and query it yourself.
 
 That smoke override swaps the upstream for a local stub, so nothing leaves the host.
 
+`aegisd` can also serve MCP, off by default: `-mcp-addr` opens a Streamable HTTP listener of its
+own and `-mcp-stdio` answers on stdin/stdout, with `AEGIS_MCP_TOKEN` naming the credential a
+stdio session acts as. `docs/runbooks/mcp.md` shows enabling both and connecting a client.
+
 `aegisd` also serves a read-only dashboard, off unless you name an address:
 
     aegisd -addr 127.0.0.1:8080 -snapshot-dir /var/lib/aegis -web-addr :8081

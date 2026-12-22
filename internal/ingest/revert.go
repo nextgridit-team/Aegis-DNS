@@ -58,6 +58,63 @@ func (e *RevertBlockedError) Error() string {
 		plural(len(e.Sources), "source"), strings.Join(refs, ", "))
 }
 
+// MonitorDrop records one monitor policy whose rules a stored generation carried and a
+// revert did not restore. Generations published while monitor policies still compiled
+// carry their rules, and restoring such a generation verbatim would put monitor rules back
+// on the wire, so the revert drops them and reports the drop here rather than failing
+// quietly or restoring them.
+type MonitorDrop struct {
+	PolicyID   string `json:"policy_id"`
+	PolicyName string `json:"policy_name"`
+	Rules      int    `json:"rules"`
+}
+
+// dropMonitorRules removes the rules a stored set carries for policies that are monitor
+// mode now. The compile-side skip in ruleGroups keeps monitor rules out of every new
+// generation, but a snapshot written before that skip existed still carries them, and
+// RevertRuleset republishes stored rules verbatim: restoring one of those sets would
+// replay monitor rules onto the wire — the exact exclusion this tree enforces, undone by
+// the recovery gesture meant to escape a bad generation. The mode is read at revert time,
+// not from the snapshot, because the question is what is monitor now: that is what the
+// next publish will decline to carry.
+//
+// Rules name their owner through PolicyID, so the filter needs no second copy of the
+// ownership mapping — a rule dropped here is a rule whose policy is monitor mode at this
+// moment, decided the same way ruleGroups decides it.
+func (c *Compiler) dropMonitorRules(ctx context.Context, rules []policy.Rule) ([]policy.Rule, []MonitorDrop, error) {
+	policies, err := c.store.ActivePolicies(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	monitor := make(map[string]string, len(policies))
+	for _, p := range policies {
+		if p.Mode == policy.ModeMonitor.String() {
+			monitor[p.ID] = p.Name
+		}
+	}
+	if len(monitor) == 0 {
+		return rules, nil, nil
+	}
+	kept := make([]policy.Rule, 0, len(rules))
+	counts := make(map[string]int, len(monitor))
+	for _, r := range rules {
+		if _, owned := monitor[r.PolicyID]; owned {
+			counts[r.PolicyID]++
+			continue
+		}
+		kept = append(kept, r)
+	}
+	if len(counts) == 0 {
+		return rules, nil, nil
+	}
+	drops := make([]MonitorDrop, 0, len(counts))
+	for id, n := range counts {
+		drops = append(drops, MonitorDrop{PolicyID: id, PolicyName: monitor[id], Rules: n})
+	}
+	sort.Slice(drops, func(i, j int) bool { return drops[i].PolicyID < drops[j].PolicyID })
+	return kept, drops, nil
+}
+
 // RevertRuleset restores a whole compiled rule set to a prior generation.
 //
 // It does not rewrite history and it does not copy the old file over the live one: it reads
@@ -65,6 +122,10 @@ func (e *RevertBlockedError) Error() string {
 // loader accepts it and the generation stays monotonic) and publishes that. The result is a
 // forward commit whose content equals the old generation — which is what makes a revert
 // observable as an ordinary publication, and what lets an operator revert the revert.
+//
+// One exception to "content equals": rules owned by policies that are monitor mode now are
+// dropped, because a stored generation can predate the monitor exclusion and restoring it
+// verbatim would re-apply monitor rules the next publish would refuse to carry.
 func (c *Compiler) RevertRuleset(ctx context.Context, generation uint64) (CompileResult, error) {
 	unlock, err := c.lock()
 	if err != nil {
@@ -88,6 +149,17 @@ func (c *Compiler) RevertRuleset(ctx context.Context, generation uint64) (Compil
 		return CompileResult{}, fmt.Errorf("ingest: decode generation %d: %w", generation, err)
 	}
 
+	// A stored generation can carry rules for policies that are monitor mode now: every
+	// generation published while monitor policies still compiled does. Republishing those
+	// verbatim would put monitor rules back on the wire, so they are dropped here — before
+	// the guard and the compile, so both see the set the revert would actually publish.
+	// The guard is over the filtered set for the same reason it exists at all: the revert
+	// must last past the next publish, and monitor policies contribute nothing to one.
+	rules, monitorDropped, err := c.dropMonitorRules(ctx, file.Set.Rules)
+	if err != nil {
+		return CompileResult{}, err
+	}
+
 	_, liveGen, err := c.live(ctx)
 	if err != nil {
 		return CompileResult{}, err
@@ -100,7 +172,7 @@ func (c *Compiler) RevertRuleset(ctx context.Context, generation uint64) (Compil
 	// next ordinary publish would compile from the policies that are active now and refuse if
 	// it would carry a rule this generation does not: that publish would re-apply exactly the
 	// rules the rollback removes, so the revert would last only until somebody published.
-	blocking, err := c.contradictingSources(ctx, file.Set.Rules)
+	blocking, err := c.contradictingSources(ctx, rules)
 	if err != nil {
 		return CompileResult{}, err
 	}
@@ -113,7 +185,7 @@ func (c *Compiler) RevertRuleset(ctx context.Context, generation uint64) (Compil
 		Generation: next,
 		Compiler:   c.compiler,
 		CompiledAt: c.now(),
-		Rules:      file.Set.Rules,
+		Rules:      rules,
 		Tags:       c.tags,
 	})
 	if err != nil {
@@ -125,12 +197,13 @@ func (c *Compiler) RevertRuleset(ctx context.Context, generation uint64) (Compil
 		return CompileResult{}, err
 	}
 	return CompileResult{
-		Generation:  written,
-		Rules:       len(set.Rules),
-		ContentHash: set.ContentHash,
-		Sources:     nil,
-		Refused:     "",
-		Unchanged:   false,
+		Generation:     written,
+		Rules:          len(set.Rules),
+		ContentHash:    set.ContentHash,
+		Sources:        nil,
+		Refused:        "",
+		Unchanged:      false,
+		MonitorDropped: monitorDropped,
 	}, nil
 }
 
@@ -164,8 +237,9 @@ func (c *Compiler) Generation(ctx context.Context, generation uint64) (Generatio
 	}, nil
 }
 
-// RulesAt returns the rules a published generation carries. A dry run compares them to the
-// live generation without publishing or touching the engine.
+// RulesAt returns the rules a published generation carries, as stored: no monitor
+// filtering, no compile-side exclusion. It is the generation's own record. A dry run that
+// must match what a revert would publish reads RevertRulesAt instead.
 func (c *Compiler) RulesAt(ctx context.Context, generation uint64) ([]policy.Rule, error) {
 	path := filepath.Join(c.dir, fmt.Sprintf("snapshot-%020d.json", generation))
 	body, err := os.ReadFile(path)
@@ -177,6 +251,23 @@ func (c *Compiler) RulesAt(ctx context.Context, generation uint64) ([]policy.Rul
 		return nil, err
 	}
 	return file.Set.Rules, nil
+}
+
+// RevertRulesAt returns the rules a revert to generation would publish now: the stored
+// rules minus those owned by policies that are monitor mode at read time. RevertRuleset
+// applies the same filter, so the dry-run diff and the published generation cannot disagree
+// about monitor rules. Not-found and decode failures are RulesAt's own errors, so callers
+// keep their existing mappings.
+func (c *Compiler) RevertRulesAt(ctx context.Context, generation uint64) ([]policy.Rule, error) {
+	rules, err := c.RulesAt(ctx, generation)
+	if err != nil {
+		return nil, err
+	}
+	kept, _, err := c.dropMonitorRules(ctx, rules)
+	if err != nil {
+		return nil, err
+	}
+	return kept, nil
 }
 
 // LatestGeneration reports the highest generation present in the snapshot directory that can

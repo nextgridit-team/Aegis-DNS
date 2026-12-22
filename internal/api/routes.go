@@ -44,7 +44,7 @@ type scopeCase struct {
 // ContractVersion is the baseline of the contract document that this surface implements. The
 // capability manifest reports it and the OpenAPI contract test asserts the document carries
 // the same value, so a stale spec fails the gate instead of misleading an agent.
-const ContractVersion = "1.0.74"
+const ContractVersion = "1.0.78"
 
 // routes is the surface every face calls. M4 adds no route here: it maps these service
 // methods onto MCP tools, and the capability manifest lists both sides.
@@ -147,6 +147,11 @@ func routes(s *Server) []route {
 		// one window, stated in the answer, with the blocked names that carry it.
 		{Method: "GET", Pattern: "/api/v1/stats", Scope: app.ScopeRead,
 			Summary: "Aggregate query traffic over a window: totals, blocked, top blocked names, dropped", Handler: s.handleStats},
+		// Domain clients answers the incident question Stats cannot (contract 1.0.76):
+		// not "how much" but "who" — the clients that contacted one domain, and how much
+		// of their traffic to it was allowed versus blocked.
+		{Method: "GET", Pattern: "/api/v1/domains/{domain}/clients", Scope: app.ScopeRead,
+			Summary: "List the clients that contacted a domain in a window, newest activity first", Handler: s.handleDomainClients},
 
 		// Events. The stream is a read: the backlog is app.Events.ListEvents and the live
 		// tail is app.Events.Subscribe, both scope-checked in the service layer (D70).
