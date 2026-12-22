@@ -71,18 +71,9 @@ func (d *Beacon) rotation(r Record, name, domain string) (Candidate, bool) {
 	if len(names) < rotationSites || len(names) > rotationNames || !severalSites(names) {
 		return Candidate{}, false
 	}
-	beats, together := log.beats(names)
-	if len(beats) <= d.cfg.MinSamples || 100*together > rotationTogetherPercent*len(beats) {
+	beat, ok := d.sharedSchedule(log, names)
+	if !ok || d.anyRegular(r.ClientID, names) {
 		return Candidate{}, false
-	}
-	fit := fitSchedule(beats)
-	duration := time.Duration(beats[len(beats)-1] - beats[0])
-	if fit.percent < d.rotationPercent() || duration < d.cfg.MinDuration || d.anyRegular(r.ClientID, names) {
-		return Candidate{}, false
-	}
-	beat := beatMeasure{
-		samples: len(beats) - 1, usual: fit.usual, regularPercent: fit.percent, jitter: fit.jitter,
-		since: beats[0], last: beats[len(beats)-1], duration: duration,
 	}
 	c := d.candidate(r, "", beat, d.allNew(names))
 	i := slices.IndexFunc(c.Evidence, func(e Evidence) bool { return e.Metric == "regular_percent" })
@@ -90,6 +81,22 @@ func (d *Beacon) rotation(r Record, name, domain string) (Candidate, bool) {
 	c.Evidence = append(c.Evidence, Evidence{
 		Metric: "rotating_names", Value: float64(len(names)), Threshold: rotationSites, Comparator: ">=", Examples: quoteNames(names)})
 	return c, true
+}
+
+// sharedSchedule measures the contacts with all the names together and reports whether they keep
+// a schedule, one name at a time.
+func (d *Beacon) sharedSchedule(log *ownLog, names []rotatingName) (beatMeasure, bool) {
+	beats, together := log.beats(names)
+	if len(beats) <= d.cfg.MinSamples || 100*together > rotationTogetherPercent*len(beats) {
+		return beatMeasure{}, false
+	}
+	fit := fitSchedule(beats)
+	first, last := beats[0], beats[len(beats)-1]
+	beat := beatMeasure{
+		samples: len(beats) - 1, usual: fit.usual, regularPercent: fit.percent, jitter: fit.jitter,
+		since: first, last: last, duration: time.Duration(last - first),
+	}
+	return beat, fit.percent >= d.rotationPercent() && beat.duration >= d.cfg.MinDuration
 }
 
 // rotationPercent is the share of intervals a rotation must fit.
