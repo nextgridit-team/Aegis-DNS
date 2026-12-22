@@ -5,7 +5,7 @@ read, what they keep, and what a finding is. It is the shared shape several plan
 detectors are written against; the issues that follow it implement one detector at a time.
 The runtime this document designs — bounded passes over the query log behind a durable
 cursor, with the bounded state and the restart replay — has shipped; the
-subdomain entropy, DGA-like name and beaconing detectors have shipped too. The other detectors, the finding model and the
+subdomain entropy, DGA-like name, beaconing and subdomain breadth detectors have shipped too. The other detectors, the finding model and the
 surfaces below have not.
 
 Two boundaries hold the whole design; every section below rests on one of them:
@@ -491,18 +491,22 @@ which names of one registrable domain a client uses regularly.
 
 ### Subdomain breadth (`breadth.parent_labels`)
 
-Measures, per client and parent domain: distinct labels queried beneath the
-parent in a window, against the parent's own baseline across the deployment.
-The finding's `domain` is the parent domain. State: capped label sets per parent,
-with saturation reporting.
+Measures, per client and parent domain: distinct readable host names asked for directly
+beneath the parent in a window, against the broadest other client under the same parent. The
+finding's `domain` is the parent domain. State: a capped set of names per (client, parent),
+and per parent a capped history of which client asked for a name first and the breadth of the
+broadest few clients.
 
-- *Wildcard-DNS services* (tenant subdomains on shared platforms, object stores,
-  git forges) legitimately carry enormous label breadth. The deployment-wide
-  baseline is the whole defence: breadth that is ordinary for the parent, because
-  every client shows it, is that platform's shape; the finding is a client whose
-  breadth under a parent exceeds the deployment's own norm for that parent.
-- *Certificate and monitoring tooling* that walks many names does so briefly;
-  the window requires sustained breadth, not one sweep.
+- *Shared platforms and company hosts*: a name another client asks for does not count, and
+  neither does one the client returns to twice. A client must be twice as broad as any other,
+  so a platform where everyone meets many names does not raise.
+- *Numbered hosts* (tile servers, shards, farms) are one name once the number is removed. A
+  walk over numbers is missed for the same reason.
+- *Generated labels* belong to subdomain entropy: a set whose text reads as generated on
+  average does not raise here.
+- *Monitoring, inventory and audit tooling* that sweeps readable names once, and a person who
+  opens many tenants of one platform, can still raise. Nothing in the query log separates one
+  sweep from a walk, so severity stays low unless most of the names do not exist.
 
 ### Query frequency (`frequency.client_rate`)
 

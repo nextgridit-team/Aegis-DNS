@@ -50,6 +50,17 @@ domains, together keep a schedule. The finding has an empty domain and quotes th
 checks several sites in turn looks the same and can be named. The detector's version is now `2`; no
 flag changed, and findings about single names are as before.
 
+## 2026-12-22 — a detector for subdomain breadth (this tree; in no published image)
+
+**Before:** a client walking a list of likely host names under one domain raised nothing.
+
+**Now:** `breadth.parent_labels` is registered and on by default. It raises when one client asks for
+many readable host names under one parent, at least twice as many as any other client. Names other
+clients use, and names the client keeps returning to, do not count. Severity is low, or medium when
+at least half of the names do not exist; it is never high. Three `-detection-breadth-*` flags tune it
+or switch it off. It blocks nothing, and its candidates are counted but not stored yet.
+`docs/runbooks/detection.md` says what ordinary traffic it can still name.
+
 ## 2026-12-22 — subdomain entropy tells hash lookups and workload names apart (this tree; in no published image)
 
 **Before:** `entropy.subdomain_labels` named nearly every client that used a hash blocklist or
