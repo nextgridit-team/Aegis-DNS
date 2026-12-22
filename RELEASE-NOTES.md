@@ -26,19 +26,34 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.87` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| REST and MCP contract | `1.0.88` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
 | store schema | head `15` | `ls internal/storage/migrations \| tail -1` prints `00015_findings.sql`; a running instance reports `"store_migrated":"ok: schema 15"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.87
+1.0.88
 $ ls internal/storage/migrations | tail -1
 00015_findings.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
     ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
+
+## 2026-12-22 — detectors store what they find (this tree; in no published image)
+
+**Before:** the status read counted what the detectors raised, and nothing said about whom. The findings
+table and its routes existed but nothing wrote to them.
+
+**Now:** each pass stores its findings, readable with `GET /api/v1/findings` and MCP `findings.list`. There is
+one per detector, client and domain; repeats update it, and it closes itself after 24 hours without a repeat
+(`-detection-quiet-close`). An evidence entry may quote up to three `examples`, and `coverage` is `partial`
+when recorded queries were lost inside the window. A finding blocks nothing. Expect findings about ordinary
+traffic too, mostly at low severity; `docs/runbooks/detection.md` says which. The contract is `1.0.88`: it adds
+`examples` to a finding's evidence and `quiet_close` to the detection settings in the status read. No migration.
+
+**What you must do:** nothing, unless you set `-detection-finding-window` below 24 hours. The process now refuses
+to start with a finding window shorter than the quiet-close interval; lower both.
 
 ## 2026-12-22 — the beaconing detector follows a schedule over several names (this tree; in no published image)
 

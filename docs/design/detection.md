@@ -5,8 +5,9 @@ read, what they keep, and what a finding is. It is the shared shape several plan
 detectors are written against; the issues that follow it implement one detector at a time.
 The runtime this document designs — bounded passes over the query log behind a durable
 cursor, with the bounded state and the restart replay — has shipped; the
-subdomain entropy, DGA-like name, beaconing and subdomain breadth detectors have shipped too. The other detectors, the finding model and the
-surfaces below have not.
+subdomain entropy, DGA-like name, beaconing and subdomain breadth detectors, the finding model with its
+merge, and the findings routes and tools have shipped too. The other detectors, the detector list, and the
+`finding.raised` and `finding.updated` events have not, and a finding that closes itself emits no event yet.
 
 Two boundaries hold the whole design; every section below rests on one of them:
 
@@ -101,7 +102,7 @@ that matches an existing finding in state `open` or `acknowledged`:
 - `occurrences` increments once per pass that merged;
 - `severity` becomes the maximum seen across merged occurrences, so an operator who
   arrives late still sees how bad it got, while `evidence` carries the latest
-  measurements;
+  measurements, and `confidence`, `coverage`, `window_seconds` and `detector_version` go with it;
 - no new row, no new `id`, and no `finding.raised` event — the repeat is an update.
 
 When the behaviour stops for longer than the quiet-close interval, the finding closes
@@ -289,8 +290,8 @@ retention settings' pattern:
 Of these, the runtime merge shipped `-detection-enabled`, `-detection-interval`,
 `-detection-batch`, `-detection-max-clients`, `-detection-max-domains` and
 `-detection-warmup-rows` — the warm-up replay's row bound, which the table above left
-implicit. `-detection-quiet-close` and `-detection-finding-window` govern findings and land
-with that work. `docs/runbooks/detection.md` is the operator runbook for what shipped.
+implicit. `-detection-finding-window` came with the findings store and `-detection-quiet-close`
+with the merge. `docs/runbooks/detection.md` is the operator runbook for what shipped.
 
 Per-detector thresholds and enable switches are flags of the same shape
 (`-detection-tunnel-label-shape-enabled` and so on), defaulted per detector in the

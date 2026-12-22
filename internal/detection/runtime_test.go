@@ -72,7 +72,7 @@ func (d *stubDetector) Observe(batch []Record, _ time.Time) []Candidate {
 		if rec.Name == "flagged.example.com" {
 			out = append(out, Candidate{
 				ClientID: rec.ClientID, ClientTag: rec.ClientTag, Domain: rec.Name,
-				FirstSeen: rec.At, LastSeen: rec.At,
+				WindowSeconds: 3600, FirstSeen: rec.At, LastSeen: rec.At,
 				Severity: "low", Confidence: "low",
 				Evidence: []Evidence{{Metric: "count", Value: 1, Threshold: 1, Comparator: ">="}},
 			})
@@ -95,21 +95,26 @@ func (d *stubDetector) observedCount() int {
 	return len(d.observed)
 }
 
-// recordingCollector collects candidates for assertions.
-type recordingCollector struct {
+// recordingFindings keeps what each pass committed and passes it on to the store, so the cursor
+// moves as it does in production.
+type recordingFindings struct {
+	store  *storage.Store
 	mu     sync.Mutex
-	got    []Candidate
+	got    []storage.FindingRow
 	errors int
 }
 
-func (c *recordingCollector) Collect(_ context.Context, candidates []Candidate) error {
+func (c *recordingFindings) CommitFindingPass(ctx context.Context, p storage.FindingPass) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.errors > 0 {
 		c.errors--
-		return fmt.Errorf("collect failed on purpose")
+		return fmt.Errorf("commit failed on purpose")
 	}
-	c.got = append(c.got, candidates...)
+	if err := c.store.CommitFindingPass(ctx, p); err != nil {
+		return err
+	}
+	c.got = append(c.got, p.Raised...)
 	return nil
 }
 
@@ -227,14 +232,14 @@ func TestPassStampsTheDetectorNameOnCandidates(t *testing.T) {
 	seedRows(t, store, now, []string{"c1"}, "flagged.example.com")
 
 	det := newStubDetector("tunnel.test", time.Hour, 100)
-	col := &recordingCollector{}
+	col := &recordingFindings{store: store}
 	rt := newRuntime(store, []Detector{det}, DefaultConfig(), &now)
-	rt.Collector = col
+	rt.Findings = col
 	if err := rt.Tick(ctx); err != nil {
 		t.Fatalf("tick: %v", err)
 	}
 	if len(col.got) != 1 {
-		t.Fatalf("collector got %d candidates, want 1", len(col.got))
+		t.Fatalf("the store got %d candidates, want 1", len(col.got))
 	}
 	if col.got[0].Detector != "tunnel.test" {
 		t.Fatalf("candidate detector = %q, want tunnel.test", col.got[0].Detector)
@@ -244,20 +249,20 @@ func TestPassStampsTheDetectorNameOnCandidates(t *testing.T) {
 	}
 }
 
-// TestCollectorFailureLeavesTheCursorAlone pins the commit order: a pass whose
-// collector fails must not advance, so the rows are retried rather than lost.
-func TestCollectorFailureLeavesTheCursorAlone(t *testing.T) {
+// TestAFailedCommitLeavesTheCursorAlone pins the commit order: a pass whose
+// commit fails must not advance, so the rows are retried rather than lost.
+func TestAFailedCommitLeavesTheCursorAlone(t *testing.T) {
 	store := openDetectionStore(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
 	seedRows(t, store, now, []string{"c1"}, "flagged.example.com")
 
 	det := newStubDetector("tunnel.test", time.Hour, 100)
-	col := &recordingCollector{errors: 1}
+	col := &recordingFindings{store: store, errors: 1}
 	rt := newRuntime(store, []Detector{det}, DefaultConfig(), &now)
-	rt.Collector = col
+	rt.Findings = col
 	if err := rt.Tick(ctx); err == nil {
-		t.Fatal("a failing collector must fail the pass")
+		t.Fatal("a failing commit must fail the pass")
 	}
 	got, err := store.DetectionCursor(ctx)
 	if err != nil {
@@ -271,7 +276,7 @@ func TestCollectorFailureLeavesTheCursorAlone(t *testing.T) {
 		t.Fatalf("retry tick: %v", err)
 	}
 	if len(col.got) != 1 {
-		t.Fatalf("collector got %d candidates after retry, want 1", len(col.got))
+		t.Fatalf("the store got %d candidates after retry, want 1", len(col.got))
 	}
 }
 
@@ -285,22 +290,22 @@ func TestWarmUpReplayRebuildsStateWithoutRefiringFindings(t *testing.T) {
 	now := time.Now().UTC()
 	seedRows(t, store, now, []string{"c1", "c2", "c3"}, "flagged.example.com")
 
-	// A first runtime processes everything; its collector saw three candidates.
+	// A first runtime processes everything; it stored three candidates.
 	first := newRuntime(store, []Detector{newStubDetector("tunnel.test", time.Hour, 100)}, DefaultConfig(), &now)
-	colA := &recordingCollector{}
-	first.Collector = colA
+	colA := &recordingFindings{store: store}
+	first.Findings = colA
 	if err := first.Tick(ctx); err != nil {
 		t.Fatalf("first runtime tick: %v", err)
 	}
 	if len(colA.got) != 3 {
-		t.Fatalf("first collector saw %d candidates, want 3", len(colA.got))
+		t.Fatalf("the first runtime stored %d candidates, want 3", len(colA.got))
 	}
 
 	// A restart: a new runtime over the same store, cold in-memory state.
 	det := newStubDetector("tunnel.test", time.Hour, 100)
 	restart := newRuntime(store, []Detector{det}, DefaultConfig(), &now)
-	colB := &recordingCollector{}
-	restart.Collector = colB
+	colB := &recordingFindings{store: store}
+	restart.Findings = colB
 	cursor, err := store.DetectionCursor(ctx)
 	if err != nil {
 		t.Fatalf("cursor read: %v", err)
@@ -314,7 +319,7 @@ func TestWarmUpReplayRebuildsStateWithoutRefiringFindings(t *testing.T) {
 	}
 	// ...but collected none of their findings again.
 	if len(colB.got) != 0 {
-		t.Fatalf("restart collector saw %d replayed candidates, want 0: a replay that re-fired findings would double every finding on every restart", len(colB.got))
+		t.Fatalf("the restart stored %d replayed candidates, want 0: a replay that re-fired findings would double every finding on every restart", len(colB.got))
 	}
 
 	// The first pass after the restart feeds only rows past the cursor.
@@ -326,7 +331,7 @@ func TestWarmUpReplayRebuildsStateWithoutRefiringFindings(t *testing.T) {
 		t.Fatalf("detector observed %d rows total after the restart pass, want 4: the replay plus exactly the new row", got)
 	}
 	if len(colB.got) != 1 {
-		t.Fatalf("restart collector saw %d candidates, want 1: only the new row's finding", len(colB.got))
+		t.Fatalf("the restart stored %d candidates, want 1: only the new row's finding", len(colB.got))
 	}
 	if colB.got[0].ClientID != "c9" {
 		t.Fatalf("restarted candidate came from %q, want c9", colB.got[0].ClientID)
@@ -429,9 +434,9 @@ func TestPanickingDetectorIsIsolated(t *testing.T) {
 	broken := newStubDetector("broken.test", time.Hour, 100)
 	broken.panics = true
 	healthy := newStubDetector("tunnel.test", time.Hour, 100)
-	col := &recordingCollector{}
+	col := &recordingFindings{store: store}
 	rt := newRuntime(store, []Detector{broken, healthy}, DefaultConfig(), &now)
-	rt.Collector = col
+	rt.Findings = col
 
 	if err := rt.Tick(ctx); err != nil {
 		t.Fatalf("a panicking detector must not fail the pass: %v", err)
@@ -440,7 +445,7 @@ func TestPanickingDetectorIsIsolated(t *testing.T) {
 		t.Fatalf("healthy detector observed %d records, want 2: one detector's fault must not stop the others", got)
 	}
 	if len(col.got) != 2 {
-		t.Fatalf("collector got %d candidates, want 2: the healthy detector's findings still flow", len(col.got))
+		t.Fatalf("the store got %d candidates, want 2: the healthy detector's findings still flow", len(col.got))
 	}
 	s := rt.Status()
 	if s.Detectors[0].Name != "broken.test" || s.Detectors[0].Faults != 1 || s.Detectors[0].LastFault == "" {
