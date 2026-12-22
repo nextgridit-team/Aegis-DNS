@@ -264,25 +264,32 @@ func (d *Breadth) host(r Record, label, stem, parent string) (Candidate, bool) {
 	bit := uint64(1) << (n % 64)
 	switch {
 	case !numbered:
-		d.record(r, label, parent, norm, set, seenHost{hash: family})
+		d.record(r, label, place{parent, norm, set}, seenHost{hash: family})
 	case r.Rcode == rcodeNXDomain:
 		// A number that existed before stays in the set of its name, because its bit may stand for
 		// another number too. A host removed during a walk can so count twice.
-		d.record(r, label, parent, norm, set, seenHost{hash: own, family: family})
+		d.record(r, label, place{parent, norm, set}, seenHost{hash: own, family: family})
 	default:
 		if absent := set.find(own); absent != nil {
 			absent.missing = false
 		}
-		whole := d.record(r, label, parent, norm, set, seenHost{hash: family})
+		whole := d.record(r, label, place{parent, norm, set}, seenHost{hash: family})
 		whole.numbers = whole.numbers.at(r.At, d.cfg.Window)
 		whole.numbers.now |= bit
 	}
 	return d.measure(r, parent, norm, set)
 }
 
+// place is where a lookup is recorded: the parent, and what is known below it.
+type place struct {
+	parent string
+	norm   *parentNorm
+	set    *hostSet
+}
+
 // record notes one lookup of a name, given by its hash and family, and returns its entry.
-func (d *Breadth) record(r Record, label, parent string, norm *parentNorm, set *hostSet, host seenHost) *seenHost {
-	shared := d.sharedHost(norm, r.ClientID, parent, host.hash)
+func (d *Breadth) record(r Record, label string, p place, host seenHost) *seenHost {
+	set, shared := p.set, d.sharedHost(p.norm, r.ClientID, p.parent, host.hash)
 	if known := set.find(host.hash); known != nil {
 		known.seen(r, shared)
 		return known

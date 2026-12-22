@@ -154,9 +154,7 @@ func TestAWalkOverNumbersRaisesAndExplainsItself(t *testing.T) {
 // without it.
 func TestNumbersThatRaise(t *testing.T) {
 	pairs := numberedHosts("c1", "srv%d", 20, oneIn(2))
-	for i := range pairs {
-		pairs = append(pairs, pairs[i])
-	}
+	pairs = append(pairs, pairs...)
 	for name, batch := range map[string][]Record{
 		"none exist":             numberedHosts("c1", "srv%d", 20, oneIn(1)),
 		"a quarter missing":      numberedHosts("c1", "srv%d", 40, oneIn(4)),
