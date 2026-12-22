@@ -39,6 +39,28 @@ $ ls internal/storage/migrations | tail -1
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
 
+## 2026-12-22 — a labelled corpus scores the detectors that do not exist yet (this tree; in no published image)
+
+**Before:** the detector runtime shipped wired and observable, with no detector registered, and
+the issues that would add the first detectors were queued behind it. Nothing could say whether
+a threshold was better than another one: tuning a detector would have been guesswork, and a
+reviewer comparing two versions of a detector would have been comparing opinions.
+
+**Now:** `test/detection` holds a repeatable evaluation harness. A seeded generator builds a
+labelled synthetic corpus — six attack behaviours (tunnelling, DGA-like names, fixed-interval
+beaconing, abnormal frequency, subdomain breadth, new-destination bursts) and eight benign
+look-alikes chosen because they share a shape with an attack (CDN and cloud names, telemetry,
+software updates, mail authentication and blocklist lookups, reverse DNS, service discovery,
+internationalized names, plain browsing) — split deterministically into a tuning set and a
+held-out set, both containing every behaviour. One command, `go run ./test/detection/cmd/eval`,
+feeds each split through every registered detector and prints true and false positives per
+detector, counted per client, with `--json` for machine reading. It runs in a fraction of a
+second and needs no network. The registry is empty today — the harness ships ahead of its first
+tenant, and a detector registers itself in the same change that adds it. The README states what
+a synthetic score does not prove: it ranks detectors against a fixed corpus, it is not a field
+detection rate, it cannot catch agreement with the generator itself, and the benign set is a
+floor.
+
 ## 2026-12-22 — the query log records which client asked (this tree; in no published image)
 
 **Before:** a recorded query carried a client tag but never a client id. The wire record had
