@@ -107,8 +107,8 @@ func TestMigrateReachesHead(t *testing.T) {
 	if err := s.DB().QueryRow(`SELECT MAX(version_id) FROM goose_db_version`).Scan(&head); err != nil {
 		t.Fatalf("read version: %v", err)
 	}
-	if head != 13 {
-		t.Fatalf("schema version %d, want 13 (init + sync conditions + management + idempotency + idempotency claim + approvals + expiry sweep + expiry announced + retention + webhooks + detection + findings)", head)
+	if head != 14 {
+		t.Fatalf("schema version %d, want 14 (init + sync conditions + management + idempotency + idempotency claim + approvals + expiry sweep + expiry announced + retention + webhooks + detection + findings + policy networks)", head)
 	}
 	var applied int
 	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM goose_db_version WHERE version_id = 2`).Scan(&applied); err != nil {

@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/netip"
 	"strconv"
 	"time"
 
@@ -61,7 +62,13 @@ type Request struct {
 	// about. It is empty for an unscoped question. Without it a scoped policy can only be
 	// probed as though it applied to no client, which is exactly the answer "allow".
 	ClientTag string `json:"client_tag,omitempty"`
-	Digest    string `json:"digest"`
+	// SourceAddr is the source address a probe asks from, spelled as one address
+	// (not a prefix). It is empty for a question with no address, which is the
+	// question an unbound or replayed source asks; a network-scoped rule does not
+	// admit it, so a rule scoped to a prefix must be probed with an address
+	// inside that prefix or the probe will report it as absent.
+	SourceAddr string `json:"source_addr,omitempty"`
+	Digest     string `json:"digest"`
 }
 
 // Probe is one pattern's observed verdict, field for field the engine's own result.
@@ -97,10 +104,12 @@ type Response struct {
 }
 
 // digest is the identity of the question: a hash over the request's id, its deadline, the action it
-// expects, its patterns in order, and the client tag the question is asked for. Length prefixes
-// separate the fields, so no pattern can spell its way into another field's position; the deadline
-// is hashed as UTC nanoseconds so the same instant hashes the same in both processes whatever
-// location the decoded time carries.
+// expects, its patterns in order, the client tag the question is asked for, and the source address
+// it is asked from. The source is hashed as the address it names, not the spelling the
+// sender used, so a 4-in-6 spelling and its IPv4 spelling are one question rather
+// than two. Length prefixes separate the fields, so no pattern can spell its way into
+// another field's position; the deadline is hashed as UTC nanoseconds so the same instant hashes
+// the same in both processes whatever location the decoded time carries.
 func (r Request) digest() string {
 	h := sha256.New()
 	// A hash.Hash's writes cannot fail; the record's bound is enforced by encode, and the digest is
@@ -115,6 +124,11 @@ func (r Request) digest() string {
 		digestField(h, p)
 	}
 	digestField(h, r.ClientTag)
+	source := r.SourceAddr
+	if a, err := parseSource(r.SourceAddr); err == nil && a.IsValid() {
+		source = a.String()
+	}
+	digestField(h, source)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -195,6 +209,13 @@ func decodeRequest(buf []byte) (Request, error) {
 	if err := json.Unmarshal(trimSpace(buf), &r); err != nil {
 		return Request{}, fmt.Errorf("verify: request is not a record this build can read: %w", err)
 	}
+	// The source is read into the address it names, so the record's spelling
+	// becomes the question's spelling: a 4-in-6 sender and an IPv4 sender ask the
+	// same thing and get the same digest. An unparseable field is left for
+	// validate() to refuse with the reason.
+	if a, err := parseSource(r.SourceAddr); err == nil && a.IsValid() {
+		r.SourceAddr = a.String()
+	}
 	if r.Digest != "" && r.Digest != r.digest() {
 		// A request whose digest does not describe its own contents was garbled in flight or
 		// assembled by something that does not speak this protocol. Answering it would echo an
@@ -222,7 +243,30 @@ func (r Request) validate() error {
 	if _, err := parseAction(r.Expected); err != nil {
 		return err
 	}
+	if _, err := parseSource(r.SourceAddr); err != nil {
+		return err
+	}
 	return nil
+}
+
+// parseSource reads the request's source address. An empty string is the valid
+// "no address" question and yields the zero Addr; anything else must parse as
+// exactly one address, with no zone — a probe asks "what would the engine answer
+// this source", and a source with a zone is not a question the data plane can
+// be asked. The address is unmapped so a 4-in-6 spelling of an IPv4 address
+// asks the same question the packet path asks, not a family-mismatched one.
+func parseSource(s string) (netip.Addr, error) {
+	if s == "" {
+		return netip.Addr{}, nil
+	}
+	a, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("verify: source_addr %q is not one address", s)
+	}
+	if a.Zone() != "" {
+		return netip.Addr{}, fmt.Errorf("verify: source_addr %q carries a zone, which the data plane never resolves", s)
+	}
+	return a.Unmap(), nil
 }
 
 func decodeResponse(buf []byte) (Response, error) {

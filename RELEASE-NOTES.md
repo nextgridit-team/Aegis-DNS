@@ -26,15 +26,15 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.83` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
-| store schema | head `13` | `ls internal/storage/migrations \| tail -1` prints `00013_findings.sql`; a running instance reports `"store_migrated":"ok: schema 13"` |
+| REST and MCP contract | `1.0.84` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| store schema | head `14` | `ls internal/storage/migrations \| tail -1` prints `00014_policy_networks.sql`; a running instance reports `"store_migrated":"ok: schema 14"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.83
+1.0.84
 $ ls internal/storage/migrations | tail -1
-00013_findings.sql
+00014_policy_networks.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
     ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
@@ -162,6 +162,45 @@ The first test is the receiver's own recipe executed against a live server: the 
 boots an endpoint, receives a signed request, and verifies the signature exactly as a receiver
 must. The second proves the event consumer walks the whole subscription listing — a matching
 subscription past the first page of the scan still gets its delivery.
+
+## 2026-12-22 — policies can be scoped by source network, and older readers refuse instead of widening (this tree; in no published image)
+
+**Before:** a policy could be scoped by client tag but not by source address. A rule intended for
+one subnet — "block telemetry from the lab range" — had no spelling: it applied to every client,
+and nothing in the preview, the policy test or the rule diff could see the difference. A snapshot
+reader built before network scope existed would have read a scoped rule and applied it to everyone.
+
+**Now:** a policy and each rule can carry `networks`, a list of CIDR prefixes. A query sees the rule
+only when it comes from a source address inside one of them; the policy's networks intersect with
+each rule's own, the same composition client scope uses. Scope is content: it is canonicalised
+(masked, sorted, deduplicated) when the rules are compiled, it is part of the rule's identity and
+content hash, and it survives preview, test, update, revert and diff. The resolver evaluates the
+scope from the client's source address — 284.6 ns per lookup in the benchmark below — and the
+policy test probes a network-scoped rule from inside its scope, naming the source it probed.
+The impact preview replays recorded queries from the source addresses the client's bindings
+produce, so a network-scoped rule matches only traffic that could have come from inside the
+scope; a client with no resolvable source is replayed with no address, which such a rule does
+not admit — never a guessed network. The snapshot writer emits format version 3 unconditionally, so every generation this
+build publishes — scoped or not — is refused by a pre-network-scope build: after a rollback,
+the older build keeps serving the last generation it can read, rather than mis-scoping a rule
+from a file it cannot parse.
+
+```
+$ go test -count=1 -run 'TestNetworkScopedRuleFiresBySource' ./internal/dns -v
+=== RUN   TestNetworkScopedRuleFiresBySource
+--- PASS: TestNetworkScopedRuleFiresBySource (0.00s)
+PASS
+ok  	github.com/nextgridit-team/aegis-dns/internal/dns	0.006s
+$ go test -count=1 -bench BenchmarkEvaluateNetworkScope -benchtime 2s -run xxx ./internal/policy
+BenchmarkEvaluateNetworkScope-32   	7952509	    284.6 ns/op	    208 B/op	    1 allocs/op
+```
+
+The store carries a policy's own network scope in a new `networks` column (migration
+`00014_policy_networks.sql`, schema head 14); a rule's own scope lives inside its JSON with the
+rest of its content. The verify wire between the policy test and the resolver gained a
+`source_addr`, hashed into the probe digest as the address it names, so an IPv4-mapped spelling
+and the plain IPv4 form are one question. Contract 1.0.84: the policy schemas gained `networks`
+and the policy-test description says how a scoped probe is placed.
 
 ## 2026-12-22 — which clients contacted a domain (this tree; in no published image)
 

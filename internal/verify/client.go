@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sync"
@@ -157,13 +158,16 @@ func (c *Client) Dropped() uint64 { return c.dropped.Load() }
 
 // Verify asks the live rule table to probe each pattern against expected.
 func (c *Client) Verify(ctx context.Context, patterns []string, expected policy.Action) ([]dns.Verification, error) {
-	return c.VerifyFor(ctx, patterns, expected, "")
+	return c.VerifyFor(ctx, patterns, expected, "", netip.Addr{})
 }
 
-// VerifyFor asks the question the data plane would answer for a source carrying clientTag. An
-// empty tag is the unscoped question Verify asks. The tag travels in the request (and its
-// digest), so the resolver evaluates with the same MatchInput a query from that source gets.
-func (c *Client) VerifyFor(ctx context.Context, patterns []string, expected policy.Action, clientTag string) ([]dns.Verification, error) {
+// VerifyFor asks the question the data plane would answer for a source carrying
+// clientTag at source. An empty tag is the unscoped question Verify asks; a zero
+// source is the question a source whose address is unknown asks, which a
+// network-scoped rule does not admit. Both travel in the request (and its
+// digest), so the resolver evaluates with the same MatchInput a query from that
+// source at that address gets.
+func (c *Client) VerifyFor(ctx context.Context, patterns []string, expected policy.Action, clientTag string, source netip.Addr) ([]dns.Verification, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -173,12 +177,36 @@ func (c *Client) VerifyFor(ctx context.Context, patterns []string, expected poli
 	}
 	id := fmt.Sprintf("%x-%d", time.Now().UnixNano(), c.seq.Add(1))
 	req := Request{ID: id, Deadline: deadline, Patterns: patterns, Expected: actionToken(expected), ClientTag: clientTag}
-	buf, err := encodeRequest(&req)
+	if source.IsValid() {
+		// The unmapped spelling is what the wire carries so both families of a
+		// dual-stack resolver ask one question: the server parses and unmaps
+		// again, so a mapped spelling still lands as its v4 self.
+		req.SourceAddr = source.Unmap().String()
+	}
+	buf, err := c.encodeFor(&req)
+	if err != nil {
+		return nil, err
+	}
+	return c.exchange(&req, buf, deadline)
+}
+
+// encodeFor returns the wire form of one request. A request too large for the
+// datagram is one that could not be asked: it counts under Failed with the
+// fault that says why.
+func (c *Client) encodeFor(req *Request) ([]byte, error) {
+	buf, err := encodeRequest(req)
 	if err != nil {
 		c.failed.Add(1)
 		return nil, &Error{Fault: FaultOversized, Path: c.path, Err: err}
 	}
+	return buf, nil
+}
 
+// exchange sends one encoded request and waits for the observation that answers
+// it. The whole exchange holds the client's lock: two questions must never
+// interleave on one socket, or the answer to one could be read as the answer to
+// the other.
+func (c *Client) exchange(req *Request, buf []byte, deadline time.Time) ([]dns.Verification, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -194,26 +222,41 @@ func (c *Client) VerifyFor(ctx context.Context, patterns []string, expected poli
 	// ever attributed to a question that was not asked.
 	want := req.digest()
 
+	if err := c.write(buf, deadline); err != nil {
+		return nil, err
+	}
+	return c.await(req, want, deadline)
+}
+
+// write sends the request, reporting an engine that cannot be reached the
+// operator's way.
+func (c *Client) write(buf []byte, deadline time.Time) error {
 	if c.conn == nil {
 		c.failed.Add(1)
 		c.note("verification request not sent", c.bindErr)
-		return nil, &Error{Fault: FaultUnreachable, Path: c.path, Err: c.bindErr}
+		return &Error{Fault: FaultUnreachable, Path: c.path, Err: c.bindErr}
 	}
 	if err := c.conn.SetWriteDeadline(deadline); err != nil {
 		c.failed.Add(1)
-		return nil, &Error{Fault: FaultUnreachable, Path: c.path, Err: err}
+		return &Error{Fault: FaultUnreachable, Path: c.path, Err: err}
 	}
 	if _, err := c.conn.WriteToUnix(buf, &net.UnixAddr{Name: c.path, Net: "unixgram"}); err != nil {
 		c.failed.Add(1)
 		c.note("verification request not sent", err)
-		return nil, &Error{Fault: faultFor(err), Path: c.path, Err: err}
+		return &Error{Fault: faultFor(err), Path: c.path, Err: err}
 	}
+	return nil
+}
 
+// await reads answers until one becomes this request's observation or the
+// deadline passes.
+//
+// unusable counts the answers that arrived for this request and could not be read as its
+// observation. It is what makes the two counters exclusive: once anything arrived, the
+// outcome of this request is "answers arrived and were unusable" (Dropped, counted per
+// answer) and never also "nothing was reachable" (Failed).
+func (c *Client) await(req *Request, want string, deadline time.Time) ([]dns.Verification, error) {
 	runt := make([]byte, MaxRecord+1)
-	// unusable counts the answers that arrived for this request and could not be read as its
-	// observation. It is what makes the two counters exclusive: once anything arrived, the
-	// outcome of this request is "answers arrived and were unusable" (Dropped, counted per
-	// answer) and never also "nothing was reachable" (Failed).
 	unusable := 0
 	for {
 		// The read deadline is re-set each pass, so a stream of stale answers cannot hold the
@@ -228,68 +271,86 @@ func (c *Client) VerifyFor(ctx context.Context, patterns []string, expected poli
 		}
 		n, _, _, _, err := c.conn.ReadMsgUnix(runt, nil)
 		if err != nil {
-			if unusable > 0 {
-				// No counter moves here: each unusable answer was already counted as dropped.
-				c.note("verification answer not received", err)
-				return nil, &Error{Fault: FaultMalformed, Path: c.path, Err: fmt.Errorf(
-					"%d answer(s) arrived for this request and none was usable: %w", unusable, err)}
-			}
-			c.failed.Add(1)
-			fault := faultFor(err)
-			if isTimeout(err) {
-				fault = FaultTimeout
-			}
-			c.note("verification answer not received", err)
-			return nil, &Error{Fault: fault, Path: c.path, Err: err}
+			return nil, c.readFailed(unusable, err)
 		}
-		if n > MaxRecord {
-			c.dropped.Add(1)
-			unusable++
-			continue
+		out, done, err := c.observe(req, want, runt, n, unusable)
+		if done {
+			return out, err
 		}
-		resp, err := decodeResponse(runt[:n])
-		if err != nil {
-			c.dropped.Add(1)
-			unusable++
-			continue
-		}
-		if resp.ID != id || resp.Digest != want {
-			// An answer to a probe that is no longer waiting, or one that does not echo what this
-			// request asked: it is not this call's observation, and reading it as one would
-			// attribute one probe's evidence to another.
-			c.dropped.Add(1)
-			unusable++
-			continue
-		}
-		if resp.Error != "" {
-			// The engine answered that it could not serve the request. That is a request with
-			// no observation, so it counts under Failed - unless answers for it already arrived
-			// and were dropped, in which case this request is already filed as dropped and one
-			// probe must not be two facts.
-			if unusable == 0 {
-				c.failed.Add(1)
-			}
-			return nil, &Error{Fault: FaultRefused, Path: c.path, Err: fmt.Errorf("%s", resp.Error)}
-		}
-		if err := req.bindsTo(resp.Probes); err != nil {
-			// The id and the digest matched, so a peer did answer this request — with a result
-			// set that is not the one it was asked for. That is an answer that arrived and cannot
-			// be used: dropped, never an observation, and never repaired. Nothing more is counted
-			// here because this call ends: one answer, one counter movement.
-			c.dropped.Add(1)
-			c.note("verification answer does not answer the request", err)
-			return nil, &Error{Fault: FaultMalformed, Path: c.path, Err: err}
-		}
-		out, err := verificationsOf(resp)
-		if err != nil {
-			c.dropped.Add(1)
-			return nil, &Error{Fault: FaultMalformed, Path: c.path, Err: err}
-		}
-		// The one place a request becomes an observation. It is counted here rather than at the
-		// caller so that a request which returns nothing usable never moves this counter.
-		c.answered.Add(1)
-		return out, nil
+		unusable++
 	}
+}
+
+// readFailed files a read that produced no answer. Answers that already arrived
+// and were unusable leave the request filed as dropped, so its read failure
+// adds no second fact; a request that read nothing counts as failed.
+func (c *Client) readFailed(unusable int, err error) error {
+	if unusable > 0 {
+		// No counter moves here: each unusable answer was already counted as dropped.
+		c.note("verification answer not received", err)
+		return &Error{Fault: FaultMalformed, Path: c.path, Err: fmt.Errorf(
+			"%d answer(s) arrived for this request and none was usable: %w", unusable, err)}
+	}
+	c.failed.Add(1)
+	fault := faultFor(err)
+	if isTimeout(err) {
+		fault = FaultTimeout
+	}
+	c.note("verification answer not received", err)
+	return &Error{Fault: fault, Path: c.path, Err: err}
+}
+
+// observe files one answer. done reports that the exchange is over — with its
+// observation, or with the error that ended it; when done is false the answer
+// was dropped and counted, and the caller keeps reading.
+func (c *Client) observe(req *Request, want string, buf []byte, n int, unusable int) (out []dns.Verification, done bool, err error) {
+	if n > MaxRecord {
+		c.dropped.Add(1)
+		return nil, false, nil
+	}
+	resp, err := decodeResponse(buf[:n])
+	if err != nil {
+		// The failure is filed as a dropped answer, not returned: Dropped is
+		// where an engine answering badly is reported, and the exchange keeps
+		// reading for an answer it can use.
+		c.dropped.Add(1)
+		return nil, false, nil //nolint:nilerr // the error is counted, not swallowed: the caller keeps reading
+	}
+	if resp.ID != req.ID || resp.Digest != want {
+		// An answer to a probe that is no longer waiting, or one that does not echo what this
+		// request asked: it is not this call's observation, and reading it as one would
+		// attribute one probe's evidence to another.
+		c.dropped.Add(1)
+		return nil, false, nil
+	}
+	if resp.Error != "" {
+		// The engine answered that it could not serve the request. That is a request with
+		// no observation, so it counts under Failed - unless answers for it already arrived
+		// and were dropped, in which case this request is already filed as dropped and one
+		// probe must not be two facts.
+		if unusable == 0 {
+			c.failed.Add(1)
+		}
+		return nil, true, &Error{Fault: FaultRefused, Path: c.path, Err: fmt.Errorf("%s", resp.Error)}
+	}
+	if err := req.bindsTo(resp.Probes); err != nil {
+		// The id and the digest matched, so a peer did answer this request — with a result
+		// set that is not the one it was asked for. That is an answer that arrived and cannot
+		// be used: dropped, never an observation, and never repaired. Nothing more is counted
+		// here because this call ends: one answer, one counter movement.
+		c.dropped.Add(1)
+		c.note("verification answer does not answer the request", err)
+		return nil, true, &Error{Fault: FaultMalformed, Path: c.path, Err: err}
+	}
+	out, err = verificationsOf(resp)
+	if err != nil {
+		c.dropped.Add(1)
+		return nil, true, &Error{Fault: FaultMalformed, Path: c.path, Err: err}
+	}
+	// The one place a request becomes an observation. It is counted here rather than at the
+	// caller so that a request which returns nothing usable never moves this counter.
+	c.answered.Add(1)
+	return out, true, nil
 }
 
 // isTimeout names the read failure that means "asked, no answer in time", which is a different

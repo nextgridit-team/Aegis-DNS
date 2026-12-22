@@ -22,16 +22,17 @@ import (
 //
 // The zero value declares nothing — no tags, no ids — and every method is safe on it.
 type ClientIdentity struct {
-	tags    []string          // distinct tags, sorted
-	ids     []string          // binding ids, in the order the file declares them
-	tagByID map[string]string // binding id -> tag
+	tags       []string            // distinct tags, sorted
+	ids        []string            // binding ids, in the order the file declares them
+	tagByID    map[string]string   // binding id -> tag
+	prefixByID map[string][]string // binding id -> the prefixes it binds, as declared
 }
 
 // NewClientIdentity derives the identity from clients[] bindings. The bindings are expected
 // to be the validated ones a Load produced; a binding with no tag is skipped rather than
 // contributing an empty tag, because no source can carry one.
 func NewClientIdentity(bindings []ClientBinding) ClientIdentity {
-	out := ClientIdentity{tagByID: make(map[string]string, len(bindings))}
+	out := ClientIdentity{tagByID: make(map[string]string, len(bindings)), prefixByID: make(map[string][]string, len(bindings))}
 	seen := make(map[string]bool, len(bindings))
 	for _, b := range bindings {
 		if b.Tag == "" {
@@ -42,6 +43,10 @@ func NewClientIdentity(bindings []ClientBinding) ClientIdentity {
 				out.ids = append(out.ids, b.ID)
 			}
 			out.tagByID[b.ID] = b.Tag
+			// Keep every spelling the binding declares, even ones shared with other
+			// bindings: a replay wants the prefixes the client's sources sit in, and
+			// deduping here would quietly narrow them.
+			out.prefixByID[b.ID] = append(out.prefixByID[b.ID], b.Prefixes...)
 		}
 		if !seen[b.Tag] {
 			seen[b.Tag] = true
@@ -79,6 +84,48 @@ func (c ClientIdentity) IDs() []string {
 func (c ClientIdentity) TagForID(id string) (string, bool) {
 	tag, ok := c.tagByID[id]
 	return tag, ok
+}
+
+// PrefixesForID returns the prefixes a binding id declares, as declared: the CIDR
+// (or bare address) strings from clients[]. It is nil for an id no binding names,
+// including on the zero identity — a sample whose client has no prefixes is
+// replayed with no address, and a network-scoped rule does not admit it, which
+// is the honest answer for a source whose network was never recorded.
+func (c ClientIdentity) PrefixesForID(id string) []string {
+	ps := c.prefixByID[id]
+	if len(ps) == 0 {
+		return nil
+	}
+	return append([]string(nil), ps...)
+}
+
+// PrefixesForTag returns the prefixes every binding producing tag declares — the
+// union, in declaration order, deduplicated. It is the reconstruction a replay
+// runs when a recorded query names the client's tag but not its binding id: the
+// tag is what the data plane logs, and the bindings that produce it are the
+// networks that client can ask from. It is nil for a tag no binding produces,
+// including on the zero identity.
+func (c ClientIdentity) PrefixesForTag(tag string) []string {
+	if tag == "" || len(c.ids) == 0 {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]bool)
+	for _, id := range c.ids {
+		if c.tagByID[id] != tag {
+			continue
+		}
+		for _, p := range c.prefixByID[id] {
+			if !seen[p] {
+				seen[p] = true
+				out = append(out, p)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // TagsForIDs resolves a policy's client_ids into the distinct tags their bindings produce,

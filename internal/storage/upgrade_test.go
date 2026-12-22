@@ -155,8 +155,8 @@ func TestAnOlderStoreIsMigratedWithoutLoss(t *testing.T) {
 	if err != nil {
 		t.Fatalf("schemaVersion: %v", err)
 	}
-	if version != 13 {
-		t.Fatalf("schema version after upgrade = %d, want 13", version)
+	if version != 14 {
+		t.Fatalf("schema version after upgrade = %d, want 14", version)
 	}
 	facts, err := cur.Integrity(ctx)
 	if err != nil {
@@ -318,6 +318,53 @@ func TestANewerStoreIsRefused(t *testing.T) {
 	}
 }
 
+// TestAStoreFromTheDetectionReleaseUpgrades pins the shape every store written by the
+// published detection release has: migrations 1 through 10 and 12 applied, with 11 never
+// applied, because no release ever carried it — this change first took 11 on a branch that
+// did not merge, and moved to 14 after that release published 12. goose refuses to apply a
+// migration below one the store already carries, so the hole at 11 is permanent: upgrading
+// such a store must step it to 14 without asking it to backfill 11, and a policy written
+// by the older release must come through with the no-scope default.
+func TestAStoreFromTheDetectionReleaseUpgrades(t *testing.T) {
+	ctx := context.Background()
+	old, path := storeAtMigration(t, 12)
+	now := time.Now().UTC()
+	if _, err := old.DB().ExecContext(ctx, `
+		INSERT INTO policies (id, name, mode, priority, rules_json, state, version,
+		                      created_by, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		"pol_old", "old-block", "enforce", 10, `[]`, "active", 1, "old-admin",
+		formatTime(now), formatTime(now)); err != nil {
+		t.Fatalf("insert policy: %v", err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	cur, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = cur.Close() }()
+	if err := cur.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate a schema 12 store: %v", err)
+	}
+	version, err := schemaVersion(ctx, cur.db)
+	if err != nil {
+		t.Fatalf("schemaVersion: %v", err)
+	}
+	if version != 14 {
+		t.Fatalf("schema version after upgrade = %d, want 14", version)
+	}
+	row, err := cur.GetPolicy(ctx, "pol_old")
+	if err != nil {
+		t.Fatalf("GetPolicy: %v", err)
+	}
+	if row.Networks != "" {
+		t.Fatalf("networks = %q after the upgrade, want the no-scope default", row.Networks)
+	}
+}
+
 // TestHeadVersionIsTheHighestMigration is the guard on the constant the refusal compares
 // against: the head is read from the embedded files, so a new migration makes the head move
 // without anyone editing a number.
@@ -326,10 +373,10 @@ func TestHeadVersionIsTheHighestMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("headVersion: %v", err)
 	}
-	if head != 13 {
-		t.Fatalf("headVersion = %d, want 13 (migrations/00013_findings.sql)", head)
+	if head != 14 {
+		t.Fatalf("headVersion = %d, want 14 (migrations/00014_policy_networks.sql)", head)
 	}
-	for _, name := range []string{"00010_webhooks.sql", "00012_detection.sql", "00013_findings.sql"} {
+	for _, name := range []string{"00010_webhooks.sql", "00012_detection.sql", "00013_findings.sql", "00014_policy_networks.sql"} {
 		if _, err := os.Stat(filepath.Join("migrations", name)); err != nil {
 			t.Fatalf("the migration %s is not on disk: %v", name, err)
 		}

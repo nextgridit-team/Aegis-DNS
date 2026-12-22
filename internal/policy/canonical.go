@@ -16,8 +16,9 @@ import (
 // constant.
 //
 // Determinism comes from three things and nothing else:
-//   - the field set and its order are Rule's declaration order (eleven members,
-//     three of them omitted when empty), because encoding/json follows struct order;
+//   - the field set and its order are Rule's declaration order (thirteen
+//     members, five of them omitted when empty), because encoding/json follows
+//     struct order;
 //   - enums marshal their lowercase wire strings (types.go) and time.Time marshals
 //     RFC3339Nano in UTC (Compile normalises the zone);
 //   - json.Encoder with SetEscapeHTML(false) writes '<', '>' and '&' literally,

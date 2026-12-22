@@ -283,12 +283,14 @@ func (e *Engine) Evaluate(ctx context.Context, q Question) (Resolution, error) {
 	}
 
 	in := policy.MatchInput{
-		QName:     normaliseName(q.Name),
-		QType:     q.QType,
-		QClass:    q.QClass,
-		DO:        q.DO,
-		Now:       time.Now(),
-		ClientTag: e.tagFor(q.ClientIP),
+		QName: normaliseName(q.Name),
+		QType: q.QType, QClass: q.QClass, DO: q.DO,
+		Now: time.Now(),
+		// The same source the tag was resolved from, unmapped for the same
+		// reason TagFor unmaps (identity.go): Contains is family-strict, and a
+		// 4-in-6 spelling of an IPv4 address must not hide a v4 network scope.
+		ClientTag:  e.tagFor(q.ClientIP),
+		SourceAddr: q.ClientIP.Unmap(),
 	}
 	dec := policy.Evaluate(set, in)
 	return Resolution{
@@ -391,13 +393,17 @@ func (e *Engine) Reload(ctx context.Context) (uint64, error) {
 // clients[] binding. A policy scoped to a tag must be probed through VerifyFor with that tag,
 // or the evaluator would answer the unscoped question and report the scoped rule as absent.
 func (l *Loader) Verify(ctx context.Context, patterns []string, expected policy.Action) ([]Verification, error) {
-	return l.VerifyFor(ctx, patterns, expected, "")
+	return l.VerifyFor(ctx, patterns, expected, "", netip.Addr{})
 }
 
-// VerifyFor is Verify with the client tag the data plane resolves from the source address. It
-// is the same evaluator the listener calls, with the same MatchInput, so a probe and a query
-// for the same name and tag cannot disagree.
-func (l *Loader) VerifyFor(ctx context.Context, patterns []string, expected policy.Action, clientTag string) ([]Verification, error) {
+// VerifyFor is Verify with the client tag the data plane resolves from the source
+// address and the source address itself. It is the same evaluator the listener
+// calls, with the same MatchInput, so a probe and a query for the same name, tag
+// and address cannot disagree. A network-scoped rule probed without an address is
+// hidden — the fail-closed reading of an unknown source — so a caller probing one
+// must pass an address inside its scope, exactly as a caller probing a client-
+// scoped rule must pass its tag.
+func (l *Loader) VerifyFor(ctx context.Context, patterns []string, expected policy.Action, clientTag string, source netip.Addr) ([]Verification, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -421,7 +427,10 @@ func (l *Loader) VerifyFor(ctx context.Context, patterns []string, expected poli
 		}
 		// An exact-name probe: the pattern is looked up as the question, so a rule
 		// that blocks it is observed through the evaluator, not by scanning rules.
-		dec := policy.Evaluate(set, policy.MatchInput{QName: normaliseName(pattern), QType: 1, QClass: 1, Now: now, ClientTag: clientTag})
+		dec := policy.Evaluate(set, policy.MatchInput{
+			QName: normaliseName(pattern), QType: 1, QClass: 1, Now: now,
+			ClientTag: clientTag, SourceAddr: source.Unmap(),
+		})
 		v.Observed = dec.Action
 		v.Rcode = rcodeFor(dec.Action)
 		v.OK = dec.Action == expected
@@ -439,8 +448,8 @@ func (e *Engine) Verify(ctx context.Context, patterns []string, expected policy.
 }
 
 // VerifyFor is the engine's face of Loader.VerifyFor.
-func (e *Engine) VerifyFor(ctx context.Context, patterns []string, expected policy.Action, clientTag string) ([]Verification, error) {
-	return e.loader.VerifyFor(ctx, patterns, expected, clientTag)
+func (e *Engine) VerifyFor(ctx context.Context, patterns []string, expected policy.Action, clientTag string, source netip.Addr) ([]Verification, error) {
+	return e.loader.VerifyFor(ctx, patterns, expected, clientTag, source)
 }
 
 // normaliseName lowercases a name and drops the trailing dot, which is the form
