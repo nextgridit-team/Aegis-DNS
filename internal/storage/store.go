@@ -125,7 +125,7 @@ func (s *Store) Close() error { return s.db.Close() }
 // has been applied, so a start-up call is safe on every boot.
 //
 // A database written by a newer release is refused before goose is asked to run. goose's
-// `Up` reports `no migrations to run. current version: 10` for a version it does not know and
+// `Up` reports `no migrations to run. current version: 11` for a version it does not know and
 // returns success, so this build would serve — and write — a store whose shape it does not
 // understand. The refusal names both versions, because the fix is to start the release that
 // wrote the store or to restore a copy taken before it was upgraded.
