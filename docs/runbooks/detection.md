@@ -170,8 +170,16 @@ interval. The query log does not hold record lifetimes, so the detector cannot s
 record up.
 
 Expect it to name **the only device of its make**, asking for its one cloud name. By timing that is
-a beacon, and only knowing the device settles it. It does not see a schedule spread over several
-names, an interval longer than 72 minutes, or malware on three or more clients that all use one name.
+a beacon, and only knowing the device settles it. It does not see a schedule spread over more
+than eight names, an interval longer than 72 minutes, or malware on three or more clients that all use one name.
+
+It also reads the client's own names together, because malware may keep one schedule and pick a
+different name each time. That raises, with an empty domain and the names in `rotating_names`, when
+2 to 8 names under different registrable domains, which no other client asks for and this one keeps
+returning to, together keep a schedule: at least 85% of the intervals must fit. It does not raise
+when the names are asked for together at each beat, as a feed reader does, or when one of them is
+regular by itself. Expect it to name **a script that checks several sites in turn**, which has the
+same timing and the same kind of names.
 
 Its window is longer than the other detectors', so after a restart it reads `warming` until a day of
 queries has been seen, and the replay reaches back a day within `-detection-warmup-rows`. A name
