@@ -45,6 +45,29 @@ $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.imag
 **Before:** a client sending at ten times its usual query rate, or several a minute around the clock, raised nothing.
 
 **Now:** `frequency.client_rate` is registered and on by default. It raises when a client's recent per-minute rate is far from its own baseline — the baseline is that client's previous hour, reduced to a median and a median deviation, so one burst neither poisons it nor hides in it — or, at medium severity, when the rate is high enough on its own, which is how a client busy since before the detector started watching is found. A wake burst — a hundred queries in the first minute after login — does not raise, because it is wide, not deep. Eight `-detection-frequency-*` flags tune it or switch it off. It blocks nothing, and its candidates are counted but not stored yet. `docs/runbooks/detection.md` says what ordinary traffic it can still name, and what it cannot see: a tunnel throttled below the floor, or a rate that rises slowly enough that each window is only a little above the fifty before it.
+## 2026-12-22 — a detector for DNS tunneling (this tree; in no published image)
+
+**Before:** a client moving data through DNS — many distinct, long, generated-looking subdomains
+under one domain, in queries that were answered — raised nothing that named the channel.
+
+**Now:** `tunnel.label_shape` is registered and on by default. It raises one updatable finding per
+client and domain when the compound signal is there: distinct labels, their length, their
+generated-text evidence, the volume of payload-shaped queries inside the window, and the share on
+TXT records, which with the volume drives the severity. Only answered queries count, a name the
+client returns to after a minute does not count, a name another client also asked for does not
+count, and a domain enough distinct clients ask payload-shaped names under reads as shared
+infrastructure and stops raising for everyone while those asks stay inside the window. Eight
+`-detection-tunnel-*` flags tune it or switch it off. It blocks nothing, and its candidates are counted but not stored yet. On the synthetic
+corpus it stays quiet on the tuning and held-out splits across 40 corpus seeds and names five
+of the nine tunnel shapes in the challenge split — the slow, the lossy, the burst, and the two
+prefixed ones. The four it misses carry their data in queries that were mostly not answered,
+which it does not count by design (the subdomain entropy detector names two of those shapes, and
+part of a third), in labels too short to read as payload (entropy names that shape as well), or
+as pronounceable text (the subdomain breadth detector names that one); it also misses channels
+that hop registrable domains. It names one benign challenge shape, the busy
+container-platform names, which the subdomain entropy detector also names, at medium severity.
+`docs/runbooks/detection.md` says what it can still name.
+
 ## 2026-12-22 — the beaconing detector follows a schedule over several names (this tree; in no published image)
 
 **Before:** `beacon.fixed_interval` looked at one name at a time, so malware that kept one schedule but

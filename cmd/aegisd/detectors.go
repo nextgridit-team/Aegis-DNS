@@ -31,6 +31,14 @@ type detectorFlags struct {
 	beaconDuration *time.Duration
 	beaconPercent  *int
 
+	tunnelEnabled      *bool
+	tunnelWindow       *time.Duration
+	tunnelLabels       *int
+	tunnelSubdomainLen *int
+	tunnelBits         *int
+	tunnelVolume       *int
+	tunnelTXTPercent   *int
+	tunnelNameLength   *int
 	breadthEnabled     *bool
 	breadthWindow      *time.Duration
 	breadthLabels      *int
@@ -50,6 +58,7 @@ func registerDetectorFlags(env *envReader) detectorFlags {
 	f.registerEntropy(env)
 	f.registerDGA(env)
 	f.registerBeacon(env)
+	f.registerTunnel(env)
 	f.registerBreadth(env)
 	f.registerFrequency(env)
 	return f
@@ -113,6 +122,34 @@ func (f *detectorFlags) registerBeacon(env *envReader) {
 	f.beaconPercent = flag.Int("detection-beacon-min-regular-percent",
 		env.integer("AEGIS_DETECTION_BEACON_MIN_REGULAR_PERCENT", def.MinRegularPercent),
 		"share of intervals that must fit the schedule (env AEGIS_DETECTION_BEACON_MIN_REGULAR_PERCENT)")
+}
+
+func (f *detectorFlags) registerTunnel(env *envReader) {
+	def := detection.DefaultTunnelConfig()
+	f.tunnelEnabled = flag.Bool("detection-tunnel-enabled",
+		env.bool("AEGIS_DETECTION_TUNNEL_ENABLED", def.Enabled),
+		"run the DNS tunneling detector (env AEGIS_DETECTION_TUNNEL_ENABLED)")
+	f.tunnelWindow = flag.Duration("detection-tunnel-window",
+		env.duration("AEGIS_DETECTION_TUNNEL_WINDOW", def.Window),
+		"how far back payload-shaped subdomains count (env AEGIS_DETECTION_TUNNEL_WINDOW)")
+	f.tunnelLabels = flag.Int("detection-tunnel-min-labels",
+		env.integer("AEGIS_DETECTION_TUNNEL_MIN_LABELS", def.MinLabels),
+		"distinct payload-shaped subdomains under one domain that raise a finding (env AEGIS_DETECTION_TUNNEL_MIN_LABELS)")
+	f.tunnelSubdomainLen = flag.Int("detection-tunnel-min-subdomain-length",
+		env.integer("AEGIS_DETECTION_TUNNEL_MIN_SUBDOMAIN_LENGTH", def.MinSubdomainLength),
+		"mean characters those subdomains must carry (env AEGIS_DETECTION_TUNNEL_MIN_SUBDOMAIN_LENGTH)")
+	f.tunnelBits = flag.Int("detection-tunnel-min-bits",
+		env.integer("AEGIS_DETECTION_TUNNEL_MIN_BITS", def.MinBits),
+		"bits of evidence for generated text one subdomain needs to count (env AEGIS_DETECTION_TUNNEL_MIN_BITS)")
+	f.tunnelVolume = flag.Int("detection-tunnel-min-volume",
+		env.integer("AEGIS_DETECTION_TUNNEL_MIN_VOLUME", def.MinVolume),
+		"payload-shaped queries under the domain, inside the window, that make the severity high (env AEGIS_DETECTION_TUNNEL_MIN_VOLUME)")
+	f.tunnelTXTPercent = flag.Int("detection-tunnel-min-txt-percent",
+		env.integer("AEGIS_DETECTION_TUNNEL_MIN_TXT_PERCENT", def.MinTXTPercent),
+		"share of those queries on TXT records that reads as a payload channel (env AEGIS_DETECTION_TUNNEL_MIN_TXT_PERCENT)")
+	f.tunnelNameLength = flag.Int("detection-tunnel-min-name-length",
+		env.integer("AEGIS_DETECTION_TUNNEL_MIN_NAME_LENGTH", def.MinNameLength),
+		"mean length of the whole names that makes the finding high-confidence (env AEGIS_DETECTION_TUNNEL_MIN_NAME_LENGTH)")
 }
 
 func (f *detectorFlags) registerBreadth(env *envReader) {
@@ -192,6 +229,19 @@ func (f detectorFlags) build(cfg detection.Config) ([]detection.Detector, error)
 	if err := beacon.Validate(); err != nil {
 		return nil, err
 	}
+	tunnel := detection.TunnelConfig{
+		Enabled:            *f.tunnelEnabled,
+		Window:             *f.tunnelWindow,
+		MinLabels:          *f.tunnelLabels,
+		MinSubdomainLength: *f.tunnelSubdomainLen,
+		MinBits:            *f.tunnelBits,
+		MinVolume:          *f.tunnelVolume,
+		MinTXTPercent:      *f.tunnelTXTPercent,
+		MinNameLength:      *f.tunnelNameLength,
+	}
+	if err := tunnel.Validate(); err != nil {
+		return nil, err
+	}
 	breadth := detection.BreadthConfig{Enabled: *f.breadthEnabled, Window: *f.breadthWindow, MinLabels: *f.breadthLabels}
 	if err := breadth.Validate(); err != nil {
 		return nil, err
@@ -219,6 +269,9 @@ func (f detectorFlags) build(cfg detection.Config) ([]detection.Detector, error)
 	}
 	if beacon.Enabled {
 		detectors = append(detectors, detection.NewBeacon(state, beacon))
+	}
+	if tunnel.Enabled {
+		detectors = append(detectors, detection.NewTunnel(state, tunnel))
 	}
 	if breadth.Enabled {
 		detectors = append(detectors, detection.NewBreadth(state, breadth))
