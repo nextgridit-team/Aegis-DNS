@@ -363,11 +363,11 @@ func TestBehaviourSignatures(t *testing.T) {
 // split, every shipped detector — finishes in under a minute on a laptop.
 //
 // Measured on the reference desktop (2026-12-22, warm build): that run scores
-// 40 corpora of 23,849 records in 10.3s, and the cost is linear in records.
-// A laptop up to 3x slower than the desktop is the budget's machine, so the
-// minute buys 23,849 x 60 / (10.3 x 3) = 46,310 records; 40,000 is that number
-// rounded down to a round figure, which leaves ~68% of headroom over the
-// current corpus for future behaviours and a margin inside the 3x factor.
+// 40 corpora of 24,488 records in 9.7s (median of three runs), and the cost is
+// linear in records. A laptop up to 3x slower than the desktop is the budget's
+// machine, so the minute buys 24,488 x 60 / (9.7 x 3) = 50,497 records; 40,000
+// sits under that number with margin for machine noise, and leaves ~63% of
+// headroom over the current corpus for future behaviours.
 //
 // Re-derive with the same arithmetic when re-measuring: the run's seconds and
 // the corpus's record count are the only inputs.
