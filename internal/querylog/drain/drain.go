@@ -143,6 +143,7 @@ func toRow(ev dns.QueryEvent) storage.QueryRow {
 	return storage.QueryRow{
 		At:         ev.At,
 		ClientTag:  ev.ClientTag,
+		ClientID:   ev.ClientID,
 		Name:       ev.Name,
 		QType:      ev.QType,
 		Rcode:      ev.Rcode,

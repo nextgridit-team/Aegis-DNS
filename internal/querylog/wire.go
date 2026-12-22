@@ -25,22 +25,27 @@ const MaxRecord = 4096
 
 // Record is one query-log record on the wire.
 type Record struct {
-	At         time.Time `json:"at"`
-	ClientTag  string    `json:"client_tag,omitempty"`
-	ClientIP   string    `json:"client_ip,omitempty"`
-	Name       string    `json:"name"`
-	QType      uint16    `json:"qtype"`
-	QClass     uint16    `json:"qclass"`
-	Protocol   string    `json:"protocol"`
-	Rcode      int       `json:"rcode"`
-	Action     string    `json:"action"`
-	RuleID     string    `json:"rule_id,omitempty"`
-	Generation uint64    `json:"generation"`
-	FromCache  bool      `json:"from_cache,omitempty"`
-	Upstream   string    `json:"upstream,omitempty"`
-	Truncated  bool      `json:"truncated,omitempty"`
-	ElapsedUS  int64     `json:"elapsed_us"`
-	Detail     string    `json:"detail,omitempty"`
+	At        time.Time `json:"at"`
+	ClientTag string    `json:"client_tag,omitempty"`
+	// ClientID is the binding id the source address resolved to, empty when no binding
+	// matched. It rides beside the tag so the recorded row can be filtered and
+	// aggregated by client; it never replaces the tag, and the address itself is not
+	// recorded.
+	ClientID   string `json:"client_id,omitempty"`
+	ClientIP   string `json:"client_ip,omitempty"`
+	Name       string `json:"name"`
+	QType      uint16 `json:"qtype"`
+	QClass     uint16 `json:"qclass"`
+	Protocol   string `json:"protocol"`
+	Rcode      int    `json:"rcode"`
+	Action     string `json:"action"`
+	RuleID     string `json:"rule_id,omitempty"`
+	Generation uint64 `json:"generation"`
+	FromCache  bool   `json:"from_cache,omitempty"`
+	Upstream   string `json:"upstream,omitempty"`
+	Truncated  bool   `json:"truncated,omitempty"`
+	ElapsedUS  int64  `json:"elapsed_us"`
+	Detail     string `json:"detail,omitempty"`
 
 	// Dropped is the sender's cumulative drop count at the moment this record was sent. It
 	// rides on every record because the sender's drops happen when its sends fail, and a
@@ -59,6 +64,7 @@ func RecordOf(ev dns.QueryEvent, dropped uint64) Record {
 	return Record{
 		At:         ev.At,
 		ClientTag:  ev.ClientTag,
+		ClientID:   ev.ClientID,
 		ClientIP:   ip,
 		Name:       ev.Name,
 		QType:      ev.QType,
@@ -84,6 +90,7 @@ func (r Record) Event() (dns.QueryEvent, error) {
 	ev := dns.QueryEvent{
 		At:         r.At,
 		ClientTag:  r.ClientTag,
+		ClientID:   r.ClientID,
 		Name:       r.Name,
 		QType:      r.QType,
 		QClass:     r.QClass,

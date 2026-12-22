@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Aegis DNS management API",
-    "version": "1.0.77",
+    "version": "1.0.78",
     "description": "The REST face of the single app.Services layer (ADR-0003, D68(a)). Every route here has exactly one service method behind it, and MCP exposes the same methods."
   },
   "servers": [
@@ -4088,6 +4088,15 @@
             "in": "query",
             "required": false,
             "description": "Keep only queries from this client, applied inside the same window as every other count. An unknown client answers zeros rather than every client's traffic.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "client_tag",
+            "in": "query",
+            "required": false,
+            "description": "Keep only queries from clients carrying this binding tag — the spelling an operator knows a client by, where client_id is the binding's id. Same window and same zeros-not-everyone rule as client_id.",
             "schema": {
               "type": "string"
             }

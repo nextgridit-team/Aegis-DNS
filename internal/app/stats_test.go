@@ -18,18 +18,26 @@ import (
 // drainer uses. Nothing here fabricates stats: the numbers come back out of SQL.
 func record(t *testing.T, h *harness, at time.Time, name, action, upstream string) {
 	t.Helper()
-	recordClient(t, h, "client-1", at, name, action, upstream)
+	recordClient(t, h, clientRow{id: "client-1", tag: "lab", at: at, name: name, action: action, upstream: upstream})
+}
+
+// clientRow is one row a test records for a named client: the binding's id, its tag, when
+// it asked, and what the resolver did with it.
+type clientRow struct {
+	id, tag, name, action, upstream string
+	at                              time.Time
 }
 
 // recordClient is record with the client named, so a test can hold the client_id filter to
-// "one client's rows" rather than to a total that could be right for the wrong reason.
-func recordClient(t *testing.T, h *harness, client string, at time.Time, name, action, upstream string) {
+// "one client's rows" rather than to a total that could be right for the wrong reason. The
+// tag is the binding's tag, so a test can filter by either spelling of the same client.
+func recordClient(t *testing.T, h *harness, r clientRow) {
 	t.Helper()
 	if _, err := h.store.RecordQuery(context.Background(), storage.QueryRow{
-		At: at, ClientID: client, ClientTag: "lab", Name: name, QType: 1,
-		Rcode: 0, Action: action, Generation: 1, Upstream: upstream, ElapsedUS: 100,
+		At: r.at, ClientID: r.id, ClientTag: r.tag, Name: r.name, QType: 1,
+		Rcode: 0, Action: r.action, Generation: 1, Upstream: r.upstream, ElapsedUS: 100,
 	}); err != nil {
-		t.Fatalf("record %s for %s: %v", name, client, err)
+		t.Fatalf("record %s for %s: %v", r.name, r.id, err)
 	}
 }
 
@@ -83,10 +91,10 @@ func TestStatsCountsTheWindowAndOrdersTheNames(t *testing.T) {
 func TestStatsCountsOnlyTheRequestedClient(t *testing.T) {
 	h := newHarness(t)
 	at := time.Now().UTC().Add(-time.Minute)
-	recordClient(t, h, "client-1", at, "blocked.example", "nxdomain", "")
-	recordClient(t, h, "client-1", at, "blocked.example", "nxdomain", "")
-	recordClient(t, h, "client-1", at, "ok.example", "allow", "1.1.1.1")
-	recordClient(t, h, "client-2", at, "other.example", "nxdomain", "")
+	recordClient(t, h, clientRow{id: "client-1", tag: "lab", at: at, name: "blocked.example", action: "nxdomain", upstream: ""})
+	recordClient(t, h, clientRow{id: "client-1", tag: "lab", at: at, name: "blocked.example", action: "nxdomain", upstream: ""})
+	recordClient(t, h, clientRow{id: "client-1", tag: "lab", at: at, name: "ok.example", action: "allow", upstream: "1.1.1.1"})
+	recordClient(t, h, clientRow{id: "client-2", tag: "guest", at: at, name: "other.example", action: "nxdomain", upstream: ""})
 	ctx := h.ctx(h.admin, "GET /api/v1/stats")
 
 	got, err := h.services.Queries.Stats(ctx, app.StatsFilter{ClientID: "client-1"})
@@ -255,8 +263,8 @@ func TestExplicitWindowWiderThanADayIsClampedToItsLastDay(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	// One row inside the last 24h and one row 5 days back: the clamp keeps the first and
 	// drops the second, which is what makes the assertion about rows rather than arithmetic.
-	recordClient(t, h, "client-1", now.Add(-time.Hour), "recent.example", "nxdomain", "")
-	recordClient(t, h, "client-1", now.Add(-5*24*time.Hour), "ancient.example", "nxdomain", "")
+	recordClient(t, h, clientRow{id: "client-1", tag: "lab", at: now.Add(-time.Hour), name: "recent.example", action: "nxdomain", upstream: ""})
+	recordClient(t, h, clientRow{id: "client-1", tag: "lab", at: now.Add(-5 * 24 * time.Hour), name: "ancient.example", action: "nxdomain", upstream: ""})
 
 	got, err := h.services.Queries.Stats(ctx, app.StatsFilter{From: now.Add(-7 * 24 * time.Hour), To: now})
 	if err != nil {
@@ -281,5 +289,46 @@ func TestExplicitWindowWiderThanADayIsClampedToItsLastDay(t *testing.T) {
 	}
 	if got.WindowSeconds != 2*3600 {
 		t.Fatalf("window_seconds = %d for an explicit 2h, want 7200", got.WindowSeconds)
+	}
+}
+
+// TestStatsCountsOnlyTheRequestedClientsTag is the tag spelling of the client filter:
+// an operator knows a client by its binding tag, so the same window can be narrowed by
+// client_tag alone. The rows a tag names are the rows its binding's ids recorded, and a
+// tag nobody carries answers zeros, not everyone.
+func TestStatsCountsOnlyTheRequestedClientsTag(t *testing.T) {
+	h := newHarness(t)
+	at := time.Now().UTC().Add(-time.Minute)
+	recordClient(t, h, clientRow{id: "client-1", tag: "lab", at: at, name: "blocked.example", action: "nxdomain", upstream: ""})
+	recordClient(t, h, clientRow{id: "client-1", tag: "lab", at: at, name: "ok.example", action: "allow", upstream: "1.1.1.1"})
+	recordClient(t, h, clientRow{id: "client-2", tag: "guest", at: at, name: "guest.example", action: "nxdomain", upstream: ""})
+	ctx := h.ctx(h.admin, "GET /api/v1/stats")
+
+	got, err := h.services.Queries.Stats(ctx, app.StatsFilter{ClientTag: "lab"})
+	if err != nil {
+		t.Fatalf("stats(tag lab): %v", err)
+	}
+	if got.Total != 2 || got.Blocked != 1 {
+		t.Fatalf("total/blocked = %d/%d for tag lab, want 2/1 (client-2's rows are the guest tag's)",
+			got.Total, got.Blocked)
+	}
+
+	// A tag no binding produced answers zeros, not every client's traffic.
+	none, err := h.services.Queries.Stats(ctx, app.StatsFilter{ClientTag: "nobody"})
+	if err != nil {
+		t.Fatalf("stats(tag nobody): %v", err)
+	}
+	if none.Total != 0 {
+		t.Fatalf("total = %d for tag nobody, want 0", none.Total)
+	}
+
+	// The two spellings intersect: a client id paired with a tag that binding does not
+	// carry names no rows, rather than widening to whichever filter alone would match.
+	crossed, err := h.services.Queries.Stats(ctx, app.StatsFilter{ClientID: "client-1", ClientTag: "guest"})
+	if err != nil {
+		t.Fatalf("stats(crossed): %v", err)
+	}
+	if crossed.Total != 0 {
+		t.Fatalf("total = %d for client-1 AND tag guest, want 0: the filters intersect, they do not union", crossed.Total)
 	}
 }

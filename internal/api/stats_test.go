@@ -181,3 +181,47 @@ func TestStatsIgnoresUntilBecauseAQueryStringIsNotASchema(t *testing.T) {
 			got.WindowSeconds)
 	}
 }
+
+// TestStatsClientTagIsTheFilterTheWireDeclares is the tag spelling on REST: the same
+// window, narrowed by the binding tag an operator knows the client by, with the same
+// zeros-not-everyone rule client_id carries.
+func TestStatsClientTagIsTheFilterTheWireDeclares(t *testing.T) {
+	f := newFixture(t)
+	now := time.Now().UTC()
+	add := func(client, tag, name string) {
+		t.Helper()
+		if _, err := f.store.RecordQuery(context.Background(), storage.QueryRow{
+			At: now.Add(-time.Minute), ClientID: client, ClientTag: tag, Name: name, QType: 1,
+			Action: "nxdomain", Generation: 1,
+		}); err != nil {
+			t.Fatalf("record: %v", err)
+		}
+	}
+	add("tv", "media", "ads.example")
+	add("tv", "media", "ads.example")
+	add("laptop", "staff", "mail.example")
+
+	var got struct {
+		Total   int64 `json:"total"`
+		Blocked int64 `json:"blocked"`
+	}
+	for _, c := range []struct {
+		tag       string
+		wantTotal int64
+	}{
+		{"media", 2},
+		{"nobody", 0},
+	} {
+		code, body, _ := f.do(t, http.MethodGet, "/api/v1/stats?window=15m&client_tag="+c.tag, f.tokens["read"], nil)
+		if code != http.StatusOK {
+			t.Fatalf("stats(client_tag=%s) = %d (%s)", c.tag, code, truncate(body))
+		}
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatalf("decode: %v (%s)", err, truncate(body))
+		}
+		if got.Total != c.wantTotal || got.Blocked != c.wantTotal {
+			t.Fatalf("stats(client_tag=%s) total/blocked = %d/%d, want %d/%d",
+				c.tag, got.Total, got.Blocked, c.wantTotal, c.wantTotal)
+		}
+	}
+}

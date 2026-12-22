@@ -26,18 +26,48 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.77` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| REST and MCP contract | `1.0.78` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
 | store schema | head `10` | `ls internal/storage/migrations \| tail -1` prints `00010_webhooks.sql`; a running instance reports `"store_migrated":"ok: schema 10"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.77
+1.0.78
 $ ls internal/storage/migrations | tail -1
 00010_webhooks.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
     ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
+```
+
+## 2026-12-22 — the query log records which client asked (this tree; in no published image)
+
+**Before:** a recorded query carried a client tag but never a client id. The wire record had
+no id field, and the drain's row left `client_id` empty, so every stored row arrived with no
+owner: `queries.list`'s `client_id` filter could not match anything, the stats read had no
+working client-facing filter, and a detection finding's `client_id` — "the binding id recorded
+with the query" — was a field nothing ever filled.
+
+**Now:** the resolver's client resolution returns the binding's id beside the tag, from the same
+longest-prefix walk over the same table — one resolution per query, so a reload can never hand
+the log a tag from one index and an id from another. The id rides the event, the wire record
+(`client_id`) and the drain's row into `query_log`. A query from a bound client stores its
+client's id; a query from a source no binding matched stores empty client fields, as before.
+No source address is recorded: the privacy boundary is unchanged, and the id is the only
+addition.
+
+The reads now answer per client. `GET /api/v1/queries?client_id=` returns that client's rows
+(the filter was declared all along; the rows now carry what it matches). `GET /api/v1/stats`
+gains `client_tag` beside `client_id` — the spelling an operator knows a client by — so
+"how much did this client query" is answered by either the binding's id or its tag, inside the
+same window and with the same zeros-not-everyone rule. Both filters are on both faces: the
+REST query string and the `queries.stats` tool, which is contract `1.0.78`.
+
+```
+$ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
+1.0.78
+$ python3 -c 'import json;p=json.load(open("docs/openapi.json"))["paths"]["/api/v1/stats"]["get"]["parameters"];print([x["name"] for x in p])'
+['window', 'from', 'to', 'client_id', 'client_tag']
 ```
 
 ## 2026-12-22 — events are delivered to signed webhooks (this tree; in no published image)

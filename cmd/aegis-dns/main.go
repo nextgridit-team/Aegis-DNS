@@ -623,7 +623,7 @@ func applyClientIdentity(idx *dns.ClientIndex, engine *dns.Engine, servers []*dn
 	engine.SetClientTags(idx.Tags())
 	engine.SetClientTagSource(idx.TagFor)
 	for _, srv := range servers {
-		srv.SetClientTag(idx.TagFor)
+		srv.SetClientResolve(idx.Resolve)
 	}
 }
 

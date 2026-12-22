@@ -145,3 +145,45 @@ func keysOf(m map[string]any) []string {
 	}
 	return out
 }
+
+// TestStatsToolCarriesTheClientTagFilter is the tag spelling on MCP: the argument the
+// schema declares is the filter the service layer sees, so the two faces cannot answer
+// differently about the same client.
+func TestStatsToolCarriesTheClientTagFilter(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	for _, r := range []struct{ client, tag, name string }{
+		{"tv", "media", "one.example"},
+		{"tv", "media", "one.example"},
+		{"laptop", "staff", "two.example"},
+	} {
+		if _, err := f.store.RecordQuery(ctx, storage.QueryRow{
+			At: now.Add(-time.Minute), ClientID: r.client, ClientTag: r.tag, Name: r.name, QType: 1,
+			Action: "nxdomain", Generation: 1,
+		}); err != nil {
+			t.Fatalf("record: %v", err)
+		}
+	}
+	var tool *tool
+	for _, tl := range Catalog() {
+		if tl.Name == "queries.stats" {
+			tool = tl
+		}
+	}
+	raw := json.RawMessage(`{"client_tag":"media"}`)
+	got, err := tool.Call(f.ctx(t, "admin"), f.svcs, raw)
+	if err != nil {
+		t.Fatalf("queries.stats: %v", err)
+	}
+	want, err := f.svcs.Queries.Stats(f.ctx(t, "admin"), app.StatsFilter{ClientTag: "media"})
+	if err != nil {
+		t.Fatalf("service stats: %v", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("client_tag was not carried into the filter:\n tool    %#v\n service %#v", got, want)
+	}
+	if want.Total != 2 || want.Blocked != 2 {
+		t.Fatalf("stats(tag media) = total %d, blocked %d; want the tv rows only (2/2)", want.Total, want.Blocked)
+	}
+}

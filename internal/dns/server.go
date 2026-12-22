@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -61,11 +60,13 @@ type ServerOptions struct {
 	MaxTCPQueries int
 	// Cache is the answer cache. Nil disables caching.
 	Cache *Cache
-	// ClientTag resolves a source address to a client tag (D38(b)). Nil means no
-	// identity is configured, and every query carries the empty tag. It is swapped
-	// on reload through SetClientTag, so the index it closes over is replaced
-	// wholesale rather than mutated.
-	ClientTag func(netip.Addr) string
+	// ClientResolve resolves a source address to the client it belongs to — the binding's
+	// tag and its id, from one walk over one table, so the two fields cannot come from
+	// different revisions of the client list. Nil means no identity is configured, and every query
+	// carries the empty tag and the empty id. It is swapped on reload through
+	// SetClientResolve, so the index it closes over is replaced wholesale rather than
+	// mutated.
+	ClientResolve ClientResolveFunc
 	// LoadState reports the pre-publication state so the answer path can refuse
 	// (SERVFAIL) when policy exists but is not in force, instead of answering NOERROR
 	// as if nothing were blocked (D24(a)). Nil means "unknown": allow-on-nil, which is
@@ -97,15 +98,15 @@ func (p Protocol) String() string {
 
 // Server is the data plane's packet surface.
 type Server struct {
-	opts      ServerOptions
-	sets      SetSource
-	ex        Exchanger
-	sink      EventSink
-	loadState func() LoadState
-	clientTag atomic.Pointer[ClientTagFunc]
-	udpSrv    *mdns.Server
-	tcpSrv    *mdns.Server
-	cache     atomic.Pointer[Cache]
+	opts          ServerOptions
+	sets          SetSource
+	ex            Exchanger
+	sink          EventSink
+	loadState     func() LoadState
+	clientResolve atomic.Pointer[ClientResolveFunc]
+	udpSrv        *mdns.Server
+	tcpSrv        *mdns.Server
+	cache         atomic.Pointer[Cache]
 
 	// bypassPolicy records that this server runs with no compiled set in the path.
 	// It exists for the criterion-9 baseline harness only (M1 9(i): "the forwarding
@@ -168,21 +169,21 @@ func NewServer(opts ServerOptions, sets SetSource, ex Exchanger, sink EventSink)
 	s := &Server{opts: opts, sets: sets, ex: ex, sink: sink, loadState: opts.LoadState,
 		shutdownDone: make(chan struct{})}
 	s.cache.Store(opts.Cache)
-	s.SetClientTag(opts.ClientTag)
+	s.SetClientResolve(opts.ClientResolve)
 
 	return s, nil
 }
 
-// SetClientTag installs the resolver used for subsequent queries, or nil to drop
-// identity. A reload builds a fresh *ClientIndex and swaps its TagFor in here, so a
-// query either sees the old index or the new one and never a half-built table.
-func (s *Server) SetClientTag(fn func(netip.Addr) string) {
+// SetClientResolve installs the resolver used for subsequent queries, or nil to drop
+// identity. A reload builds a fresh *ClientIndex and swaps its Resolve in here, so a
+// query either sees the old index or the new one and never a half-built table — and the
+// tag and the id it records always come from that one table.
+func (s *Server) SetClientResolve(fn ClientResolveFunc) {
 	if fn == nil {
-		s.clientTag.Store(nil)
+		s.clientResolve.Store(nil)
 		return
 	}
-	tagFor := ClientTagFunc(fn)
-	s.clientTag.Store(&tagFor)
+	s.clientResolve.Store(&fn)
 }
 
 // Cache exposes the answer cache currently in force, or nil.
