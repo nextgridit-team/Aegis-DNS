@@ -60,9 +60,9 @@ crossed thresholds it can name. Its fields:
 | `id` | Stable identifier, `det_` prefix plus random hex, minted once when the finding opens |
 | `detector` | Dotted detector name, e.g. `tunnel.label_shape` |
 | `detector_version` | Version string of the detector logic and threshold set that produced it, so a finding names the code that judged it |
-| `client_id` | The binding id recorded with the query, empty for an unbound source |
-| `client_tag` | The client tag recorded with the query, empty for an unbound source |
-| `domain` | The registered name the finding is about (the parent domain the detector measured, or the exact name for name-level detectors) |
+| `client_id` | The binding id recorded with the query; empty for an unbound source — a case no planned detector produces (see below) |
+| `client_tag` | The client tag recorded with the query; empty for an unbound source, likewise not produced by the planned detectors |
+| `domain` | The registered name the finding is about: the parent domain for a domain-level detector (`tunnel.label_shape`, `breadth.parent_labels`), the exact name for a name-level detector (`beacon.fixed_interval`, `destination.new_for_client`), and **empty** for a detector that measures the client as a whole (`dga.nxdomain_run`, `frequency.client_rate`). Empty is one finding per client, never one per name — a run of distinct random names must not become one finding per name |
 | `window_seconds` | Length of the evaluation window the measurements cover |
 | `first_seen`, `last_seen` | When the behaviour was first and last observed, taken from the records |
 | `occurrences` | How many passes merged into this finding (see below) |
@@ -76,10 +76,12 @@ crossed thresholds it can name. Its fields:
 
 Both `client_id` and `client_tag` come from the query log unchanged. The recorded
 query carries no source address — the resolver resolves an address to a tag when it
-answers and records only the identity — so a finding cannot hold one either. A
-finding for an unbound source (no binding matched) carries empty client fields, and
-detectors that need per-client baselines skip those records rather than treating
-"unbound" as one giant client.
+answers and records only the identity — so a finding cannot hold one either. Under
+the six planned detectors every finding carries a client: each of them keeps
+per-client state and skips records with no binding rather than treating "unbound"
+as one giant client, so the empty client fields are reserved for a future detector
+that is not per-client — and that detector must solve the merge the same way,
+because "unbound" would be one giant client at the finding level too.
 
 `severity` and `confidence` are separate on purpose: severity answers "how urgently
 should an operator look", confidence answers "how sure is the measurement". Both are
@@ -107,7 +109,9 @@ operation.
 
 The findings table is therefore bounded by behaviour, not by query volume: a client
 that beacons for a month produces one finding with a high occurrence count, not a
-million rows.
+million rows — and a per-client detector, whose `domain` is empty, holds one finding
+per client by the same rule, so a run of distinct random names is one finding with a
+high occurrence count rather than a row per name.
 
 ## Detectors and bounded state
 
@@ -156,6 +160,12 @@ parts, and all three are reported per detector in the status read:
    structure. A client that queries random names must not grow memory without limit;
    it instead shows up as a counter next to the cap that was hit.
 
+The caps are per detector: each detector's structures enforce the configured cap on
+their own, evict and count on their own, and one detector's pressure never evicts
+another detector's state. The total stays bounded by the cap times the number of
+enabled detectors, which the status read makes visible because every detector
+reports its own cap, evictions and drops.
+
 Two shapes cover the planned detectors, and both are bounded by construction:
 
 - **Fixed bucket rings** for time windows (per-client query counts, inter-arrival
@@ -174,16 +184,24 @@ Two shapes cover the planned detectors, and both are bounded by construction:
 **The cursor is durable.** The read position lives in the database, written in the
 same transaction as the findings of the pass that advanced it. A restart resumes
 after the last committed pass; a pass that crashed mid-flight left nothing, because
-its transaction did not commit. Findings are not re-raised after a restart because
-they are already rows — the merge key does the deduplication.
+its transaction did not commit. A restart therefore reprocesses no committed row as
+a finding: the warm-up replay below is state-only, so no merge, occurrence count
+or event ever happens twice for the same rows.
 
-**Detector state is memory, rebuilt by replay.** Windows and baselines are not
-persisted; on start-up the sweep replays up to one evaluation window of already
-recorded rows through the detectors (bounded by a row cap), because the query log is
-the source of truth and the rows are there. A detector whose baseline needs more
-history than the replay could supply — because the row cap hit, or because retention
-already pruned the rows — enters **warm-up**: it records state, reports `warming` in
-the status read, and raises no findings until its minimum baseline age is present.
+**Detector state is memory, rebuilt by replay — state only.** Windows and baselines
+are not persisted; on start-up the sweep replays up to one evaluation window of
+already recorded rows through the detectors (bounded by a row cap), because the
+query log is the source of truth and the rows are there. The replay is state-only:
+a row at or behind the durable cursor may rebuild a window or a baseline, but any
+candidate a detector returns for it is discarded — merges, occurrence counts and
+events come only from rows past the cursor. Without that rule a deterministic
+detector would return the same candidates for the replayed rows it had already
+merged before the restart, and every restart would double-count the replayed window
+into `occurrences` and emit `finding.updated` for behaviour that did not continue.
+A detector whose baseline needs more history than the replay could supply — because
+the row cap hit, or because retention already pruned the rows — enters **warm-up**:
+it records state, reports `warming` in the status read, and raises no findings until
+its minimum baseline age is present.
 A detector that cannot yet see its baseline is a detector that would fire on
 ordinary traffic, so warm-up is a safety property, not an inconvenience.
 
@@ -212,6 +230,17 @@ change that adds them.
 | `GET /api/v1/findings/{id}` | `read` | One finding |
 | `POST /api/v1/findings/{id}/status` | `respond` | Set `acknowledged` or `closed` with a note; audited, idempotent by request id like the other mutating routes |
 | `GET /api/v1/detectors` | `read` | Every detector: name, version, enabled, thresholds in effect, warm-up state, state caps, evictions and drop counters |
+
+`POST /api/v1/findings/{id}/status` is the first route whose static scope is
+`respond`. Until now that scope has appeared only as the alternate scope on
+temporary-policy creation, and it is documented as permitting temporary, expiring
+incident-response policies — never permanent policy or configuration.
+Acknowledging or closing a finding is incident response on evidence, and weaker
+than the blocking a respond credential can already do, so the route keeps
+`respond`; and because a scope whose definition quietly outgrows its documentation
+is a contract drift, the change that adds this route widens the scope's definition
+in the same PR — the auth comments, the OpenAPI security description and the
+credential runbook all name acknowledging and closing findings.
 
 `acknowledge`/`close` is one route with a body rather than two, because the two
 operations differ only in the target state and the note. There is deliberately no
@@ -250,9 +279,9 @@ retention settings' pattern:
 | `-detection-batch` | `AEGIS_DETECTION_BATCH` | `5000` | Most rows one pass reads |
 | `-detection-enabled` | `AEGIS_DETECTION_ENABLED` | `true` | Master switch; off stops the pass and clears warm state |
 | `-detection-quiet-close` | `AEGIS_DETECTION_QUIET_CLOSE` | `24h` | How long without repeats before a finding closes itself |
-| `-detection-finding-window` | `AEGIS_DETECTION_FINDING_WINDOW` | `720h` | How long a closed finding is kept |
-| `-detection-max-clients` | `AEGIS_DETECTION_MAX_CLIENTS` | `4096` | Cap on per-client structures, across detectors |
-| `-detection-max-domains` | `AEGIS_DETECTION_MAX_DOMAINS` | `16384` | Cap on per-domain structures, across detectors |
+| `-detection-finding-window` | `AEGIS_DETECTION_FINDING_WINDOW` | `720h` | How long a closed finding is kept after `closed_at`; open and acknowledged findings are never pruned |
+| `-detection-max-clients` | `AEGIS_DETECTION_MAX_CLIENTS` | `4096` | Per-detector cap on entries keyed by client: each detector's per-client structures hold at most this many clients, evicted and counted separately per detector |
+| `-detection-max-domains` | `AEGIS_DETECTION_MAX_DOMAINS` | `16384` | Per-detector cap on entries keyed by parent domain, likewise separate per detector |
 
 Per-detector thresholds and enable switches are flags of the same shape
 (`-detection-tunnel-label-shape-enabled` and so on), defaulted per detector in the
@@ -278,7 +307,12 @@ creates two tables and extends one check:
 - the retention target check gains `findings`, so the existing sweep prunes it as a
   third table and reports it in the status read beside the other two.
 
-Findings are pruned oldest-past-cutoff first by the same bounded-batch pass as the
+The prune key is `closed_at`, and open and acknowledged findings are never pruned:
+a finding that is still live cannot age out from under the operator reading it. An
+open finding reaches `closed_at` by quiet-close first and then ages out — a client
+that beacons for a month holds its finding open, and therefore unprunable, for the
+month, and its retention window starts only after it closes. Closed findings are
+pruned oldest-past-cutoff first by the same bounded-batch pass as the
 other tables, and a prune emits the same `retention.pruned` event with target
 `findings`. There is no "never prune" default here, unlike the audit log, and the
 reason is the privacy section: a finding names a client, and a store that names
@@ -337,7 +371,8 @@ switched off, and a silent one can at least be tuned up. Every threshold is a fl
 ### Tunnel indicators (`tunnel.label_shape`)
 
 Measures, per client and parent domain: label length, label character-class mix
-(hex or base32/base64-like), and distinct-label volume under one parent. State: a
+(hex or base32/base64-like), and distinct-label volume under one parent. The
+finding's `domain` is the parent domain it measured. State: a
 capped label set per (client, parent), evicted least-recently-active, with the
 saturation rule above.
 
@@ -360,8 +395,11 @@ False positives it could fire on, and the handling:
 
 Measures, per client: the run of distinct, random-looking, non-existent names
 (NXDOMAIN answers) queried in a window, with entropy scored on the label.
-State: a fixed bucket ring of counts per client, plus a capped name set for
-distinctness.
+The finding's `domain` is empty — the run spans many unrelated names, and no one
+parent can stand for it — so the merge key collapses it to one finding per client: a
+run of a thousand distinct names is one finding with a high occurrence count, not a
+thousand rows. State: a fixed bucket ring of counts per client, plus a capped name
+set for distinctness.
 
 - *Address-bar and search-engine mistyping* produces sporadic NXDOMAINs, not runs
   of distinct random labels; the detector requires a sustained run above a
@@ -377,7 +415,8 @@ distinctness.
 ### Beaconing (`beacon.fixed_interval`)
 
 Measures, per client and name: the spread of inter-arrival intervals, requiring
-many consecutive periods with low relative variance. State: a bounded list of the
+many consecutive periods with low relative variance. The finding's `domain` is the
+exact name. State: a bounded list of the
 most recent inter-arrival times per (client, name).
 
 - *Operating-system and application keepalives* (connectivity checks, telemetry
@@ -396,7 +435,8 @@ most recent inter-arrival times per (client, name).
 
 Measures, per client and parent domain: distinct labels queried beneath the
 parent in a window, against the parent's own baseline across the deployment.
-State: capped label sets per parent, with saturation reporting.
+The finding's `domain` is the parent domain. State: capped label sets per parent,
+with saturation reporting.
 
 - *Wildcard-DNS services* (tenant subdomains on shared platforms, object stores,
   git forges) legitimately carry enormous label breadth. The deployment-wide
@@ -411,8 +451,9 @@ State: capped label sets per parent, with saturation reporting.
 Measures, per client: query rate in fixed buckets against that client's own
 rolling baseline, computed with robust statistics (median and median absolute
 deviation, not mean and variance) so one burst neither poisons the baseline nor
-hides in it. State: a fixed bucket ring per client — bounded by the client cap,
-not by query volume.
+hides in it. The finding's `domain` is empty — the detector measures the client,
+not any name — so each client holds one frequency finding. State: a fixed bucket
+ring per client, bounded by the client cap, not by query volume.
 
 - *Boot and wake bursts* (a machine starting, a browser opening many tabs, a
   laptop resuming and re-resolving for every application) are wide, not deep:
@@ -427,8 +468,16 @@ not by query volume.
 ### New destinations (`destination.new_for_client`)
 
 Measures, per client: the first appearance of a domain outside the client's
-historical set. State: a capped per-client domain set, evicted
-least-recently-active.
+historical set. The finding's `domain` is the domain that was new. State: a capped
+per-client domain set, evicted least-recently-active.
+
+First-seen is also the one signal whose findings are rows, one per new domain, so
+the standalone form is capped like any other structure: a client raises at most a
+configured number of standalone first-seen findings per window — the ones with the
+most queries behind them — and every further new domain enriches only. A client
+querying thousands of never-seen names is exactly the case the merge rules exist
+for; without the cap, one finding per name would be the row explosion the rest of
+this model is built to prevent.
 
 This one never stands alone. First-seen is the cheapest signal to collect and the
 easiest to be wrong about — new software, an update server, a meeting link — so
