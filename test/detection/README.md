@@ -11,7 +11,7 @@ go run ./test/detection/cmd/eval --seeds 60   # totals over 60 corpora, a few se
 ```
 
 It needs no network, reads no clock beyond the corpus's own timestamps, and
-finishes in well under a minute (the default corpus is under 20,000 records; the
+finishes in well under a minute (the default corpus is about 20,000 records; the
 whole run is a few hundred milliseconds of compute).
 
 ## The corpus
@@ -78,6 +78,22 @@ Its rules: a behaviour is added **before** the change it judges, and is never ed
 to improve a score. Do not tune against it. When a result there leads to a change, that
 behaviour has become tuning data for it, and the change needs new, unseen behaviours to confirm
 it. Some behaviours are expected to fail and stay for that reason.
+
+### How large the corpus may be
+
+The limit comes from time: 60 corpora, the measurement a detector change quotes, must finish in
+under a minute on one core of a laptop with every detector in the design registered. The test in
+`corpus/corpus_test.go` holds that sum, and one number in it is measured:
+
+```sh
+GOMAXPROCS=1 go test -run xx -bench ScorePerRecord ./test/detection/eval
+```
+
+When the corpus reaches the limit, measure again, change the number that moved, and quote the
+measurement in the pull request. If the time is really used up, make the detectors or the harness
+faster. Do not remove or shorten a behaviour to make room. The number of clients per behaviour may
+change only with every detector's results before and after, and never for behaviours whose clients
+share names, because there the number is part of the case.
 
 Every split is scored with **fresh detector instances** — a detector
 keeps state, so scoring held-out through a detector that had already consumed

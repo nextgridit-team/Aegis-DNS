@@ -39,8 +39,9 @@ const (
 	// ScopeRead permits every read method. A freshly issued token carries this and only
 	// this.
 	ScopeRead Scope = "read"
-	// ScopeRespond permits temporary, expiring incident-response policies. It never
-	// permits permanent policy or configuration.
+	// ScopeRespond permits temporary, expiring incident-response policies, and
+	// acknowledging or closing a finding — incident response on evidence the store already
+	// holds. It never permits permanent policy or configuration.
 	ScopeRespond Scope = "respond"
 	// ScopeAdmin permits every mutating method and credential management.
 	ScopeAdmin Scope = "admin"

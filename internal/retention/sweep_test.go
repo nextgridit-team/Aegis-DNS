@@ -29,7 +29,11 @@ func (f *fakeStore) PruneQueries(_ context.Context, cutoff time.Time, batch int)
 	if f.err != nil {
 		return storage.PruneResult{}, f.err
 	}
-	return f.results[storage.TargetQueryLog], nil
+	res := f.results[storage.TargetQueryLog]
+	if res.Target == "" {
+		res.Target = storage.TargetQueryLog
+	}
+	return res, nil
 }
 
 func (f *fakeStore) PruneAudit(_ context.Context, cutoff time.Time, batch int) (storage.PruneResult, error) {
@@ -39,7 +43,25 @@ func (f *fakeStore) PruneAudit(_ context.Context, cutoff time.Time, batch int) (
 	if f.err != nil {
 		return storage.PruneResult{}, f.err
 	}
-	return f.results[storage.TargetAuditLog], nil
+	res := f.results[storage.TargetAuditLog]
+	if res.Target == "" {
+		res.Target = storage.TargetAuditLog
+	}
+	return res, nil
+}
+
+func (f *fakeStore) PruneFindings(_ context.Context, cutoff time.Time, batch int) (storage.PruneResult, error) {
+	f.calls = append(f.calls, storage.TargetFindings)
+	f.cutoffs = append(f.cutoffs, cutoff)
+	f.batches = append(f.batches, batch)
+	if f.err != nil {
+		return storage.PruneResult{}, f.err
+	}
+	res := f.results[storage.TargetFindings]
+	if res.Target == "" {
+		res.Target = storage.TargetFindings
+	}
+	return res, nil
 }
 
 func (f *fakeStore) RecordPruneFailure(_ context.Context, target string, _ time.Time, detail string) {
@@ -47,15 +69,20 @@ func (f *fakeStore) RecordPruneFailure(_ context.Context, target string, _ time.
 }
 
 // capture is a publisher that keeps what it was given.
-type capture struct{ types []string }
+type capture struct {
+	types    []string
+	payloads []any
+}
 
-func (c *capture) Publish(typ string, _ any) (events.Event, error) {
+func (c *capture) Publish(typ string, payload any) (events.Event, error) {
 	c.types = append(c.types, typ)
+	c.payloads = append(c.payloads, payload)
 	return events.Event{}, nil
 }
 
 func policy(query, audit time.Duration) Policy {
-	return Policy{QueryWindow: query, AuditWindow: audit, SweepInterval: time.Minute, BatchSize: 10}
+	return Policy{QueryWindow: query, AuditWindow: audit, FindingWindow: 30 * 24 * time.Hour,
+		SweepInterval: time.Minute, BatchSize: 10}
 }
 
 // TestUnsetAuditWindowPrunesNothing is the rule that matters most: no window means no prune,
@@ -75,12 +102,45 @@ func TestUnsetAuditWindowPrunesNothing(t *testing.T) {
 			t.Fatal("the sweeper pruned the audit log with no audit window set")
 		}
 	}
-	if len(rep.Runs) != 1 || rep.Runs[0].Target != storage.TargetQueryLog {
-		t.Fatalf("report = %+v, want one query_log run", rep.Runs)
+	if len(rep.Runs) != 2 || rep.Runs[0].Target != storage.TargetQueryLog || rep.Runs[1].Target != storage.TargetFindings {
+		t.Fatalf("report = %+v, want a query_log run and a findings run", rep.Runs)
 	}
 	if len(bus.types) != 1 || bus.types[0] != events.TypeRetentionPruned {
 		t.Fatalf("events = %v, want one %s", bus.types, events.TypeRetentionPruned)
 	}
+}
+
+// TestFindingsPruneRunsUnconditionallyAndNamesItsTarget pins the third table's place in the
+// pass: unlike the audit log, the findings window has no zero sentinel, so the pass runs
+// whatever the audit policy says, and the event it publishes names the findings table.
+func TestFindingsPruneRunsUnconditionallyAndNamesItsTarget(t *testing.T) {
+	store := &fakeStore{results: map[string]storage.PruneResult{
+		storage.TargetFindings: {Target: storage.TargetFindings, Deletions: 2},
+	}}
+	bus := &capture{}
+	s := &Sweeper{Store: store, Bus: bus, Policy: policy(24*time.Hour, 0)}
+	rep, err := s.Tick(context.Background())
+	if err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	found := false
+	for _, run := range rep.Runs {
+		if run.Target == storage.TargetFindings {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("report = %+v, want a findings run beside the query_log one", rep.Runs)
+	}
+	for i, typ := range bus.types {
+		if typ != events.TypeRetentionPruned {
+			continue
+		}
+		if p, ok := bus.payloads[i].(Payload); ok && p.Target == storage.TargetFindings {
+			return
+		}
+	}
+	t.Fatalf("no %s event named the findings target: %v", events.TypeRetentionPruned, bus.types)
 }
 
 // TestAnnounceSaysTheAuditLogIsKept is the visibility half of "unset means never prune": the
@@ -109,13 +169,13 @@ func TestTickComputesEachCutoffFromItsOwnWindow(t *testing.T) {
 	s := &Sweeper{
 		Store: store,
 		Policy: Policy{QueryWindow: 24 * time.Hour, AuditWindow: 30 * 24 * time.Hour,
-			SweepInterval: time.Minute, BatchSize: 5},
+			FindingWindow: 7 * 24 * time.Hour, SweepInterval: time.Minute, BatchSize: 5},
 		Now: func() time.Time { return now },
 	}
 	if _, err := s.Tick(context.Background()); err != nil {
 		t.Fatalf("Tick: %v", err)
 	}
-	if len(store.cutoffs) != 2 {
+	if len(store.cutoffs) != 3 {
 		t.Fatalf("%d passes, want one per table", len(store.cutoffs))
 	}
 	if !store.cutoffs[0].Equal(now.Add(-24 * time.Hour)) {
@@ -123,6 +183,9 @@ func TestTickComputesEachCutoffFromItsOwnWindow(t *testing.T) {
 	}
 	if !store.cutoffs[1].Equal(now.Add(-30 * 24 * time.Hour)) {
 		t.Fatalf("audit cutoff = %v, want %v", store.cutoffs[1], now.Add(-30*24*time.Hour))
+	}
+	if !store.cutoffs[2].Equal(now.Add(-7 * 24 * time.Hour)) {
+		t.Fatalf("findings cutoff = %v, want %v", store.cutoffs[2], now.Add(-7*24*time.Hour))
 	}
 	for _, b := range store.batches {
 		if b != 5 {
@@ -140,7 +203,7 @@ func TestFailingPassIsRecordedAndAnnounced(t *testing.T) {
 	if _, err := s.Tick(context.Background()); err == nil {
 		t.Fatal("Tick returned no error for a failing store")
 	}
-	if len(store.failures) != 2 {
+	if len(store.failures) != 3 {
 		t.Fatalf("%d failure records, want one per table: %v", len(store.failures), store.failures)
 	}
 	failed := 0
@@ -149,8 +212,8 @@ func TestFailingPassIsRecordedAndAnnounced(t *testing.T) {
 			failed++
 		}
 	}
-	if failed != 2 {
-		t.Fatalf("%d failure events, want 2", failed)
+	if failed != 3 {
+		t.Fatalf("%d failure events, want 3", failed)
 	}
 }
 
@@ -159,6 +222,7 @@ func TestPassThatRemovedNothingIsSilent(t *testing.T) {
 	store := &fakeStore{results: map[string]storage.PruneResult{
 		storage.TargetQueryLog: {Target: storage.TargetQueryLog},
 		storage.TargetAuditLog: {Target: storage.TargetAuditLog},
+		storage.TargetFindings: {Target: storage.TargetFindings},
 	}}
 	bus := &capture{}
 	s := &Sweeper{Store: store, Bus: bus, Policy: policy(time.Hour, 2*time.Hour)}
@@ -177,9 +241,10 @@ func TestTickRefusesAnInvalidPolicy(t *testing.T) {
 		name   string
 		policy Policy
 	}{
-		{"no query window", Policy{QueryWindow: 0, SweepInterval: time.Minute, BatchSize: 10}},
-		{"negative audit window", Policy{QueryWindow: time.Hour, AuditWindow: -time.Minute, SweepInterval: time.Minute, BatchSize: 10}},
-		{"audit shorter than queries", Policy{QueryWindow: 24 * time.Hour, AuditWindow: time.Hour, SweepInterval: time.Minute, BatchSize: 10}},
+		{"no query window", Policy{QueryWindow: 0, FindingWindow: time.Hour, SweepInterval: time.Minute, BatchSize: 10}},
+		{"negative audit window", Policy{QueryWindow: time.Hour, AuditWindow: -time.Minute, FindingWindow: time.Hour, SweepInterval: time.Minute, BatchSize: 10}},
+		{"audit shorter than queries", Policy{QueryWindow: 24 * time.Hour, AuditWindow: time.Hour, FindingWindow: time.Hour, SweepInterval: time.Minute, BatchSize: 10}},
+		{"no finding window", Policy{QueryWindow: time.Hour, FindingWindow: 0, SweepInterval: time.Minute, BatchSize: 10}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &fakeStore{results: map[string]storage.PruneResult{}}
@@ -198,7 +263,7 @@ func TestTickRefusesAnInvalidPolicy(t *testing.T) {
 // ever.
 func TestDefaultBatchWhenUnset(t *testing.T) {
 	store := &fakeStore{results: map[string]storage.PruneResult{}}
-	s := &Sweeper{Store: store, Policy: Policy{QueryWindow: time.Hour, SweepInterval: time.Minute, BatchSize: DefaultBatch}}
+	s := &Sweeper{Store: store, Policy: Policy{QueryWindow: time.Hour, FindingWindow: time.Hour, SweepInterval: time.Minute, BatchSize: DefaultBatch}}
 	if _, err := s.Tick(context.Background()); err != nil {
 		t.Fatalf("Tick: %v", err)
 	}

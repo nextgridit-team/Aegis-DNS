@@ -30,7 +30,19 @@ import (
 const (
 	TargetQueryLog = "query_log"
 	TargetAuditLog = "audit_log"
+	TargetFindings = "findings"
 )
+
+// rollbackTx ends the transaction when its caller returns without committing. Rollback
+// answers ErrTxDone once the transaction has committed, which is the expected answer on the
+// success path this defer shares; any other failure belongs to a store that is already
+// failing the caller unwinding it, and the caller's error is the one the operator reads.
+func rollbackTx(tx *sql.Tx) {
+	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+		// Nothing this helper can add: the failure that led here is already returning.
+		_ = err
+	}
+}
 
 // ErrNoRetentionBatch is returned for a batch size below one. It is refused rather than
 // clamped: a caller that asked for zero rows per pass asked for a prune that never finishes,
@@ -112,6 +124,60 @@ func (s *Store) PruneQueries(ctx context.Context, cutoff time.Time, batch int) (
 	}
 	if err := tx.Commit(); err != nil {
 		return res, fmt.Errorf("storage: prune queries: %w", err)
+	}
+	return res, nil
+}
+
+// PruneFindings removes up to batch closed findings older than cutoff, oldest close first.
+// The prune key is closed_at and only closed findings are due: a finding that is open or
+// acknowledged is live state an operator may be reading, and it reaches closed_at only when
+// it closes - so a finding that stays open for a month is never pruned out from under the
+// month it describes, and its retention window starts when it closes. The subselect is the
+// bounded batch, exactly as the query log's pass shapes it, so a writer merging repeats into
+// an open finding cannot widen the set a pass removes.
+func (s *Store) PruneFindings(ctx context.Context, cutoff time.Time, batch int) (PruneResult, error) {
+	if batch < 1 {
+		return PruneResult{}, ErrNoRetentionBatch
+	}
+	if err := s.checkReady(); err != nil {
+		return PruneResult{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	started := time.Now()
+	res := PruneResult{Target: TargetFindings, Cutoff: cutoff.UTC(), PrunedAt: s.nowUTC()}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return res, fmt.Errorf("storage: prune findings: %w", err)
+	}
+	defer rollbackTx(tx)
+
+	del, err := tx.ExecContext(ctx, `
+		DELETE FROM findings WHERE id IN (
+			SELECT id FROM findings
+			WHERE status = 'closed' AND closed_at IS NOT NULL AND closed_at < ?
+			ORDER BY closed_at, id LIMIT ?
+		)`, formatTime(res.Cutoff), batch)
+	if err != nil {
+		return res, fmt.Errorf("storage: prune findings: %w", err)
+	}
+	n, err := del.RowsAffected()
+	if err != nil {
+		return res, fmt.Errorf("storage: prune findings: %w", err)
+	}
+	res.Deletions = int(n)
+	if res.OldestRetained, err = oldestClosedFinding(ctx, tx); err != nil {
+		return res, err
+	}
+	res.More = res.Deletions == batch
+	res.Duration = time.Since(started)
+	if err := insertPrune(ctx, tx, res, "pruned", ""); err != nil {
+		return res, err
+	}
+	if err := tx.Commit(); err != nil {
+		return res, fmt.Errorf("storage: prune findings: %w", err)
 	}
 	return res, nil
 }
@@ -318,7 +384,7 @@ func trimPruneHistory(ctx context.Context, q execer, target string) error {
 // trimmed like any other pass: a store whose prune fails every tick must not grow its own
 // history without bound.
 func (s *Store) RecordPruneFailure(ctx context.Context, target string, cutoff time.Time, detail string) {
-	if target != TargetQueryLog && target != TargetAuditLog {
+	if target != TargetQueryLog && target != TargetAuditLog && target != TargetFindings {
 		return
 	}
 	if _, err := s.db.ExecContext(ctx, `
@@ -351,6 +417,12 @@ type RetentionPrune struct {
 type RetentionState struct {
 	QueryOldest *time.Time `json:"query_oldest_at,omitempty"`
 	AuditOldest *time.Time `json:"audit_oldest_at,omitempty"`
+	// FindingsOldest is the oldest closed_at the findings table still keeps. It is nil while
+	// no finding has closed, which is also nil while no detector has ever run - the state
+	// read does not distinguish "never pruned because nothing closed" from "empty", because
+	// both mean the window has not produced a boundary yet. Open and acknowledged findings
+	// never age out, so they do not appear in this boundary at all.
+	FindingsOldest *time.Time `json:"findings_oldest_at,omitempty"`
 	// Anchors is how many prune anchors the audit chain carries.
 	Anchors int `json:"audit_anchors"`
 	// Last is the most recent recorded pass per target.
@@ -370,10 +442,13 @@ func (s *Store) RetentionState(ctx context.Context) (RetentionState, error) {
 	if out.AuditOldest, err = oldestAudit(ctx, s.db); err != nil {
 		return RetentionState{}, err
 	}
+	if out.FindingsOldest, err = oldestClosedFinding(ctx, s.db); err != nil {
+		return RetentionState{}, err
+	}
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_anchors`).Scan(&out.Anchors); err != nil {
 		return RetentionState{}, fmt.Errorf("storage: retention state: %w", err)
 	}
-	for _, target := range []string{TargetQueryLog, TargetAuditLog} {
+	for _, target := range []string{TargetQueryLog, TargetAuditLog, TargetFindings} {
 		var (
 			p          RetentionPrune
 			cutoff     string
@@ -469,6 +544,14 @@ func oldestQuery(ctx context.Context, q queryer) (*time.Time, error) {
 
 func oldestAudit(ctx context.Context, q queryer) (*time.Time, error) {
 	return oldestAt(ctx, q, `SELECT at FROM audit_log ORDER BY seq LIMIT 1`, TargetAuditLog)
+}
+
+// oldestClosedFinding reads the oldest closed_at the findings table still keeps. Open and
+// acknowledged findings are never pruned and have no close time, so they stand outside this
+// boundary by design: the number is where the window cut, not how old the oldest row is.
+func oldestClosedFinding(ctx context.Context, q queryer) (*time.Time, error) {
+	return oldestAt(ctx, q, `SELECT closed_at FROM findings
+		WHERE status = 'closed' AND closed_at IS NOT NULL ORDER BY closed_at LIMIT 1`, TargetFindings)
 }
 
 // oldestAt reads the oldest row's timestamp from one table, or nil when it holds none.
