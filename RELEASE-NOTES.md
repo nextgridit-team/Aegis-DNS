@@ -26,15 +26,15 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.80` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
-| store schema | head `13` | `ls internal/storage/migrations \| tail -1` prints `00013_policy_networks.sql`; a running instance reports `"store_migrated":"ok: schema 13"` |
+| REST and MCP contract | `1.0.78` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| store schema | head `11` | `ls internal/storage/migrations \| tail -1` prints `00011_policy_networks.sql`; a running instance reports `"store_migrated":"ok: schema 11"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.80
+1.0.78
 $ ls internal/storage/migrations | tail -1
-00013_policy_networks.sql
+00011_policy_networks.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
     ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
@@ -126,10 +126,10 @@ BenchmarkEvaluateNetworkScope-32   	7952509	    284.6 ns/op	    208 B/op	    1 a
 ```
 
 The store carries a policy's own network scope in a new `networks` column (migration
-`00013_policy_networks.sql`, schema head 13); a rule's own scope lives inside its JSON with the
+`00011_policy_networks.sql`, schema head 11); a rule's own scope lives inside its JSON with the
 rest of its content. The verify wire between the policy test and the resolver gained a
 `source_addr`, hashed into the probe digest as the address it names, so an IPv4-mapped spelling
-and the plain IPv4 form are one question. Contract 1.0.80: the policy schemas gained `networks`
+and the plain IPv4 form are one question. Contract 1.0.78: the policy schemas gained `networks`
 and the policy-test description says how a scoped probe is placed.
 
 ## 2026-12-22 — which clients contacted a domain (this tree; in no published image)
