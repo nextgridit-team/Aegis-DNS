@@ -1,9 +1,12 @@
 # Aegis DNS
 
-Aegis DNS is a self-hosted DNS firewall: a resolver that answers permitted names from an upstream
-and refuses blocked ones, driven from policy snapshots you can change at runtime through a REST API
-or an MCP server. It runs as a container, keeps working while its management surface is down, and
-records every change in an audit chain you can verify.
+Aegis DNS is a DNS threat detection, intelligence and response platform in development: a security
+layer meant to turn the DNS traffic on your network into findings an operator or an agent can act
+on, and to turn those findings into enforcement you can scope, verify and reverse. What runs today
+is the layer underneath that aim — a self-hosted DNS firewall: a resolver that answers permitted
+names from an upstream and refuses blocked ones, driven from policy snapshots you can change at
+runtime through a REST API or an MCP server. It runs as a container, keeps working while its
+management surface is down, and records every change in an audit chain you can verify.
 
 Use cases and availability: [nextgridit.com/products/aegis-dns](https://www.nextgridit.com/products/aegis-dns/).
 
@@ -11,6 +14,23 @@ This page takes you from nothing to a resolver answering real queries, then thro
 policy change with its expected answer and its reversal. Everything below was verified against the tree
 this page is published from; the published branch can lag this page by a commit, so where a quote and
 your output disagree, this tree is the authority.
+
+## What works today, and what is planned
+
+The rest of the platform is planned in four areas. The table separates what a checkout of `main`
+does today from what does not exist yet, so this page does not imply a capability that is not
+built; each area links to where its planned work is tracked. It is not a SIEM, a case manager or a
+general log store.
+
+| Area | Available now | Planned |
+| --- | --- | --- |
+| [Behavioral detection](https://github.com/nextgridit-team/Aegis-DNS/milestone/1) | Queries are recorded and kept under retention windows; the only detection is the incident drill's fixed-threshold spike check on its own synthetic traffic, and no platform detector or findings exist yet | Tunneling indicators, DGA-like names, beaconing, subdomain entropy, abnormal query frequency, new or unusual destinations for a client |
+| [Threat correlation](https://github.com/nextgridit-team/Aegis-DNS/milestone/2) | Block-list feeds in three dialects (hosts, Adblock, RPZ) sync into the ruleset | Evidence from EDR alerts, firewall events and WAF findings; repeated blocked communication attempts; which clients contacted a domain |
+| [Active response](https://github.com/nextgridit-team/Aegis-DNS/milestone/3) | A `respond`-scoped credential contains a client with a temporary policy, verifies the block took effect, and reverses it; a candidate policy's impact can be previewed against recorded queries | Containment driven by a finding; policies scoped to a network; comparing candidate policies against recorded traffic; verification that keeps running until a temporary policy expires |
+| [Agent-native operation](https://github.com/nextgridit-team/Aegis-DNS/milestone/4) | REST API and MCP server over the same methods behind scoped credentials (`read`, `respond`, `admin`), a verifiable audit chain, a read-only dashboard with an event list, and an incident drill (`make drill`) | Signed webhook delivery; credentials limited to named clients and a maximum duration; an MCP prompt that walks an agent through a finding; a drill extended from detection to rollback |
+
+Detection, when built, will read recorded queries in the management plane; nothing on the answer
+path waits for it.
 
 ## Published images
 
