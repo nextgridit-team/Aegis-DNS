@@ -307,13 +307,17 @@ type ClientImpact struct {
 // ImpactPreview is the dry-run result of a prospective rule set against recorded query
 // history. Produced by a pure function over (candidate set, query log window).
 type ImpactPreview struct {
-	CandidateGeneration uint64         `json:"candidate_generation"`
-	WindowHours         int            `json:"window_hours"`
-	MatchedQueries      int64          `json:"matched_queries"`
-	AffectedClients     int            `json:"affected_clients"`
-	TopClients          []ClientImpact `json:"top_clients"`
-	SampleMatches       []string       `json:"sample_matches"`
-	CollateralRisk      bool           `json:"collateral_risk"`
+	CandidateGeneration uint64 `json:"candidate_generation"`
+	WindowHours         int    `json:"window_hours"`
+	MatchedQueries      int64  `json:"matched_queries"`
+	// HistoryTruncated is true when the window held more samples than the preview replays,
+	// so every count in this preview is a lower bound, not a total. A preview that counts
+	// what it saw must say when it did not see all of it.
+	HistoryTruncated bool           `json:"history_truncated"`
+	AffectedClients  int            `json:"affected_clients"`
+	TopClients       []ClientImpact `json:"top_clients"`
+	SampleMatches    []string       `json:"sample_matches"`
+	CollateralRisk   bool           `json:"collateral_risk"`
 	// Diff is what the candidate would change in the rule table. It compares content by
 	// (pattern, match, action) and never by rule id: ids are provenance-bearing (D65), so
 	// an id that moves while the rule stays the same is not a change.
@@ -549,6 +553,7 @@ func Preview(set *CompiledSet, w ImpactWindow) ImpactPreview {
 	samples := w.Samples
 	if len(samples) > PreviewMaxSamples {
 		samples = samples[:PreviewMaxSamples]
+		out.HistoryTruncated = true
 	}
 	for _, s := range samples {
 		dec := Evaluate(set, MatchInput{

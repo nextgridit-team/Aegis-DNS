@@ -834,34 +834,6 @@ func (s *Store) GetQuery(ctx context.Context, id int64) (QueryRow, error) {
 // ErrNoQuery is returned for a query id that names no row.
 var ErrNoQuery = errors.New("storage: no such query")
 
-// QuerySamples aggregates recorded queries by (name, qtype, client) since a bound, for a
-// preview window. The bound is the caller's: storage does not decide what "recent" means.
-func (s *Store) QuerySamples(ctx context.Context, since time.Time, limit int) ([]QueryRow, error) {
-	if err := s.checkReady(); err != nil {
-		return nil, err
-	}
-	limit = clampLimit(limit)
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT MIN(id), MIN(at), client_id, client_tag, name, qtype, MIN(rcode), MIN(action),
-		       MIN(rule_id), MIN(generation), MIN(upstream), SUM(elapsed_us) / COUNT(*)
-		FROM query_log WHERE at >= ?
-		GROUP BY name, qtype, client_id, client_tag
-		ORDER BY COUNT(*) DESC LIMIT ?`, formatTime(since), limit)
-	if err != nil {
-		return nil, fmt.Errorf("storage: query samples: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var out []QueryRow
-	for rows.Next() {
-		r, err := scanQuery(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
-}
-
 // QueryStats is the aggregate a dashboard reads: how much traffic the window held, how much
 // of it was not allowed, how much was answered without an upstream, and which names carried
 // the blocks. CacheHitPct is derived from NoUpstream over Total at the service layer; storage
