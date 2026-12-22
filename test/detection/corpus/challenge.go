@@ -26,8 +26,9 @@ import (
 // Challenge is the set of unseen shapes a finished detector is measured on once.
 const Challenge Split = "challenge"
 
-// challengeInstances is how many clients each challenge behaviour gets.
-const challengeInstances = 3
+// challengeInstances is how many clients each challenge behaviour gets. It is small so that the
+// list of behaviours can grow inside the corpus's size limit; --seeds gives the sample size.
+const challengeInstances = 2
 
 // challengeSeedOffset separates the challenge stream from the main corpus's stream.
 const challengeSeedOffset = 1_000_003
