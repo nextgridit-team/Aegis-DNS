@@ -24,7 +24,7 @@ each on the address you choose. A shape that keeps both on this machine:
 
 On start-up the log names the listener and the tool count:
 
-    aegisd MCP over streamable HTTP addr=127.0.0.1:8090 tools=32
+    aegisd MCP over streamable HTTP addr=127.0.0.1:8090 tools=37
 
 ## Connecting over the network
 
@@ -55,7 +55,7 @@ three the REST API uses, with the same ladder: `admin` implies `respond` implies
 - `respond` adds the temporary-policy path — a policy with a `ttl` and an `incident_id` that
   expires on its own — and the triage decision: `findings.set_status` acknowledges or closes
   a finding;
-- `admin` adds management: feeds, publishing, approvals, credentials.
+- `admin` adds management: feeds, publishing, approvals, credentials, webhook subscriptions.
 
 A call outside the session's scopes is refused with the scope it needs, on both faces alike.
 
