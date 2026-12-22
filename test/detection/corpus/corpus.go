@@ -227,6 +227,8 @@ type behaviour struct {
 	// shared marks a challenge behaviour whose clients ask for the same names. How many
 	// clients do is part of the case, so it always gets sharedInstances of them.
 	shared bool
+	// single gives a challenge behaviour one client a corpus, to save room.
+	single bool
 }
 
 // label returns a deterministic pseudo-random label: base32-shaped, which is
