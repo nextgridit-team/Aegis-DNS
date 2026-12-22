@@ -1,3 +1,6 @@
+# Data-plane only: this demo starts the resolver and a stub upstream, with no management plane,
+# so it serves no REST API and no MCP listener. To enable the MCP server on a deployment, see
+# docs/runbooks/mcp.md.
 services:
   resolver:
     build:
