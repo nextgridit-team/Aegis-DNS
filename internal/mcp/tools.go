@@ -706,6 +706,36 @@ func Catalog() []*tool {
 			},
 		},
 		{
+			Name: "queries.domain_clients", Title: "Clients that contacted a domain",
+			Description: "Which clients contacted one domain inside a window: who asked, when they first and last asked, and how much of their traffic to it was allowed versus blocked — the per-client answer to an incident Stats can only total. The domain matches exactly by default; subdomains=true also counts names one or more labels under it, at label boundaries only (a.example.test counts for example.test, notexample.test does not). The domain is lowercased and a trailing dot is dropped. The window defaults to 15m and is clamped to [1m, 24h]; the answer states the window it used. At most 200 clients are returned, newest activity first, with `truncated` true when the cap cut the list. The aggregation happens in app.QueryService.DomainClients, so this and GET /api/v1/domains/{domain}/clients cannot disagree.",
+			Scope:       app.ScopeRead,
+			Service:     "Queries.DomainClients",
+			Schema: object(map[string]any{
+				"domain":     str("The domain to answer for, e.g. example.test. Lowercase without a trailing dot; uppercase and one trailing dot are accepted and normalized."),
+				"subdomains": boolProp("Also count names one or more labels under the domain, at label boundaries only. The bare domain always counts."),
+				"window":     dur("Window shorthand such as 15m or 1h. Defaults to 15m, clamped to [1m, 24h]."),
+			}, "domain"),
+			Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
+				var in struct {
+					Domain     string `json:"domain"`
+					Subdomains bool   `json:"subdomains"`
+					Window     string `json:"window"`
+				}
+				if err := args(raw, &in); err != nil {
+					return nil, err
+				}
+				f := app.DomainClientsFilter{Domain: in.Domain, Subdomains: in.Subdomains}
+				if in.Window != "" {
+					d, err := time.ParseDuration(in.Window)
+					if err != nil {
+						return nil, app.Invalid("window", "must be a Go duration such as 15m or 1h")
+					}
+					f.Window = d
+				}
+				return s.Queries.DomainClients(ctx, f)
+			},
+		},
+		{
 			Name: "queries.get", Title: "Get a recorded query",
 			Description: "One query-log entry by id.",
 			Scope:       app.ScopeRead,

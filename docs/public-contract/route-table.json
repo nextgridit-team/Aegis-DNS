@@ -1,5 +1,5 @@
 {
-  "contract_version": "1.0.72",
+  "contract_version": "1.0.73",
   "routes": [
     {
       "method": "GET",
@@ -79,6 +79,15 @@
       "path": "/api/v1/capabilities",
       "scopes": [],
       "public": true,
+      "destructive": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/domains/{domain}/clients",
+      "scopes": [
+        "read"
+      ],
+      "public": false,
       "destructive": false
     },
     {

@@ -1,5 +1,5 @@
 {
-  "contract_version": "1.0.72",
+  "contract_version": "1.0.73",
   "routes": [
     {
       "method": "GET",
@@ -54,6 +54,12 @@
       "path": "/api/v1/capabilities",
       "scope": "public",
       "exemption": "3.2"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/domains/{domain}/clients",
+      "scope": "read",
+      "tool": "queries.domain_clients"
     },
     {
       "method": "GET",
@@ -300,6 +306,10 @@
     {
       "name": "policies.update",
       "route": "PUT /api/v1/policies/{id}"
+    },
+    {
+      "name": "queries.domain_clients",
+      "route": "GET /api/v1/domains/{domain}/clients"
     },
     {
       "name": "queries.get",

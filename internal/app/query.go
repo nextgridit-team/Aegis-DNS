@@ -21,6 +21,10 @@ type QueryService interface {
 	// the ingest path shed. The aggregation lives here and nowhere else, so REST and MCP
 	// read the same numbers by construction.
 	Stats(ctx context.Context, f StatsFilter) (Stats, error)
+	// DomainClients [read] [scope: read] lists the clients that contacted one domain
+	// inside a window (contract 1.0.73): who asked, when they first and last asked, and
+	// how much of their traffic was allowed versus blocked. Same shape on REST and MCP.
+	DomainClients(ctx context.Context, f DomainClientsFilter) (DomainClients, error)
 }
 
 // QueryFilter narrows a query-log read.
@@ -49,6 +53,41 @@ type StatsFilter struct {
 type NameCount struct {
 	Name  string `json:"name"`
 	Count int64  `json:"count"`
+}
+
+// DomainClientsFilter bounds a per-domain client read. Domain is the name to answer for;
+// it is normalized (lowercased, trailing dot dropped) and validated here, so both faces
+// accept the same spellings and refuse the same mistakes. Subdomains widens the match to
+// names one or more labels under the domain, at label boundaries only. Window is the same
+// shorthand Stats honours, with the same default and clamp.
+type DomainClientsFilter struct {
+	Domain     string        `json:"domain,omitempty"`
+	Subdomains bool          `json:"subdomains,omitempty"`
+	Window     time.Duration `json:"window,omitempty"`
+}
+
+// DomainClient is one client's traffic to the domain inside the window (1.0.73).
+type DomainClient struct {
+	ClientID  string    `json:"client_id"`
+	ClientTag string    `json:"client_tag,omitempty"`
+	FirstSeen time.Time `json:"first_seen"`
+	LastSeen  time.Time `json:"last_seen"`
+	Queries   int64     `json:"queries"`
+	Allowed   int64     `json:"allowed"`
+	Blocked   int64     `json:"blocked"`
+}
+
+// DomainClients is the per-domain answer (1.0.73: additive). Clients is capped at
+// DomainClientsMaxClients and ordered by most recent activity first, then client id, so
+// two runs over the same rows agree. Truncated says the cap cut clients off: the caller
+// knows to narrow the window rather than to read the list as everyone. A domain nobody
+// contacted is an empty list over the stated window, not an error.
+type DomainClients struct {
+	Domain            string         `json:"domain"`
+	IncludeSubdomains bool           `json:"include_subdomains"`
+	WindowSeconds     int            `json:"window_seconds"`
+	Clients           []DomainClient `json:"clients"`
+	Truncated         bool           `json:"truncated"`
 }
 
 // Stats is the aggregate summary (1.0.63: additive). TopBlocked is capped at StatsTopNames
@@ -92,6 +131,10 @@ const (
 	MaxStatsWindow = 24 * time.Hour
 	// StatsTopNames caps TopBlocked.
 	StatsTopNames = 10
+	// DomainClientsMaxClients caps the per-domain client list (1.0.73). A cap an agent
+	// cannot read is a cap it will mistake for the whole answer, so the answer carries
+	// `truncated` beside it.
+	DomainClientsMaxClients = 200
 )
 
 // QueryEntry is one recorded query as the API renders it.
@@ -236,6 +279,102 @@ func (s *queryService) Stats(ctx context.Context, f StatsFilter) (Stats, error) 
 		out.VerifyAnswered, out.VerifyFailed, out.VerifyDropped = s.deps.VerifyCounters()
 	}
 	return out, nil
+}
+
+// DomainClients answers "who is being affected by this domain" over a window. The domain is
+// normalized and validated here rather than in either face, so the REST path parameter, the
+// MCP argument and the stored spelling all meet on one form: lowercase, no trailing dot, a
+// syntactically plausible name (letters, digits, hyphens, underscores; labels 1-63; total
+// <= 253). A domain that fails that is refused as 422 with the field named, on both faces.
+//
+// The window is the same shorthand Stats honours — default 15m, clamped to [1m, 24h] — so
+// the two reads of the same incident cannot disagree about what "recent" means.
+//
+// Truncation: the store is asked for one row past the cap; a full cap+1 answer is reported
+// truncated and shortened to the cap, so a caller can always tell "everyone" from "the
+// first two hundred".
+func (s *queryService) DomainClients(ctx context.Context, f DomainClientsFilter) (DomainClients, error) {
+	if _, err := s.authorize(ctx, op{action: "query.domain_clients", objectType: "query", need: ScopeRead}); err != nil {
+		return DomainClients{}, err
+	}
+	domain, err := normalizeDomain(f.Domain)
+	if err != nil {
+		return DomainClients{}, err
+	}
+	w := f.Window
+	if w == 0 {
+		w = DefaultStatsWindow
+	}
+	if w < MinStatsWindow {
+		w = MinStatsWindow
+	}
+	if w > MaxStatsWindow {
+		w = MaxStatsWindow
+	}
+	now := s.now()
+	since := now.Add(-w)
+	rows, err := s.deps.Queries.DomainClients(ctx, storage.DomainClientsFilter{
+		Domain: domain, Subdomains: f.Subdomains, Since: since, Until: now, Limit: DomainClientsMaxClients + 1,
+	})
+	if err != nil {
+		return DomainClients{}, Internal(err.Error())
+	}
+	out := DomainClients{
+		Domain:            domain,
+		IncludeSubdomains: f.Subdomains,
+		WindowSeconds:     int(w.Seconds()),
+		Clients:           make([]DomainClient, 0, min(len(rows), DomainClientsMaxClients)),
+	}
+	for _, row := range rows {
+		if len(out.Clients) == DomainClientsMaxClients {
+			out.Truncated = true
+			break
+		}
+		out.Clients = append(out.Clients, DomainClient{
+			ClientID: row.ClientID, ClientTag: row.ClientTag,
+			FirstSeen: row.FirstAt, LastSeen: row.LastAt,
+			Queries: row.Queries, Allowed: row.Allowed, Blocked: row.Blocked,
+		})
+	}
+	return out, nil
+}
+
+// normalizeDomain brings a caller's domain to the stored spelling and refuses what cannot be
+// a name: it lowercases, drops one trailing dot, and checks the LDH shape (labels of 1-63
+// letters/digits/hyphens/underscores, dot-separated, 253 bytes total, at least one label).
+// The same rules the policy pattern compiler applies, so a domain accepted for a rule is
+// accepted here and vice versa.
+func normalizeDomain(in string) (string, error) {
+	d := strings.ToLower(strings.TrimSpace(in))
+	d = strings.TrimSuffix(d, ".")
+	if d == "" {
+		return "", Invalid("domain", "a domain is required")
+	}
+	if len(d) > 253 {
+		return "", Invalid("domain", "must be at most 253 characters")
+	}
+	for _, label := range strings.Split(d, ".") {
+		if !validLabel(label) {
+			return "", Invalid("domain", "each label must be 1-63 letters, digits, hyphens or underscores")
+		}
+	}
+	return d, nil
+}
+
+// validLabel is one dot-separated part of a domain: 1-63 characters from the LDH set plus
+// underscore, the characters a name can carry in the query log and a zone file alike.
+func validLabel(label string) bool {
+	if l := len(label); l < 1 || l > 63 {
+		return false
+	}
+	for _, r := range label {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func toQueryEntry(row storage.QueryRow) QueryEntry {

@@ -80,6 +80,11 @@ type QueryStore interface {
 	// rather than every row on the wire (contract 1.0.63). clientID narrows the window to one
 	// client in the same statement; empty means every client.
 	QueryStats(ctx context.Context, since, until time.Time, clientID string, top int) (storage.QueryStats, error)
+	// DomainClients aggregates query_log per client for one domain (contract 1.0.73), so
+	// the read is one grouped statement over the name rather than every row on the wire.
+	// The filter's Subdomains widens the match to names under the domain, at label
+	// boundaries only.
+	DomainClients(ctx context.Context, f storage.DomainClientsFilter) ([]storage.ClientActivity, error)
 }
 
 // TokenStore is the credential repository.
