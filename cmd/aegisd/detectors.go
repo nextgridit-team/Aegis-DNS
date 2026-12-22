@@ -24,6 +24,15 @@ type detectorFlags struct {
 	dgaBits          *int
 	dgaFailed        *int
 	dgaFailedPercent *int
+
+	tunnelEnabled      *bool
+	tunnelWindow       *time.Duration
+	tunnelLabels       *int
+	tunnelSubdomainLen *int
+	tunnelBits         *int
+	tunnelVolume       *int
+	tunnelTXTPercent   *int
+	tunnelNameLength   *int
 }
 
 // registerDetectorFlags declares the flags. Call it before flag.Parse.
@@ -31,6 +40,7 @@ func registerDetectorFlags(env *envReader) detectorFlags {
 	var f detectorFlags
 	f.registerEntropy(env)
 	f.registerDGA(env)
+	f.registerTunnel(env)
 	return f
 }
 
@@ -75,6 +85,34 @@ func (f *detectorFlags) registerDGA(env *envReader) {
 		"share of a client's distinct domains that must fail for that (env AEGIS_DETECTION_DGA_MIN_FAILED_PERCENT)")
 }
 
+func (f *detectorFlags) registerTunnel(env *envReader) {
+	def := detection.DefaultTunnelConfig()
+	f.tunnelEnabled = flag.Bool("detection-tunnel-enabled",
+		env.bool("AEGIS_DETECTION_TUNNEL_ENABLED", def.Enabled),
+		"run the DNS tunneling detector (env AEGIS_DETECTION_TUNNEL_ENABLED)")
+	f.tunnelWindow = flag.Duration("detection-tunnel-window",
+		env.duration("AEGIS_DETECTION_TUNNEL_WINDOW", def.Window),
+		"how far back payload-shaped subdomains count (env AEGIS_DETECTION_TUNNEL_WINDOW)")
+	f.tunnelLabels = flag.Int("detection-tunnel-min-labels",
+		env.integer("AEGIS_DETECTION_TUNNEL_MIN_LABELS", def.MinLabels),
+		"distinct payload-shaped subdomains under one domain that raise a finding (env AEGIS_DETECTION_TUNNEL_MIN_LABELS)")
+	f.tunnelSubdomainLen = flag.Int("detection-tunnel-min-subdomain-length",
+		env.integer("AEGIS_DETECTION_TUNNEL_MIN_SUBDOMAIN_LENGTH", def.MinSubdomainLength),
+		"mean characters those subdomains must carry (env AEGIS_DETECTION_TUNNEL_MIN_SUBDOMAIN_LENGTH)")
+	f.tunnelBits = flag.Int("detection-tunnel-min-bits",
+		env.integer("AEGIS_DETECTION_TUNNEL_MIN_BITS", def.MinBits),
+		"bits of evidence for generated text one subdomain needs to count (env AEGIS_DETECTION_TUNNEL_MIN_BITS)")
+	f.tunnelVolume = flag.Int("detection-tunnel-min-volume",
+		env.integer("AEGIS_DETECTION_TUNNEL_MIN_VOLUME", def.MinVolume),
+		"payload-shaped queries under the domain, inside the window, that make the severity high (env AEGIS_DETECTION_TUNNEL_MIN_VOLUME)")
+	f.tunnelTXTPercent = flag.Int("detection-tunnel-min-txt-percent",
+		env.integer("AEGIS_DETECTION_TUNNEL_MIN_TXT_PERCENT", def.MinTXTPercent),
+		"share of those queries on TXT records that reads as a payload channel (env AEGIS_DETECTION_TUNNEL_MIN_TXT_PERCENT)")
+	f.tunnelNameLength = flag.Int("detection-tunnel-min-name-length",
+		env.integer("AEGIS_DETECTION_TUNNEL_MIN_NAME_LENGTH", def.MinNameLength),
+		"mean length of the whole names that makes the finding high-confidence (env AEGIS_DETECTION_TUNNEL_MIN_NAME_LENGTH)")
+}
+
 // build validates the parsed thresholds and constructs the enabled detectors. A disabled
 // detector's thresholds are validated too: a value that would be refused when it is switched
 // on is refused now.
@@ -100,6 +138,19 @@ func (f detectorFlags) build(cfg detection.Config) ([]detection.Detector, error)
 	if err := dga.Validate(); err != nil {
 		return nil, err
 	}
+	tunnel := detection.TunnelConfig{
+		Enabled:            *f.tunnelEnabled,
+		Window:             *f.tunnelWindow,
+		MinLabels:          *f.tunnelLabels,
+		MinSubdomainLength: *f.tunnelSubdomainLen,
+		MinBits:            *f.tunnelBits,
+		MinVolume:          *f.tunnelVolume,
+		MinTXTPercent:      *f.tunnelTXTPercent,
+		MinNameLength:      *f.tunnelNameLength,
+	}
+	if err := tunnel.Validate(); err != nil {
+		return nil, err
+	}
 	state := detection.StateFactory{MaxClients: cfg.MaxClients, MaxDomains: cfg.MaxDomains}
 	var detectors []detection.Detector
 	if entropy.Enabled {
@@ -107,6 +158,9 @@ func (f detectorFlags) build(cfg detection.Config) ([]detection.Detector, error)
 	}
 	if dga.Enabled {
 		detectors = append(detectors, detection.NewDGA(state, dga))
+	}
+	if tunnel.Enabled {
+		detectors = append(detectors, detection.NewTunnel(state, tunnel))
 	}
 	return detectors, nil
 }

@@ -45,6 +45,14 @@ Each detector adds an enable switch and its thresholds:
 | `-detection-dga-min-bits` | `AEGIS_DETECTION_DGA_MIN_BITS` | `3` | bits of evidence for generated text that make a name unlikely |
 | `-detection-dga-min-failed` | `AEGIS_DETECTION_DGA_MIN_FAILED` | `40` | distinct names of any kind that do not exist that raise when most lookups fail (2 to 256; it also sizes the per-client histories at four times this) |
 | `-detection-dga-min-failed-percent` | `AEGIS_DETECTION_DGA_MIN_FAILED_PERCENT` | `60` | the share of the client's distinct domains that must fail for that |
+| `-detection-tunnel-enabled` | `AEGIS_DETECTION_TUNNEL_ENABLED` | `true` | run the DNS tunneling detector |
+| `-detection-tunnel-window` | `AEGIS_DETECTION_TUNNEL_WINDOW` | `3h` | how far back payload-shaped subdomains count |
+| `-detection-tunnel-min-labels` | `AEGIS_DETECTION_TUNNEL_MIN_LABELS` | `20` | distinct payload-shaped subdomains under one domain that raise (2 to 256; it also sizes the per-pair history at four times this) |
+| `-detection-tunnel-min-subdomain-length` | `AEGIS_DETECTION_TUNNEL_MIN_SUBDOMAIN_LENGTH` | `20` | mean characters those subdomains must carry |
+| `-detection-tunnel-min-bits` | `AEGIS_DETECTION_TUNNEL_MIN_BITS` | `10` | bits of evidence for generated text over words that one subdomain needs to count |
+| `-detection-tunnel-min-volume` | `AEGIS_DETECTION_TUNNEL_MIN_VOLUME` | `40` | payload-shaped queries under the domain, inside the window, that make the severity high |
+| `-detection-tunnel-min-txt-percent` | `AEGIS_DETECTION_TUNNEL_MIN_TXT_PERCENT` | `50` | the share of those queries on TXT records that reads as a payload channel |
+| `-detection-tunnel-min-name-length` | `AEGIS_DETECTION_TUNNEL_MIN_NAME_LENGTH` | `48` | mean length of the whole names that makes the finding high-confidence |
 
 They are `aegisd` settings rather than resolver settings because `aegisd` is the process
 that reads the query log: the resolver neither records nor detects, and a bound it cannot
@@ -133,6 +141,39 @@ Expect it to name a mail server that checks the sender domains of junk mail, now
 that looks for unregistered names, such as a brand monitor, has exactly the shape it looks for. It
 does not see an algorithm whose names resolve, nor anything behind an upstream that answers
 missing names with an address instead of NXDOMAIN.
+
+## The DNS tunneling detector
+
+`tunnel.label_shape` raises when one client asks for many distinct, long, generated-looking
+subdomains under one registrable domain, in queries that were answered. That is the shape of a
+data channel over DNS: encoded chunks travel as labels, and the client comes back for the next
+one. It is one updatable finding per client and domain, and its evidence is the six measures
+that made it raise: distinct labels, mean characters those labels carry, bits of evidence for
+generated text, payload-shaped query volume inside the window, the share on TXT records, and
+the mean length of the whole names.
+
+Severity is `high` when at least half the payload-shaped queries are on TXT records and the
+volume passes 40; confidence is `high` when the whole names average 48 characters. A tunnel
+that carries its data on A records, or in small chunks, raises at `medium`.
+
+A subdomain only counts when the query was answered — a channel that works is the thing worth
+naming — and when its label reads as generated text. Names that do not count:
+
+- **Shared names**: another client asked for the same subdomain under the same domain. Payload
+  chunks are sent once; a name two clients look up is a name they both use. When enough distinct
+  clients ask under one domain (eight at the defaults), the domain reads as shared
+  infrastructure and stops raising for everyone, permanently for as long as the state holds.
+- **Names returned to**: the client resolved this subdomain before, more than a minute ago. A
+  retry, or an A and AAAA pair, does not count as a return.
+
+Expect it to stay quiet on the benign corpus: hashed pod names and cache-busting labels carry
+too few bits and are reused or shared, not streamed. It does not see payloads encoded as
+pronounceable text, a channel that hops to a fresh registrable domain every few labels, or a
+tunnel slower than its label threshold per window. The state is two maps capped by
+`-detection-max-domains`, one per client and domain and one per domain; with both full of
+completely used entries at the defaults they hold on the order of 100 MB. A client that sends
+payload-shaped labels to more domains than the cap evicts older pairs, which shows as
+`evictions`.
 
 ## Restart: state is replayed, findings are not
 

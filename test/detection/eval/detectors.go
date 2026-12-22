@@ -15,5 +15,6 @@ func Detectors() []detection.Detector {
 	return []detection.Detector{
 		detection.NewSubdomainEntropy(state, detection.DefaultSubdomainEntropyConfig()),
 		detection.NewDGA(state, detection.DefaultDGAConfig()),
+		detection.NewTunnel(state, detection.DefaultTunnelConfig()),
 	}
 }
