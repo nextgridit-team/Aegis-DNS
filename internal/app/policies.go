@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -161,9 +162,27 @@ func (s *policyService) PreviewPolicy(ctx context.Context, spec policy.PolicySpe
 	for _, row := range sampleRows {
 		// Hits is the group's query count, so a name queried many times counts that many
 		// times, not once.
+		//
+		// The data plane records which client asked (its binding id) when the recorder
+		// knew one, and its tag on every row. Either way the log never records the
+		// address the query came from, so the sources are the addresses the client's
+		// prefixes cover — one representative per prefix, its base address, taken from
+		// the id when the row carries one and otherwise from every binding that
+		// produces the recorded tag. A client with no prefixes either way (an id the
+		// config no longer binds, a tag no binding produces) replays with no address,
+		// and a network-scoped rule does not admit it: the preview says the rule does
+		// not touch that history rather than guessing a network for it.
+		declared := s.deps.Clients.PrefixesForID(row.ClientID)
+		if row.ClientID == "" {
+			declared = s.deps.Clients.PrefixesForTag(row.ClientTag)
+		}
+		var sources []netip.Addr
+		for _, p := range declared {
+			sources = append(sources, sampleAddr(p))
+		}
 		window.Samples = append(window.Samples, policy.QuerySample{
 			Name: row.Name, QType: row.QType, ClientID: row.ClientID,
-			ClientTag: row.ClientTag, Hits: row.Hits,
+			ClientTag: row.ClientTag, Hits: row.Hits, Sources: sources,
 		})
 	}
 	// The diff is against the stored policy with the same name, so previewing an update
@@ -179,6 +198,26 @@ func (s *policyService) PreviewPolicy(ctx context.Context, spec policy.PolicySpe
 	// makes the counts lower bounds, and the response says so once for both.
 	preview.HistoryTruncated = preview.HistoryTruncated || truncated
 	return preview, nil
+}
+
+// sampleAddr picks the address a replayed sample asks from inside one prefix a
+// client's binding declares: the prefix's base address, unmapped so a 4-in-6
+// spelling of an IPv4 prefix asks the same question the packet path asks. A
+// bare address (which config also accepts) is its own representative.
+//
+// House rule D48: a binding prefix that does not parse has already passed config
+// validation, so this is a config/validator disagreement, not an operator
+// mistake — it panics rather than skipping the prefix, because a skipped prefix
+// would replay that client's history with no address and a network-scoped rule
+// would quietly not apply to it.
+func sampleAddr(p string) netip.Addr {
+	if pref, err := netip.ParsePrefix(p); err == nil {
+		return pref.Masked().Addr().Unmap()
+	}
+	if a, err := netip.ParseAddr(p); err == nil {
+		return a.Unmap()
+	}
+	panic("app: client prefix " + strconv.Quote(p) + " passed config validation but does not parse")
 }
 
 // PreviewDelete returns the content a delete would remove, with read scope. It is the dry
@@ -350,6 +389,7 @@ func (s *policyService) CreatePolicy(ctx context.Context, spec policy.PolicySpec
 		Mode:        spec.Mode.String(),
 		Priority:    spec.Priority,
 		ClientIDs:   strings.Join(spec.ClientIDs, ","),
+		Networks:    strings.Join(spec.Networks, ","),
 		RulesJSON:   mustRulesJSON(spec.Rules),
 		State:       state,
 		Version:     1,
@@ -444,6 +484,7 @@ func (s *policyService) CreateTemporary(ctx context.Context, spec policy.TempPol
 		Mode:        spec.Mode.String(),
 		Priority:    spec.Priority,
 		ClientIDs:   strings.Join(spec.ClientIDs, ","),
+		Networks:    strings.Join(spec.Networks, ","),
 		RulesJSON:   mustRulesJSON(spec.Rules),
 		State:       policy.PolicyActive.String(),
 		Version:     1,
@@ -545,6 +586,7 @@ func (s *policyService) UpdatePolicy(ctx context.Context, id string, spec policy
 	row.Mode = spec.Mode.String()
 	row.Priority = spec.Priority
 	row.ClientIDs = strings.Join(spec.ClientIDs, ",")
+	row.Networks = strings.Join(spec.Networks, ",")
 	row.RulesJSON = mustRulesJSON(spec.Rules)
 	row.Version++
 	row.Enforcement = policy.EnforcementAccepted.String()
@@ -619,6 +661,7 @@ func (s *policyService) RevertPolicy(ctx context.Context, ref policy.PolicyVersi
 	row.Mode = old.Mode
 	row.Priority = old.Priority
 	row.ClientIDs = old.ClientIDs
+	row.Networks = old.Networks
 	row.RulesJSON = old.RulesJSON
 	row.Version++
 	row.Enforcement = policy.EnforcementAccepted.String()
@@ -723,24 +766,37 @@ func (s *policyService) prober() Prober {
 	return nil
 }
 
-// scopedProber is the optional half of Prober: a live table that can take a client tag. The
-// verification client and the in-process loader both implement it; a test double that cannot
-// answer a tag is refused rather than silently asked the unscoped question.
+// scopedProber is the optional half of Prober: a live table that can take a client tag
+// and a source address. The verification client and the in-process loader both
+// implement it; a test double that cannot answer a scope is refused rather than
+// silently asked the unscoped question.
 type scopedProber interface {
-	VerifyFor(ctx context.Context, patterns []string, expected policy.Action, clientTag string) ([]dns.Verification, error)
+	VerifyFor(ctx context.Context, patterns []string, expected policy.Action, clientTag string, source netip.Addr) ([]dns.Verification, error)
 }
 
-// probeWithTag asks the live table the question a source carrying tag would ask. An empty tag
-// is the unscoped question; a non-empty tag on a table that cannot take one is an error, never
+// probeCase is one vantage point a policy test probes from: the rule asked,
+// and the client tag and source address the data plane would answer from.
+type probeCase struct {
+	rule policy.Rule
+	tag  string
+	addr netip.Addr
+}
+
+// probeFrom asks the live table the question a source carrying the case's tag
+// at its address would ask. An empty tag and a zero address are the unscoped
+// question; a non-empty one on a table that cannot take it is an error, never
 // an allow.
-func probeWithTag(p Prober, ctx context.Context, pattern string, expected policy.Action, tag string) ([]dns.Verification, error) {
+func probeFrom(ctx context.Context, p Prober, c probeCase) ([]dns.Verification, error) {
 	if scoped, ok := p.(scopedProber); ok {
-		return scoped.VerifyFor(ctx, []string{pattern}, expected, tag)
+		return scoped.VerifyFor(ctx, []string{c.rule.Pattern}, c.rule.Action, c.tag, c.addr)
 	}
-	if tag != "" {
+	if c.tag != "" {
 		return nil, errors.New("the live rule table cannot answer a client-scoped probe")
 	}
-	return p.Verify(ctx, []string{pattern}, expected)
+	if c.addr.IsValid() {
+		return nil, errors.New("the live rule table cannot answer a network-scoped probe")
+	}
+	return p.Verify(ctx, []string{c.rule.Pattern}, c.rule.Action)
 }
 
 // TestPolicy is the probe and the single writer of VerifiedBlocking: a rule that says the
@@ -795,15 +851,33 @@ func (s *policyService) TestPolicy(ctx context.Context, id, clientTag string) (p
 	// is the shape policies.create accepts, keeps its tags there and not on the policy row.
 	// Probe each tag a rule is scoped to, or the one the caller named, and keep the unscoped
 	// question only for a rule that covers every client.
-	type probeCase struct {
-		rule policy.Rule
-		tag  string
+	//
+	// The network scope works the same way: a rule scoped to prefixes is probed from an
+	// address inside its first (lexically smallest) prefix — the base address — because a
+	// probe from no address is the question a source with no address asks, and that source
+	// is outside every network scope. A rule with both scopes is probed with a tag it names
+	// and an address inside its network, one probe per combination.
+	scopedAddr := func(r policy.Rule) netip.Addr {
+		if len(r.Networks) == 0 {
+			return netip.Addr{}
+		}
+		// The stored scope is canonical, so the first prefix is deterministic. The
+		// base address is inside it by construction; a probe is an evaluation, not
+		// a packet, so "network base" needs no address-assignment meaning here.
+		p, err := netip.ParsePrefix(r.Networks[0])
+		if err != nil {
+			// Unreachable for stored rules, which canonicalNetworks validated;
+			// a zero address reports the rule absent rather than probing it
+			// unscoped, which would claim a verification that never ran.
+			return netip.Addr{}
+		}
+		return p.Addr().Unmap()
 	}
 	var cases []probeCase
 	switch {
 	case clientTag != "":
 		for _, r := range rules {
-			cases = append(cases, probeCase{r, clientTag})
+			cases = append(cases, probeCase{r, clientTag, scopedAddr(r)})
 		}
 	case row.ClientIDs != "":
 		tags, err := s.deps.Clients.TagsForIDs(strings.Split(row.ClientIDs, ","))
@@ -815,17 +889,18 @@ func (s *policyService) TestPolicy(ctx context.Context, id, clientTag string) (p
 		}
 		for _, tag := range tags {
 			for _, r := range rules {
-				cases = append(cases, probeCase{r, tag})
+				cases = append(cases, probeCase{r, tag, scopedAddr(r)})
 			}
 		}
 	default:
 		for _, r := range rules {
+			addr := scopedAddr(r)
 			if len(r.Clients) == 0 {
-				cases = append(cases, probeCase{r, ""})
+				cases = append(cases, probeCase{r, "", addr})
 				continue
 			}
 			for _, tag := range r.Clients {
-				cases = append(cases, probeCase{r, tag})
+				cases = append(cases, probeCase{r, tag, addr})
 			}
 		}
 	}
@@ -841,7 +916,7 @@ func (s *policyService) TestPolicy(ctx context.Context, id, clientTag string) (p
 	blocked := false
 	var observed *policy.ObservedAnswer
 	for _, c := range cases {
-		probes, err := probeWithTag(prober, ctx, c.rule.Pattern, c.rule.Action, c.tag)
+		probes, err := probeFrom(ctx, prober, c)
 		if err != nil {
 			_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, "probe failed: "+err.Error())
 			status.State = policy.EnforcementFailed
@@ -867,6 +942,9 @@ func (s *policyService) TestPolicy(ctx context.Context, id, clientTag string) (p
 				detail = v.Pattern + ": " + v.Detail
 				if c.tag != "" {
 					detail = "client tag " + c.tag + ": " + detail
+				}
+				if c.addr.IsValid() {
+					detail = "source " + c.addr.String() + ": " + detail
 				}
 				continue
 			}
@@ -898,20 +976,25 @@ func (s *policyService) TestPolicy(ctx context.Context, id, clientTag string) (p
 		return status, nil
 	case blocked:
 		next = policy.EnforcementVerifiedBlocking
-		// Name the probed tag on success too. The failure detail has always carried it, so a
-		// verified blocking on a scoped policy otherwise reads as if the scope were not part
-		// of the question.
+		// Name the probed scope on success too. The failure detail has always carried
+		// it, so a verified blocking on a scoped policy otherwise reads as if the
+		// scope were not part of the question.
 		if detail == "" {
 			var named []string
-			seen := map[string]bool{}
+			seenTag := map[string]bool{}
+			seenAddr := map[string]bool{}
 			for _, c := range cases {
-				if c.tag != "" && !seen[c.tag] {
-					seen[c.tag] = true
-					named = append(named, c.tag)
+				if c.tag != "" && !seenTag[c.tag] {
+					seenTag[c.tag] = true
+					named = append(named, "client tag "+c.tag)
+				}
+				if c.addr.IsValid() && !seenAddr[c.addr.String()] {
+					seenAddr[c.addr.String()] = true
+					named = append(named, "source "+c.addr.String())
 				}
 			}
 			if len(named) > 0 {
-				detail = "client tag " + strings.Join(named, ", ")
+				detail = strings.Join(named, ", ")
 			}
 		}
 	default:
@@ -1022,9 +1105,10 @@ func quoteTags(tags []string) string {
 // the rule shape a create would publish, and so both refuse exactly what the compiler refuses
 // — a stored row the compiler refuses stops every later publish, not just its own. scope is
 // the policy-level client scope already resolved to tags (empty when the policy declares
-// none); tags is the deployment's whole tag universe, the set a rule may name. Both are
-// applied before the rule ID is derived, because the ID is a digest over the rule including
-// its client tags.
+// none); tags is the deployment's whole tag universe, the set a rule may name. The policy's
+// network scope (spec.Networks) intersects every rule the same way. All are applied before
+// the rule ID is derived, because the ID is a digest over the rule including its client tags
+// and its networks.
 func candidateRules(spec policy.PolicySpec, scope, tags []string) ([]policy.Rule, error) {
 	if spec.Name == "" {
 		return nil, Invalid("name", "name is required")
@@ -1050,6 +1134,16 @@ func candidateRules(spec policy.PolicySpec, scope, tags []string) ([]policy.Rule
 				return nil, Invalid("rules["+strconv.Itoa(i)+"].clients", ve.Reason)
 			}
 			return nil, Invalid("rules["+strconv.Itoa(i)+"].clients", err.Error())
+		}
+		// The network scope is validated and intersected here for the same reason the
+		// client scope is: a rule that reaches storage with an unparsable or emptied
+		// scope would stop every later publish, so the write refuses it first.
+		if err := policy.RestrictNetworks(&r, spec.Networks); err != nil {
+			var ve *policy.ValueError
+			if errors.As(err, &ve) {
+				return nil, Invalid("rules["+strconv.Itoa(i)+"].networks", ve.Reason)
+			}
+			return nil, Invalid("rules["+strconv.Itoa(i)+"].networks", err.Error())
 		}
 		// The compiler resolves a rule's tags against the same universe and refuses one no
 		// binding produces; refusing it here keeps the write and the publish in agreement.
@@ -1136,6 +1230,9 @@ func toPolicy(row storage.PolicyRow, now time.Time) (policy.Policy, error) {
 	}
 	if row.ClientIDs != "" {
 		spec.ClientIDs = strings.Split(row.ClientIDs, ",")
+	}
+	if row.Networks != "" {
+		spec.Networks = strings.Split(row.Networks, ",")
 	}
 	if err := json.Unmarshal([]byte(row.RulesJSON), &spec.Rules); err != nil {
 		return policy.Policy{}, err

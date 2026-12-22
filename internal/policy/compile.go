@@ -13,11 +13,14 @@ import (
 //
 // It
 //  1. validates every rule and rejects the whole slice on the first violation with
-//     a *ValueError — the rule clauses of the "malformed" list are exactly this check;
+//     a *ValueError — the rule clauses of the "malformed" list are exactly this
+//     check — and canonicalises each rule's network scope (masked, sorted,
+//     deduplicated), so the digest and both planes agree on one spelling;
 //  2. calls SortRules on its own copy, so the result is always in the documented
 //     total order whatever order the caller supplied;
 //  3. computes ContentHash over the canonical rule encoding;
-//  4. builds the unscoped match index and one index per tag in spec.Tags.
+//  4. builds the unscoped match index, one index per tag in spec.Tags, and the
+//     parsed network-scope table the evaluator's scope check reads.
 //
 // Step 4 is one pass in one call for a reason (M1.5 criterion 4): an index built
 // later would let one generation answer a tag one way and another tag differently,
@@ -58,6 +61,7 @@ func Compile(spec CompileSpec) (*CompiledSet, error) {
 		ContentHash: digest,
 		index:       buildIndex(rules, unscoped),
 		tagIndexes:  tagIndexes,
+		netScopes:   buildNetScopes(rules),
 	}, nil
 }
 
@@ -145,6 +149,18 @@ func validateRules(rules []Rule, tags []string) error {
 					Reason: "no clients[] binding produces this tag; a rule scoped to it could never fire",
 				}
 			}
+		}
+
+		// The network scope is canonicalised here rather than only at authoring:
+		// Compile is the one function both planes run, so the publisher's hash and
+		// the loader's recompute cover the same masked, sorted, deduplicated bytes
+		// whichever spelling the author used.
+		if len(r.Networks) > 0 {
+			nets, err := CanonicalNetworks(r.Networks, field+".networks")
+			if err != nil {
+				return err
+			}
+			r.Networks = nets
 		}
 
 		// The enum encoders already reject an unknown value; reuse them instead of

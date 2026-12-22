@@ -63,6 +63,7 @@ func ruleSchema() map[string]any {
 		"action":     enumOf("What to do on a match.", "allow", "nxdomain", "nodata"),
 		"category":   str("Optional category recorded with the rule."),
 		"clients":    strArray("Client tags this rule is scoped to. Empty means every client."),
+		"networks":   strArray("IPv4/IPv6 CIDR prefixes this rule is scoped to, e.g. [\"10.0.0.0/8\", \"2001:db8::/64\"]. A query from an address inside one applies the rule; empty means every source. Host bits are masked, prefixes sorted and deduplicated on accept; an IPv4-mapped IPv6 prefix (\"::ffff:10.0.0.0/104\") is refused — it never matches a real source, so the v4 spelling is required."),
 		"not_before": str("Optional start of the rule's validity, RFC 3339."),
 		"not_after":  str("Optional end of the rule's validity, RFC 3339."),
 	}, "pattern", "match", "action")
@@ -163,6 +164,7 @@ func decodePolicyArgs(raw json.RawMessage) (policyArgs, error) {
 		Mode             policy.PolicyMode `json:"mode"`
 		Priority         int32             `json:"priority"`
 		ClientIDs        []string          `json:"client_ids"`
+		Networks         []string          `json:"networks"`
 		Rules            []policy.Rule     `json:"rules"`
 		TTL              string            `json:"ttl"`
 		IncidentID       string            `json:"incident_id"`
@@ -193,8 +195,8 @@ func decodePolicyArgs(raw json.RawMessage) (policyArgs, error) {
 	}
 	spec := policy.PolicySpec{
 		Name: in.Name, Description: in.Description,
-		Mode:     in.Mode,
-		Priority: in.Priority, ClientIDs: in.ClientIDs,
+		Mode: in.Mode, Priority: in.Priority, ClientIDs: in.ClientIDs,
+		Networks: in.Networks,
 	}
 	for i, r := range in.Rules {
 		if strings.TrimSpace(r.Pattern) == "" {

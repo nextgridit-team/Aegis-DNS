@@ -223,6 +223,7 @@ type PolicyRow struct {
 	Mode          string
 	Priority      int32
 	ClientIDs     string
+	Networks      string
 	RulesJSON     string
 	State         string
 	Version       int64
@@ -247,6 +248,7 @@ type PolicyVersionRow struct {
 	Mode        string
 	Priority    int32
 	ClientIDs   string
+	Networks    string
 	RulesJSON   string
 	State       string
 	CreatedBy   string
@@ -277,12 +279,12 @@ func (s *Store) CreatePolicy(ctx context.Context, p PolicyRow) (PolicyRow, error
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO policies (id, name, description, mode, priority, client_ids, rules_json,
+		INSERT INTO policies (id, name, description, mode, priority, client_ids, networks, rules_json,
 		                      state, version, created_by, created_at, updated_at, expires_at,
 		                      incident_id, reason, enforcement, enforcement_generation,
 		                      verified_at, enforcement_detail)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, p.Name, p.Description, p.Mode, p.Priority, p.ClientIDs, p.RulesJSON,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.Name, p.Description, p.Mode, p.Priority, p.ClientIDs, p.Networks, p.RulesJSON,
 		p.State, p.Version, p.CreatedBy, formatTime(p.CreatedAt), formatTime(p.UpdatedAt),
 		nullTime(p.ExpiresAt), p.IncidentID, p.Reason, p.Enforcement, p.EnfGeneration,
 		nullTime(p.VerifiedAt), p.EnfDetail); err != nil {
@@ -316,7 +318,7 @@ func (s *Store) PolicyVersion(ctx context.Context, policyID string, version int6
 		return PolicyVersionRow{}, err
 	}
 	row := s.db.QueryRowContext(ctx, `
-		SELECT policy_id, version, name, description, mode, priority, client_ids, rules_json,
+		SELECT policy_id, version, name, description, mode, priority, client_ids, networks, rules_json,
 		       state, created_by, created_at
 		FROM policy_versions WHERE policy_id = ? AND version = ?`, policyID, version)
 	var (
@@ -324,7 +326,7 @@ func (s *Store) PolicyVersion(ctx context.Context, policyID string, version int6
 		created string
 	)
 	if err := row.Scan(&v.PolicyID, &v.Version, &v.Name, &v.Description, &v.Mode, &v.Priority,
-		&v.ClientIDs, &v.RulesJSON, &v.State, &v.CreatedBy, &created); err != nil {
+		&v.ClientIDs, &v.Networks, &v.RulesJSON, &v.State, &v.CreatedBy, &created); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return PolicyVersionRow{}, ErrNoSuchPolicyVersion
 		}
@@ -406,14 +408,14 @@ func (s *Store) UpdatePolicy(ctx context.Context, p PolicyRow) (PolicyRow, error
 	defer func() { _ = tx.Rollback() }()
 	res, err := tx.ExecContext(ctx, `
 		UPDATE policies SET name = ?, description = ?, mode = ?, priority = ?, client_ids = ?,
-		       rules_json = ?, version = ?, updated_at = ?,
+		       networks = ?, rules_json = ?, version = ?, updated_at = ?,
 		       expired_announced_at = CASE WHEN expires_at IS ? THEN expired_announced_at ELSE NULL END,
 		       expired_notified_at = CASE WHEN expires_at IS ? THEN expired_notified_at ELSE NULL END,
 		       expires_at = ?,
 		       incident_id = ?, reason = ?, enforcement = ?, enforcement_generation = ?,
 		       verified_at = ?, enforcement_detail = ?
 		WHERE id = ?`,
-		p.Name, p.Description, p.Mode, p.Priority, p.ClientIDs, p.RulesJSON,
+		p.Name, p.Description, p.Mode, p.Priority, p.ClientIDs, p.Networks, p.RulesJSON,
 		p.Version, formatTime(p.UpdatedAt),
 		nullTime(p.ExpiresAt), nullTime(p.ExpiresAt), nullTime(p.ExpiresAt),
 		p.IncidentID, p.Reason,
@@ -498,17 +500,17 @@ func (s *Store) ActivePolicies(ctx context.Context) ([]PolicyRow, error) {
 	return out, rows.Err()
 }
 
-const policySelect = `SELECT id, name, description, mode, priority, client_ids, rules_json,
+const policySelect = `SELECT id, name, description, mode, priority, client_ids, networks, rules_json,
 	state, version, created_by, created_at, updated_at, expires_at, incident_id, reason,
 	enforcement, enforcement_generation, verified_at, enforcement_detail FROM policies`
 
 func insertVersion(ctx context.Context, tx *sql.Tx, p PolicyRow) error {
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO policy_versions (policy_id, version, name, description, mode, priority,
-		                             client_ids, rules_json, state, created_by, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		                             client_ids, networks, rules_json, state, created_by, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.ID, p.Version, p.Name, p.Description, p.Mode, p.Priority, p.ClientIDs,
-		p.RulesJSON, p.State, p.CreatedBy, formatTime(p.CreatedAt))
+		p.Networks, p.RulesJSON, p.State, p.CreatedBy, formatTime(p.CreatedAt))
 	if err != nil {
 		return fmt.Errorf("storage: append policy version: %w", err)
 	}
@@ -524,7 +526,7 @@ func scanPolicy(sc scanner) (PolicyRow, error) {
 		verified sql.NullString
 	)
 	if err := sc.Scan(&p.ID, &p.Name, &p.Description, &p.Mode, &p.Priority, &p.ClientIDs,
-		&p.RulesJSON, &p.State, &p.Version, &p.CreatedBy, &created, &updated, &expires,
+		&p.Networks, &p.RulesJSON, &p.State, &p.Version, &p.CreatedBy, &created, &updated, &expires,
 		&p.IncidentID, &p.Reason, &p.Enforcement, &p.EnfGeneration, &verified,
 		&p.EnfDetail); err != nil {
 		return PolicyRow{}, err

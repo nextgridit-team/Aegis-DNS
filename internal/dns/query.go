@@ -98,11 +98,18 @@ func (s *Server) resolve(ctx context.Context, r *mdns.Msg, proto Protocol, clien
 	}
 	in := policy.MatchInput{
 		ClientTag: tag,
-		QName:     strings.TrimSuffix(strings.ToLower(q.Name), "."),
-		QType:     q.Qtype,
-		QClass:    q.Qclass,
-		DO:        do,
-		Now:       start,
+		// The source address the listener answered, unmapped: the shipped
+		// listener binds a wildcard address, which reports an IPv4 peer as the
+		// 4-in-6 form, and Prefix.Contains is family-strict — the same reason
+		// TagFor unmaps before matching a binding (identity.go). Network scope
+		// is decided by this address, not by the tag: the two may agree or
+		// disagree, and each scope stands on its own.
+		SourceAddr: client.Unmap(),
+		QName:      strings.TrimSuffix(strings.ToLower(q.Name), "."),
+		QType:      q.Qtype,
+		QClass:     q.Qclass,
+		DO:         do,
+		Now:        start,
 	}
 	ev := QueryEvent{
 		At:        start,
