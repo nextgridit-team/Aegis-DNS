@@ -401,7 +401,7 @@ func Catalog() []*tool {
 			Schema: object(map[string]any{
 				"name":             str("Candidate name (required when no dry-run switch is given)."),
 				"description":      str("Candidate description."),
-				"mode":             enumOf("Candidate mode.", "monitor", "enforce"),
+				"mode":             enumOf("Candidate mode. A monitor candidate never reaches the live rule set: its preview reports what the rules would match, and its diff is empty unless it replaces an enforce policy, whose rules the change removes.", "monitor", "enforce"),
 				"priority":         map[string]any{"type": "integer", "description": "Tie-break priority; higher wins at equal specificity."},
 				"client_ids":       strArray("Client ids the candidate is scoped to. Empty means every client."),
 				"rules":            ruleSchema(),
@@ -444,7 +444,7 @@ func Catalog() []*tool {
 			Schema: object(map[string]any{
 				"name":        str("Policy name, unique among active policies."),
 				"description": str("Why this policy exists."),
-				"mode":        enumOf("monitor records hits without blocking; enforce blocks.", "monitor", "enforce"),
+				"mode":        enumOf("monitor stores the policy for observation: its rules never reach the live rule set, and policies.preview reports what they would match; enforce blocks.", "monitor", "enforce"),
 				"priority":    map[string]any{"type": "integer", "description": "Tie-break priority; higher wins at equal specificity."},
 				"client_ids":  strArray("Client ids this policy is scoped to. Empty means every client."),
 				"rules":       ruleSchema(),

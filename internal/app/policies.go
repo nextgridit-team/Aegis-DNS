@@ -168,13 +168,20 @@ func (s *policyService) PreviewPolicy(ctx context.Context, spec policy.PolicySpe
 	}
 	// The diff is against the stored policy with the same name, so previewing an update
 	// shows the rules that would be removed; a name with no stored policy is a create and
-	// every rule is added. Ids are never compared (D65).
+	// every rule is added. Ids are never compared (D65). Mode is treated the way the
+	// compiler treats it: a monitor candidate contributes no rules to the live set, so
+	// its diff is empty against nothing and reports only what leaves the set against an
+	// enforce policy.
 	current, err := s.currentRulesForName(ctx, spec.Name)
 	if err != nil {
 		return policy.ImpactPreview{}, err
 	}
+	diffRules := rules
+	if spec.Mode == policy.ModeMonitor {
+		diffRules = nil
+	}
 	preview := policy.Preview(set, window)
-	preview.Diff = policy.DiffRules(current, rules)
+	preview.Diff = policy.DiffRules(current, diffRules)
 	// Storage may have cut the window before the pure preview ever saw it; either cut
 	// makes the counts lower bounds, and the response says so once for both.
 	preview.HistoryTruncated = preview.HistoryTruncated || truncated
@@ -232,9 +239,12 @@ func (s *policyService) PreviewRevert(ctx context.Context, generation uint64) (p
 	return policy.DiffRules(current, target), nil
 }
 
-// currentRulesForName returns the stored rules of the active policy carrying name, or an
-// empty slice when there is none. It reads every active policy rather than adding a store
-// query: the set is small and the service layer already owns this seam.
+// currentRulesForName returns the rules the live set carries from the active policy holding
+// name, or an empty slice when there is none. A monitor policy contributes no rules to the
+// live set - the compiler never turns its rules into live rules - so it counts as no stored
+// rules for the diff, exactly as it does at publish time. It reads every active policy
+// rather than adding a store query: the set is small and the service layer already owns
+// this seam.
 func (s *policyService) currentRulesForName(ctx context.Context, name string) ([]policy.Rule, error) {
 	rows, err := s.deps.Policies.ActivePolicies(ctx)
 	if err != nil {
@@ -242,6 +252,9 @@ func (s *policyService) currentRulesForName(ctx context.Context, name string) ([
 	}
 	for _, row := range rows {
 		if row.Name == name {
+			if row.Mode == policy.ModeMonitor.String() {
+				return nil, nil
+			}
 			rules, err := s.rulesOf(row)
 			if err != nil {
 				return nil, Internal(err.Error())
@@ -775,6 +788,14 @@ func (s *policyService) TestPolicy(ctx context.Context, id, clientTag string) (p
 	}
 	status := pol.Enforcement
 	_ = s.auditResult(ctx, p, o, audit.OutcomeAllowed, "")
+	// A monitor policy never reaches the rule table, so there is no live block of its own
+	// to verify: a block a probe would observe on its patterns belongs to an enforce
+	// policy. Probing anyway would stamp one policy's evidence onto another's row, so the
+	// stored state plus the reason is the whole answer, and nothing is written.
+	if row.Mode == policy.ModeMonitor.String() {
+		status.Detail = "monitor policies never reach the rule table: there is no blocking to verify"
+		return status, nil
+	}
 	prober := s.prober()
 	if prober == nil {
 		return status, nil
