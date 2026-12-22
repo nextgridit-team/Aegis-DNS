@@ -315,16 +315,21 @@ func TestRunSeedsAddsCorporaUp(t *testing.T) {
 // defaults: what each detector was built to find stays found, and the main corpus's
 // look-alikes stay unnamed. The challenge split is reported by the command, not pinned.
 func TestShippedDetectorsKeepTheirMeasuredBehaviour(t *testing.T) {
+	built := map[string]string{"entropy.subdomain_labels": "tunnel", "dga.nxdomain_run": "dga"}
 	for _, s := range RunSeeds(7, 10, Detectors, 500) {
-		if s.Detector != "entropy.subdomain_labels" || s.Split == string(corpus.Challenge) {
+		target, known := built[s.Detector]
+		if !known {
+			t.Errorf("%s is registered but this test does not say what it finds", s.Detector)
+		}
+		if s.Split == string(corpus.Challenge) {
 			continue
 		}
 		if s.FalsePositives != 0 {
 			t.Errorf("%s names %d benign clients on %s", s.Detector, s.FalsePositives, s.Split)
 		}
 		for _, b := range s.Behaviours {
-			if b.Name == "tunnel" && b.Named != b.Clients {
-				t.Errorf("%s names %d of %d tunnels on %s", s.Detector, b.Named, b.Clients, s.Split)
+			if b.Name == target && b.Named != b.Clients {
+				t.Errorf("%s names %d of %d %s clients on %s", s.Detector, b.Named, b.Clients, target, s.Split)
 			}
 		}
 	}

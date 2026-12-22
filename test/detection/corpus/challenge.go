@@ -58,6 +58,18 @@ var challengeBehaviours = []behaviour{
 	{name: "ipv6-blocklist", attack: false, emit: emitIPv6Blocklist},
 	{name: "session-ids", attack: false, emit: emitSessionIDs},
 	{name: "non-english", attack: false, emit: emitNonEnglish},
+	// Generated registered names and failed lookups; see challenge_names.go.
+	{name: "dga-words", attack: true, emit: emitDGAWords},
+	{name: "dga-hex-slow", attack: true, emit: emitDGAHexSlow},
+	{name: "dga-letters-burst", attack: true, emit: emitDGALettersBurst},
+	{name: "dga-syllables", attack: true, emit: emitDGASyllables},
+	{name: "dead-links", attack: false, emit: emitDeadLinks},
+	{name: "mail-senders", attack: false, emit: emitMailSenders},
+	{name: "typing-errors", attack: false, emit: emitTypingErrors},
+	{name: "internal-hosts", attack: false, emit: emitInternalHosts},
+	{name: "search-suffix", attack: false, emit: emitSearchSuffix},
+	{name: "policy-refused", attack: false, emit: emitPolicyRefused},
+	{name: "dead-non-english", attack: false, emit: emitDeadNonEnglish},
 }
 
 // generateChallenge builds the challenge clients, numbered after the main corpus's.
