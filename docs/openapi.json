@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Aegis DNS management API",
-    "version": "1.0.83",
+    "version": "1.0.85",
     "description": "The REST face of the single app.Services layer (ADR-0003, D68(a)). Every route here has exactly one service method behind it, and MCP exposes the same methods."
   },
   "servers": [
@@ -255,6 +255,50 @@
             }
           }
         }
+      },
+      "ClientTagRef": {
+        "type": "object",
+        "required": [
+          "client_id",
+          "tag"
+        ],
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "description": "The client id the policy named."
+          },
+          "tag": {
+            "type": "string",
+            "description": "The tag the client's binding carries; the compiled rule enforces on this, so every client sharing it is covered."
+          }
+        },
+        "description": "One row of a policy response's client tag mapping."
+      },
+      "TagCoverage": {
+        "type": "object",
+        "required": [
+          "tag",
+          "client_count",
+          "clients"
+        ],
+        "properties": {
+          "tag": {
+            "type": "string",
+            "description": "One tag the candidate's client scope compiles to."
+          },
+          "client_count": {
+            "type": "integer",
+            "description": "How many clients the tag covers, whether or not all are listed."
+          },
+          "clients": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The client ids the tag covers, sorted, capped at 10 per tag; a list shorter than client_count says more carry the tag than are listed."
+          }
+        },
+        "description": "One tag of an impact preview's client coverage."
       },
       "TokenRequest": {
         "type": "object",
@@ -562,6 +606,13 @@
           "reason": {
             "type": "string",
             "description": "The responder's stated reason for a temporary policy, when one was supplied."
+          },
+          "client_tags": {
+            "type": "array",
+            "description": "Present on create and update responses for a client-scoped policy: one row per named client id with the tag its binding carries, the identity the compiled rules enforce on. Every client sharing that tag is covered, not only the ones named. Omitted for an unscoped policy, which names no client and covers them all.",
+            "items": {
+              "$ref": "#/components/schemas/ClientTagRef"
+            }
           }
         }
       },
@@ -665,6 +716,13 @@
           },
           "diff": {
             "$ref": "#/components/schemas/RuleDiff"
+          },
+          "client_coverage": {
+            "type": "array",
+            "description": "For each tag the candidate's client scope compiles to, every client that tag covers \u2014 the tag's whole membership from the client vocabulary, not only the clients named or observed querying in the window. Present only when the candidate names client_ids; an absent list means the candidate is unscoped and covers every client.",
+            "items": {
+              "$ref": "#/components/schemas/TagCoverage"
+            }
           }
         }
       },
@@ -1727,7 +1785,7 @@
           },
           "more": {
             "type": "boolean",
-            "description": "true when another pass could remove rows now — the pass hit its batch limit. It is not \"rows exist past the cutoff\": an audit entry behind a retained one is due but blocked by the chain's prefix rule, and is reported as false until the retained entry ages out. Acting on true is safe and acting on false is safe: an extra pass over a table with nothing to remove deletes nothing and records nothing"
+            "description": "true when another pass could remove rows now \u2014 the pass hit its batch limit. It is not \"rows exist past the cutoff\": an audit entry behind a retained one is due but blocked by the chain's prefix rule, and is reported as false until the retained entry ages out. Acting on true is safe and acting on false is safe: an extra pass over a table with nothing to remove deletes nothing and records nothing"
           },
           "duration_ms": {
             "type": "integer"
@@ -3014,7 +3072,7 @@
             }
           },
           "409": {
-            "description": "Idempotency-Key reused with a different request body, or the previous attempt's outcome is unknown; nothing was re-applied. Also returned with code revert_blocked_by_policy when an active source (a policy or a feed) would re-assert a rule the target generation lacks — a source shadowed by another active source, or one whose rule the target already carries, does not block. The body's blocked_by names each blocking source, its kind and every field of every rule it would re-assert (zero values included), and the revert publishes nothing",
+            "description": "Idempotency-Key reused with a different request body, or the previous attempt's outcome is unknown; nothing was re-applied. Also returned with code revert_blocked_by_policy when an active source (a policy or a feed) would re-assert a rule the target generation lacks \u2014 a source shadowed by another active source, or one whose rule the target already carries, does not block. The body's blocked_by names each blocking source, its kind and every field of every rule it would re-assert (zero values included), and the revert publishes nothing",
             "content": {
               "application/json": {
                 "schema": {
@@ -3195,7 +3253,7 @@
             "bearerAuth": []
           }
         ],
-        "description": "Create a policy. A body with a ttl and incident_id creates a temporary policy, which is active on creation in any mode — the respond fast path includes enforce, so a responder can block immediately for the TTL (clamped by policy.max_temp_ttl). Without a ttl the policy is permanent; an enforce permanent policy is stored pending_approval until a second admin approves it."
+        "description": "Create a policy. A body with a ttl and incident_id creates a temporary policy, which is active on creation in any mode \u2014 the respond fast path includes enforce, so a responder can block immediately for the TTL (clamped by policy.max_temp_ttl). Without a ttl the policy is permanent; an enforce permanent policy is stored pending_approval until a second admin approves it."
       }
     },
     "/api/v1/policies/preview": {

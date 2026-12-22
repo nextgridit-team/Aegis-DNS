@@ -165,3 +165,25 @@ func TestUnknownIDOnADeploymentWithNoBindingsSaysSo(t *testing.T) {
 		t.Fatalf("error = %v, want a message naming that nothing is bound", err)
 	}
 }
+
+// TestIDsForTagListsEveryClientTheTagCovers is the coverage direction a scoped policy's
+// approval is judged on: a tag shared by several bindings covers them all, and the list is
+// the membership, sorted, so two readers of one config see one order. An unknown tag covers
+// nobody — it is not an error, because the vocabulary, not the caller, decides membership.
+func TestIDsForTagListsEveryClientTheTagCovers(t *testing.T) {
+	id := NewClientIdentity([]ClientBinding{
+		{ID: "desk-18", Tag: "guest", Prefixes: []string{"10.2.0.0/24"}},
+		{ID: "desk-17", Tag: "guest", Prefixes: []string{"10.2.1.0/24"}},
+		{ID: "laptop-3", Tag: "staff", Prefixes: []string{"10.8.0.0/24"}},
+	})
+	got := id.IDsForTag("guest")
+	if len(got) != 2 || got[0] != "desk-17" || got[1] != "desk-18" {
+		t.Fatalf("IDsForTag(guest) = %v, want [desk-17 desk-18]: the tag's whole membership, sorted", got)
+	}
+	if staff := id.IDsForTag("staff"); len(staff) != 1 || staff[0] != "laptop-3" {
+		t.Fatalf("IDsForTag(staff) = %v, want [laptop-3]", staff)
+	}
+	if unknown := id.IDsForTag("nobody"); unknown != nil {
+		t.Fatalf("IDsForTag(unknown) = %v, want nil: a tag no binding carries covers no client", unknown)
+	}
+}
