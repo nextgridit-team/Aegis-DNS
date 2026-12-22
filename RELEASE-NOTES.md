@@ -51,6 +51,19 @@ Hash lookups are recognised by their answers, mostly negative with some positive
 their form. Other labels are judged as before, by themselves. The detector's version is now `2`. No
 flag changed. `docs/runbooks/detection.md` says what it can still name.
 
+## 2026-12-22 — a detector for beaconing (this tree; in no published image)
+
+**Before:** a client calling one name on a fixed schedule for hours raised nothing.
+
+**Now:** `beacon.fixed_interval` is registered and on by default. It raises when one client keeps a
+schedule with one name, allowing for jitter and missed beats, and shows the interval, jitter, number
+of intervals and duration. Names several clients use, and services with several regular names, do not
+raise. Severity is low, or medium for a name new to the deployment at an interval that no usual record
+lifetime explains; it is never high. Five `-detection-beacon-*` flags tune it or switch it off. It
+blocks nothing, and its candidates are counted but not stored yet. It looks back 24 hours, so a
+restart now replays up to a day of queries within `-detection-warmup-rows`; before, two hours.
+`docs/runbooks/detection.md` says what ordinary traffic it can still name.
+
 ## 2026-12-22 — a detector for DGA-like names (this tree; in no published image)
 
 **Before:** a client asking for hundreds of generated names that do not exist raised nothing.
