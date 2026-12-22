@@ -8,6 +8,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -229,16 +230,20 @@ func TestAnOlderStoreIsMigratedWithoutLoss(t *testing.T) {
 	if created.EvidenceRowsRetained {
 		t.Fatal("evidence_rows_retained is true over an empty query log; nothing is retained")
 	}
-	if _, err := cur.db.ExecContext(ctx, `INSERT INTO detection_cursor (id, query_id, advanced_at)
+	// The cursor table comes from migration 12 (the detector-runtime change), so the merged
+	// chain is proven coherent by writing it in that migration's shape: last_row_id is the
+	// column the runtime's pass writes, and a findings migration that recreated the table
+	// in a different shape would fail exactly here.
+	if _, err := cur.db.ExecContext(ctx, `INSERT INTO detection_cursor (id, last_row_id, advanced_at)
 		VALUES (1, 42, ?)`, formatTime(time.Now().UTC())); err != nil {
 		t.Fatalf("detection_cursor does not take a write after the upgrade: %v", err)
 	}
-	var queryID int64
-	if err := cur.db.QueryRowContext(ctx, `SELECT query_id FROM detection_cursor WHERE id = 1`).Scan(&queryID); err != nil {
+	var rowID int64
+	if err := cur.db.QueryRowContext(ctx, `SELECT last_row_id FROM detection_cursor WHERE id = 1`).Scan(&rowID); err != nil {
 		t.Fatalf("read detection_cursor back: %v", err)
 	}
-	if queryID != 42 {
-		t.Fatalf("detection_cursor read back query_id = %d, want 42", queryID)
+	if rowID != 42 {
+		t.Fatalf("detection_cursor read back last_row_id = %d, want 42", rowID)
 	}
 	cur.RecordPruneFailure(ctx, TargetFindings, time.Now().UTC(), "upgrade-path test")
 	if err := cur.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM retention_prunes`).Scan(&prunes); err != nil {
@@ -255,6 +260,14 @@ func TestAnOlderStoreIsMigratedWithoutLoss(t *testing.T) {
 // it. The refusal has to name both versions, and it has to leave the store readable.
 func TestANewerStoreIsRefused(t *testing.T) {
 	ctx := context.Background()
+	// The future version is derived from the head, not spelled out: a renumber that moves the
+	// head (two open changes taking the same migration number, say) must move this test's
+	// premise with it, or the "newer release" stops being newer and the test refuses nothing.
+	head, err := headVersion()
+	if err != nil {
+		t.Fatalf("headVersion: %v", err)
+	}
+	future := head + 1
 	s, path := maintenanceStore(t)
 	mustToken(t, s, "tok-a", "admin-a")
 	if err := s.Close(); err != nil {
@@ -267,7 +280,7 @@ func TestANewerStoreIsRefused(t *testing.T) {
 		t.Fatalf("open raw: %v", err)
 	}
 	if _, err := raw.ExecContext(ctx,
-		`INSERT INTO goose_db_version (version_id, is_applied) VALUES (14, 1)`); err != nil {
+		`INSERT INTO goose_db_version (version_id, is_applied) VALUES (?, 1)`, future); err != nil {
 		_ = raw.Close()
 		t.Fatalf("record a newer version: %v", err)
 	}
@@ -282,7 +295,11 @@ func TestANewerStoreIsRefused(t *testing.T) {
 	if err == nil {
 		t.Fatal("Migrate accepted a store written by a newer release: goose reports no migrations to run and the build would serve it")
 	}
-	for _, want := range []string{"schema version 14", "head is 13", "newer release"} {
+	for _, want := range []string{
+		fmt.Sprintf("schema version %d", future),
+		fmt.Sprintf("head is %d", head),
+		"newer release",
+	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("refusal %q does not name %q", err, want)
 		}
@@ -296,8 +313,8 @@ func TestANewerStoreIsRefused(t *testing.T) {
 	if facts.Tokens != 1 {
 		t.Fatalf("tokens after the refusal = %d, want 1; the refusal was not read-only", facts.Tokens)
 	}
-	if version, err := schemaVersion(ctx, cur.db); err != nil || version != 14 {
-		t.Fatalf("schema version after the refusal = %d (%v), want the 14 it was refused for", version, err)
+	if version, err := schemaVersion(ctx, cur.db); err != nil || version != future {
+		t.Fatalf("schema version after the refusal = %d (%v), want the %d it was refused for", version, err, future)
 	}
 }
 
@@ -312,15 +329,15 @@ func TestHeadVersionIsTheHighestMigration(t *testing.T) {
 	if head != 13 {
 		t.Fatalf("headVersion = %d, want 13 (migrations/00013_findings.sql)", head)
 	}
-	for _, name := range []string{"00010_webhooks.sql", "00013_findings.sql"} {
+	for _, name := range []string{"00010_webhooks.sql", "00012_detection.sql", "00013_findings.sql"} {
 		if _, err := os.Stat(filepath.Join("migrations", name)); err != nil {
 			t.Fatalf("the migration %s is not on disk: %v", name, err)
 		}
 	}
 }
 
-// TestARetentionHistorySurvivesTheFindingsRebuild is the upgrade rehearsal for migration 11's
-// one structural change: widening the retention target check means rebuilding
+// TestARetentionHistorySurvivesTheFindingsRebuild is the upgrade rehearsal for the findings
+// migration's one structural change: widening the retention target check means rebuilding
 // retention_prunes, and a rebuild that lost the history it was asked to keep would turn a
 // table the operator reads into a table the upgrade emptied. A store left at migration 10 with
 // a prune history — including a failure row, which is the shape a broken deployment carries —

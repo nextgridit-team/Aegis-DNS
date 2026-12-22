@@ -32,6 +32,8 @@ linters:
               desc: "ADR-0002 rule 1: the data plane must not import the management plane"
             - pkg: "github.com/nextgridit-team/aegis-dns/internal/intelligence"
               desc: "ADR-0002 rule 1: the data plane must not import the management plane"
+            - pkg: "github.com/nextgridit-team/aegis-dns/internal/detection"
+              desc: "the data plane must not import the management plane"
             - pkg: "github.com/nextgridit-team/aegis-dns/internal/events"
               desc: "ADR-0002 rule 1: the data plane must not import the management plane"
             - pkg: "github.com/nextgridit-team/aegis-dns/internal/health"

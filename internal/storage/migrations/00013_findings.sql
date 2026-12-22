@@ -1,9 +1,10 @@
 -- +goose Up
--- Detection's durable state: the findings a pass has merged, and the read position it advances
--- in the same transaction that writes them. The tables follow docs/design/detection.md: a
--- finding is one detector's statement that one client's behaviour toward one domain crossed
--- thresholds it can name, bounded by behaviour rather than query volume, because repeats
--- merge into the row instead of appending.
+-- Detection's durable findings: what a pass has merged. The table follows
+-- docs/design/detection.md: a finding is one detector's statement that one client's
+-- behaviour toward one domain crossed thresholds it can name, bounded by behaviour rather
+-- than query volume, because repeats merge into the row instead of appending. The pass's
+-- read position (detection_cursor) is not created here: the detector-runtime change's
+-- migration 12 owns it, and it lands before this one by construction.
 --
 -- evidence_rows_retained is deliberately NOT a column: it is a fact about the query log at
 -- read time (whether the oldest retained row still predates the finding's window), so the
@@ -34,15 +35,6 @@ CREATE TABLE findings (
 CREATE INDEX findings_status_last_seen ON findings (status, last_seen);
 CREATE INDEX findings_client_last_seen ON findings (client_id, last_seen);
 
--- The pass's durable read position: one row, so a restart resumes where the last committed
--- pass stopped instead of re-reading the window or skipping it. query_id is the query_log
--- row the last pass ended on; advanced_at is when it moved. This issue creates the table so
--- the store's shape does not change twice; the pass that writes it comes with the detectors.
-CREATE TABLE detection_cursor (
-    id          INTEGER PRIMARY KEY CHECK (id = 1),
-    query_id    INTEGER NOT NULL DEFAULT 0,
-    advanced_at TEXT    NOT NULL DEFAULT ''
-);
 
 -- The retention target check gains findings, so the existing sweep prunes it as a third
 -- table. SQLite cannot alter a CHECK, so the table is rebuilt: same columns, same rows,
@@ -93,7 +85,6 @@ INSERT INTO retention_prunes_old (id, target, cutoff, pruned_at, rows_deleted, o
 DROP TABLE retention_prunes;
 ALTER TABLE retention_prunes_old RENAME TO retention_prunes;
 CREATE INDEX retention_prunes_target ON retention_prunes (target, id DESC);
-DROP TABLE detection_cursor;
 DROP INDEX findings_client_last_seen;
 DROP INDEX findings_status_last_seen;
 DROP TABLE findings;
