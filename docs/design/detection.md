@@ -5,7 +5,7 @@ read, what they keep, and what a finding is. It is the shared shape several plan
 detectors are written against; the issues that follow it implement one detector at a time.
 The runtime this document designs — bounded passes over the query log behind a durable
 cursor, with the bounded state and the restart replay — has shipped; the
-subdomain entropy and DGA-like name detectors have shipped too. The other detectors, the finding model and the
+subdomain entropy, DGA-like name and beaconing detectors have shipped too. The other detectors, the finding model and the
 surfaces below have not.
 
 Two boundaries hold the whole design; every section below rests on one of them:
@@ -454,22 +454,26 @@ existing ones, and a capped deployment-wide map of domains that recently resolve
 
 ### Beaconing (`beacon.fixed_interval`)
 
-Measures, per client and name: the spread of inter-arrival intervals, requiring
-many consecutive periods with low relative variance. The finding's `domain` is the
-exact name. State: a bounded list of the
-most recent inter-arrival times per (client, name).
+Measures, per client and name: how closely recent intervals keep to their median, or to two
+or three times it when a beat was missed, over many intervals and a minimum duration. The
+finding's `domain` is the exact name. State: a capped list of recent contact times per
+(client, name), and capped notes of when a name was first seen, which clients use it, and
+which names of one registrable domain a client uses regularly.
 
-- *Operating-system and application keepalives* (connectivity checks, telemetry
-  agents, mail pollers) are exactly periodic. Handled by combination rather than
-  by interval alone: a fixed interval to a name that is also **new or unusual for
-  that client** raises a finding; a fixed interval to a name the client has
-  queried for weeks is reported only as enrichment, at low severity, because
-  periodic-and-established is the shape of ordinary keepalive traffic.
-- *Scheduler jitter* in legitimate clients is usually higher than C2 jitter; the
-  variance threshold is set to a band the telemetry-style intervals fall inside
-  and the merged-occurrence count still has to clear a minimum number of periods.
-- *Sleep/wake patterns* cluster intervals rather than spacing them evenly; the
-  detector requires consecutive intervals, and a gap resets the run.
+- *Operating-system and application keepalives* (connectivity checks, telemetry agents, time
+  sync) are exactly periodic. They are told apart by who else asks: a name several clients
+  use does not raise, and a name two clients use raises only when it is **new** to the
+  deployment. For one client, a new name raises at medium severity and an established one at
+  low.
+- *Services and open pages* refresh several names of one domain together. Two or more regular
+  names under one registrable domain do not raise.
+- *Record lifetimes*: behind its own cache a busy client asks again when the record expires,
+  so the lifetime sets the interval. The query log does not hold lifetimes, and the detector
+  asks for no new collection; an interval at or just above a usual lifetime is marked in the
+  evidence and stays at low severity.
+- *Sleep/wake patterns*: a gap far beyond the usual interval starts the history again.
+- *A single device of its make* has a beacon's timing and is raised at low or medium severity.
+  Nothing in the query log separates the two.
 
 ### Subdomain breadth (`breadth.parent_labels`)
 

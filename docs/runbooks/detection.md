@@ -45,6 +45,11 @@ Each detector adds an enable switch and its thresholds:
 | `-detection-dga-min-bits` | `AEGIS_DETECTION_DGA_MIN_BITS` | `3` | bits of evidence for generated text that make a name unlikely |
 | `-detection-dga-min-failed` | `AEGIS_DETECTION_DGA_MIN_FAILED` | `40` | distinct names of any kind that do not exist that raise when most lookups fail (2 to 256; it also sizes the per-client histories at four times this) |
 | `-detection-dga-min-failed-percent` | `AEGIS_DETECTION_DGA_MIN_FAILED_PERCENT` | `60` | the share of the client's distinct domains that must fail for that |
+| `-detection-beacon-enabled` | `AEGIS_DETECTION_BEACON_ENABLED` | `true` | run the beaconing detector |
+| `-detection-beacon-window` | `AEGIS_DETECTION_BEACON_WINDOW` | `24h` | how far back contacts count; the longest interval that can raise is this divided by the samples |
+| `-detection-beacon-min-samples` | `AEGIS_DETECTION_BEACON_MIN_SAMPLES` | `20` | intervals between contacts that raise (10 to 128; the per-name history holds twice this) |
+| `-detection-beacon-min-duration` | `AEGIS_DETECTION_BEACON_MIN_DURATION` | `1h` | how long the name must have been regular |
+| `-detection-beacon-min-regular-percent` | `AEGIS_DETECTION_BEACON_MIN_REGULAR_PERCENT` | `70` | the share of intervals that must fit the schedule |
 
 They are `aegisd` settings rather than resolver settings because `aegisd` is the process
 that reads the query log: the resolver neither records nor detects, and a bound it cannot
@@ -133,6 +138,32 @@ Expect it to name a mail server that checks the sender domains of junk mail, now
 that looks for unregistered names, such as a brand monitor, has exactly the shape it looks for. It
 does not see an algorithm whose names resolve, nor anything behind an upstream that answers
 missing names with an address instead of NXDOMAIN.
+
+## The beaconing detector
+
+`beacon.fixed_interval` raises when one client keeps asking for one name on a schedule: at least 20
+intervals over at least an hour, most of them within a quarter of the usual interval or of two or
+three times it, which allows for missed beats. The evidence shows the interval, its jitter, the
+share that fits, the number of intervals and how long it has gone on.
+
+These do not raise: a name three or more clients use; a name two clients use that was there from the
+start; two or more regular names of one registrable domain on one client, which is a service or an
+open page; refused names; and private or reverse names.
+
+Severity is `medium` when the name first appeared after the detector had been watching for an hour,
+and `low` otherwise. It is also `low`, with `interval_near_usual_record_lifetime` in the evidence,
+when the interval is at or just above a usual record lifetime such as 60 or 300 seconds. A client
+that is always busy asks again when the record expires, so there the record may be setting the
+interval. The query log does not hold record lifetimes, so the detector cannot settle it: look the
+record up.
+
+Expect it to name **the only device of its make**, asking for its one cloud name. By timing that is
+a beacon, and only knowing the device settles it. It does not see a schedule spread over several
+names, an interval longer than 72 minutes, or malware on three or more clients that all use one name.
+
+Its window is longer than the other detectors', so after a restart it reads `warming` until a day of
+queries has been seen, and the replay reaches back a day within `-detection-warmup-rows`. A name
+nobody asked for in that time counts as new again.
 
 ## Restart: state is replayed, findings are not
 
