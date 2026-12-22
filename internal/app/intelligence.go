@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nextgridit-team/aegis-dns/internal/audit"
+	"github.com/nextgridit-team/aegis-dns/internal/detection"
 	"github.com/nextgridit-team/aegis-dns/internal/dns"
 	"github.com/nextgridit-team/aegis-dns/internal/events"
 	"github.com/nextgridit-team/aegis-dns/internal/ingest"
@@ -140,6 +141,10 @@ type PublishStatus struct {
 	// Retention is the prune policy in effect and what the last pass did. Absent when this
 	// process does not read the retention tables.
 	Retention *RetentionStatus `json:"retention,omitempty"`
+	// Detection is the detector runtime's picture: the configuration in effect, how far
+	// behind the present the pass's cursor is, what the last pass did, and each
+	// detector's bounded state and faults. Absent when this process runs no detection.
+	Detection *detection.Status `json:"detection,omitempty"`
 }
 
 // PolicyEnforcement is one policy's derived enforcement state.
@@ -446,6 +451,7 @@ func (s *intelligenceService) PublishStatus(ctx context.Context) (PublishStatus,
 	}
 	out.Enforcement, out.EnforcementStates = s.enforcementView(ctx)
 	out.Retention = s.retentionStatus(ctx)
+	out.Detection = s.detectionStatus()
 	return out, nil
 }
 

@@ -26,19 +26,59 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.78` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
-| store schema | head `11` | `ls internal/storage/migrations \| tail -1` prints `00011_policy_networks.sql`; a running instance reports `"store_migrated":"ok: schema 11"` |
+| REST and MCP contract | `1.0.83` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| store schema | head `14` | `ls internal/storage/migrations \| tail -1` prints `00014_policy_networks.sql`; a running instance reports `"store_migrated":"ok: schema 14"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.78
+1.0.83
 $ ls internal/storage/migrations | tail -1
-00011_policy_networks.sql
+00014_policy_networks.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
     ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
+
+## 2026-12-22 — the detector runtime runs bounded passes over the query log (this tree; in no published image)
+
+**Before:** the detection design existed as a document and nothing ran it. The query log
+accumulated for impact previews and retention sweeps, but no periodic reader watched it for
+patterns, nothing recorded how far a reader had progressed, and any detector that kept
+per-client state in memory would have been unbounded — every client the network ever saw,
+held forever.
+
+**Now:** `internal/detection` runs the design's pass. Each pass reads one batch of query-log
+rows past a durable cursor (`detection_cursor`, migration `00012`), feeds them to the
+registered detectors, and advances the cursor only after its other writes succeeded — a failed
+pass re-reads the same rows, so a partial write loses nothing. Detectors keep per-client and
+per-domain state in bounded maps (`Bounded`, built through `StateFactory`) that evict the
+least-recently-active entry at the cap and report cap, length and evictions. A panicking
+detector is caught at its boundary, counted and named in status; the pass continues without
+it. A restart replays recent rows to rebuild state — never findings — bounded by the widest
+declared window and a row budget. `aegisd` runs the runtime behind `AEGIS_DETECTION_*` flags
+(interval, batch, warm-up rows, max clients, max domains), validates them at start-up, and
+the composite status carries a `detection` section absent on processes that run no
+detection. No detector is registered yet: the first one lands with the findings merge, and
+this runtime ships wired and observable first.
+
+```
+$ go test ./internal/detection -run 'TestPerClientStateStaysBounded|TestPanickingDetectorIsIsolated' -count=1 -v
+=== RUN   TestPerClientStateStaysBounded
+--- PASS: TestPerClientStateStaysBounded (9.83s)
+=== RUN   TestPanickingDetectorIsIsolated
+--- PASS: TestPanickingDetectorIsIsolated (0.18s)
+PASS
+ok  	github.com/nextgridit-team/aegis-dns/internal/detection	10.026s
+```
+
+`TestPerClientStateStaysBounded` feeds 20 clients into a cap-5 structure and requires
+exactly 5 entries with 15 evictions; `TestPanickingDetectorIsIsolated` requires the pass to
+commit and the healthy detector's candidates to survive a peer's panic. A pass costs about
+21 µs per record at the default batch (`BenchmarkPassPerRecord`, 500 records, 20
+iterations: 21208 ns_per_record), so a batch of 10,000 queries holds the pass for roughly a
+fifth of a second and never touches the answer path — the data plane is denied
+`internal/detection` by the isolation lint.
 
 ## 2026-12-22 — events are delivered to signed webhooks (this tree; in no published image)
 
@@ -126,10 +166,10 @@ BenchmarkEvaluateNetworkScope-32   	7952509	    284.6 ns/op	    208 B/op	    1 a
 ```
 
 The store carries a policy's own network scope in a new `networks` column (migration
-`00011_policy_networks.sql`, schema head 11); a rule's own scope lives inside its JSON with the
+`00014_policy_networks.sql`, schema head 14); a rule's own scope lives inside its JSON with the
 rest of its content. The verify wire between the policy test and the resolver gained a
 `source_addr`, hashed into the probe digest as the address it names, so an IPv4-mapped spelling
-and the plain IPv4 form are one question. Contract 1.0.78: the policy schemas gained `networks`
+and the plain IPv4 form are one question. Contract 1.0.83: the policy schemas gained `networks`
 and the policy-test description says how a scoped probe is placed.
 
 ## 2026-12-22 — which clients contacted a domain (this tree; in no published image)

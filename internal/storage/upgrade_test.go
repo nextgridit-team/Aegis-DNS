@@ -8,6 +8,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -154,8 +155,8 @@ func TestAnOlderStoreIsMigratedWithoutLoss(t *testing.T) {
 	if err != nil {
 		t.Fatalf("schemaVersion: %v", err)
 	}
-	if version != 11 {
-		t.Fatalf("schema version after upgrade = %d, want 11", version)
+	if version != 14 {
+		t.Fatalf("schema version after upgrade = %d, want 14", version)
 	}
 	facts, err := cur.Integrity(ctx)
 	if err != nil {
@@ -218,6 +219,14 @@ func TestAnOlderStoreIsMigratedWithoutLoss(t *testing.T) {
 // it. The refusal has to name both versions, and it has to leave the store readable.
 func TestANewerStoreIsRefused(t *testing.T) {
 	ctx := context.Background()
+	// The future version is derived from the head, not spelled out: a renumber that moves the
+	// head (two open changes taking the same migration number, say) must move this test's
+	// premise with it, or the "newer release" stops being newer and the test refuses nothing.
+	head, err := headVersion()
+	if err != nil {
+		t.Fatalf("headVersion: %v", err)
+	}
+	future := head + 1
 	s, path := maintenanceStore(t)
 	mustToken(t, s, "tok-a", "admin-a")
 	if err := s.Close(); err != nil {
@@ -230,7 +239,7 @@ func TestANewerStoreIsRefused(t *testing.T) {
 		t.Fatalf("open raw: %v", err)
 	}
 	if _, err := raw.ExecContext(ctx,
-		`INSERT INTO goose_db_version (version_id, is_applied) VALUES (12, 1)`); err != nil {
+		`INSERT INTO goose_db_version (version_id, is_applied) VALUES (?, 1)`, future); err != nil {
 		_ = raw.Close()
 		t.Fatalf("record a newer version: %v", err)
 	}
@@ -245,7 +254,11 @@ func TestANewerStoreIsRefused(t *testing.T) {
 	if err == nil {
 		t.Fatal("Migrate accepted a store written by a newer release: goose reports no migrations to run and the build would serve it")
 	}
-	for _, want := range []string{"schema version 12", "head is 11", "newer release"} {
+	for _, want := range []string{
+		fmt.Sprintf("schema version %d", future),
+		fmt.Sprintf("head is %d", head),
+		"newer release",
+	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("refusal %q does not name %q", err, want)
 		}
@@ -259,8 +272,55 @@ func TestANewerStoreIsRefused(t *testing.T) {
 	if facts.Tokens != 1 {
 		t.Fatalf("tokens after the refusal = %d, want 1; the refusal was not read-only", facts.Tokens)
 	}
-	if version, err := schemaVersion(ctx, cur.db); err != nil || version != 12 {
-		t.Fatalf("schema version after the refusal = %d (%v), want the 12 it was refused for", version, err)
+	if version, err := schemaVersion(ctx, cur.db); err != nil || version != future {
+		t.Fatalf("schema version after the refusal = %d (%v), want the %d it was refused for", version, err, future)
+	}
+}
+
+// TestAStoreFromTheDetectionReleaseUpgrades pins the shape every store written by the
+// published detection release has: migrations 1 through 10 and 12 applied, with 11 never
+// applied, because no release ever carried it — this change first took 11 on a branch that
+// did not merge, and moved to 14 after that release published 12. goose refuses to apply a
+// migration below one the store already carries, so the hole at 11 is permanent: upgrading
+// such a store must step it to 14 without asking it to backfill 11, and a policy written
+// by the older release must come through with the no-scope default.
+func TestAStoreFromTheDetectionReleaseUpgrades(t *testing.T) {
+	ctx := context.Background()
+	old, path := storeAtMigration(t, 12)
+	now := time.Now().UTC()
+	if _, err := old.DB().ExecContext(ctx, `
+		INSERT INTO policies (id, name, mode, priority, rules_json, state, version,
+		                      created_by, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		"pol_old", "old-block", "enforce", 10, `[]`, "active", 1, "old-admin",
+		formatTime(now), formatTime(now)); err != nil {
+		t.Fatalf("insert policy: %v", err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	cur, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = cur.Close() }()
+	if err := cur.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate a schema 12 store: %v", err)
+	}
+	version, err := schemaVersion(ctx, cur.db)
+	if err != nil {
+		t.Fatalf("schemaVersion: %v", err)
+	}
+	if version != 14 {
+		t.Fatalf("schema version after upgrade = %d, want 14", version)
+	}
+	row, err := cur.GetPolicy(ctx, "pol_old")
+	if err != nil {
+		t.Fatalf("GetPolicy: %v", err)
+	}
+	if row.Networks != "" {
+		t.Fatalf("networks = %q after the upgrade, want the no-scope default", row.Networks)
 	}
 }
 
@@ -272,10 +332,10 @@ func TestHeadVersionIsTheHighestMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("headVersion: %v", err)
 	}
-	if head != 11 {
-		t.Fatalf("headVersion = %d, want 11 (migrations/00011_policy_networks.sql)", head)
+	if head != 14 {
+		t.Fatalf("headVersion = %d, want 14 (migrations/00014_policy_networks.sql)", head)
 	}
-	for _, name := range []string{"00010_webhooks.sql", "00011_policy_networks.sql"} {
+	for _, name := range []string{"00010_webhooks.sql", "00012_detection.sql", "00014_policy_networks.sql"} {
 		if _, err := os.Stat(filepath.Join("migrations", name)); err != nil {
 			t.Fatalf("the migration %s is not on disk: %v", name, err)
 		}
