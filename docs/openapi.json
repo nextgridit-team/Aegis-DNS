@@ -1029,6 +1029,9 @@
           },
           "retention": {
             "$ref": "#/components/schemas/RetentionStatus"
+          },
+          "detection": {
+            "$ref": "#/components/schemas/DetectionStatus"
           }
         }
       },
@@ -1947,6 +1950,196 @@
           },
           "next": {
             "type": "string"
+          }
+        }
+      },
+      "DetectionStatus": {
+        "type": "object",
+        "description": "The detector runtime's picture: the configuration in effect, how far behind the present the pass's cursor is, what the last pass did, the restart replay, and each detector's bounded state and faults. Absent when this process runs no detection.",
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/DetectionConfig"
+          },
+          "last_row_at": {
+            "type": "string",
+            "description": "when the newest row a committed pass processed was recorded; absent when nothing has been processed"
+          },
+          "cursor_age_ms": {
+            "type": "integer",
+            "description": "how far behind the present the cursor is: the age of the newest processed row"
+          },
+          "last_pass": {
+            "$ref": "#/components/schemas/DetectionPass"
+          },
+          "warmup": {
+            "$ref": "#/components/schemas/DetectionWarmup"
+          },
+          "detectors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DetectionDetector"
+            }
+          },
+          "start_error": {
+            "type": "string",
+            "description": "why the runtime did not start, when it could not read its durable position"
+          }
+        }
+      },
+      "DetectionConfig": {
+        "type": "object",
+        "description": "The detector runtime's knobs, every one a bound.",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "whether the periodic pass runs"
+          },
+          "interval": {
+            "type": "integer",
+            "description": "how often a pass starts, in nanoseconds (a Go duration as JSON)"
+          },
+          "batch": {
+            "type": "integer",
+            "description": "the most rows one pass reads"
+          },
+          "warmup_rows": {
+            "type": "integer",
+            "description": "the most rows a restart's state replay reads"
+          },
+          "max_clients": {
+            "type": "integer",
+            "description": "per-client state entries the detectors keep"
+          },
+          "max_domains": {
+            "type": "integer",
+            "description": "per-domain state entries the detectors keep"
+          }
+        }
+      },
+      "DetectionPass": {
+        "type": "object",
+        "description": "What the last pass did.",
+        "properties": {
+          "started_at": {
+            "type": "string",
+            "description": "when the pass started"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "description": "how long the pass took"
+          },
+          "rows": {
+            "type": "integer",
+            "description": "rows the pass read"
+          },
+          "candidates": {
+            "type": "integer",
+            "description": "candidates the detectors raised"
+          },
+          "faults": {
+            "type": "integer",
+            "description": "detectors that faulted in this pass"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "ran",
+              "idle",
+              "failed"
+            ],
+            "description": "what the pass did"
+          },
+          "error": {
+            "type": "string",
+            "description": "why the pass failed, when it did"
+          }
+        }
+      },
+      "DetectionWarmup": {
+        "type": "object",
+        "description": "The restart replay's report.",
+        "properties": {
+          "rows": {
+            "type": "integer",
+            "description": "rows the replay fed the detectors"
+          },
+          "span_seconds": {
+            "type": "integer",
+            "description": "how far back the replay reached"
+          },
+          "capped": {
+            "type": "boolean",
+            "description": "whether the row budget ended the replay before the widest window did"
+          },
+          "skipped": {
+            "type": "boolean",
+            "description": "whether no replay ran: nothing processed yet, or no detector declared a window"
+          },
+          "error": {
+            "type": "string",
+            "description": "why the replay failed, when it did"
+          }
+        }
+      },
+      "DetectionDetector": {
+        "type": "object",
+        "description": "One detector's live picture.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "the dotted detector name that appears in findings"
+          },
+          "version": {
+            "type": "string",
+            "description": "the detector logic and threshold set that produced its findings"
+          },
+          "window_seconds": {
+            "type": "integer",
+            "description": "the detector's declared evaluation window"
+          },
+          "warming": {
+            "type": "boolean",
+            "description": "whether the detector's fed history is younger than its window: it has not seen its minimum baseline yet"
+          },
+          "structures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DetectionStructure"
+            }
+          },
+          "faults": {
+            "type": "integer",
+            "description": "panics caught at this detector's boundary since start-up"
+          },
+          "last_fault": {
+            "type": "string",
+            "description": "the most recent panic, when there was one"
+          }
+        }
+      },
+      "DetectionStructure": {
+        "type": "object",
+        "description": "One bounded structure a detector reported.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "the structure's name"
+          },
+          "cap": {
+            "type": "integer",
+            "description": "the entry bound"
+          },
+          "len": {
+            "type": "integer",
+            "description": "entries held"
+          },
+          "evictions": {
+            "type": "integer",
+            "description": "entries the full structure removed to make room"
+          },
+          "drops": {
+            "type": "integer",
+            "description": "records a full structure could not take"
           }
         }
       }
