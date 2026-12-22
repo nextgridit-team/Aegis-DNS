@@ -51,14 +51,16 @@ generated-text evidence, the volume of payload-shaped queries inside the window,
 TXT records, which with the volume drives the severity. Only answered queries count, a name the
 client returns to after a minute does not count, a name another client also asked for does not
 count, and a domain enough distinct clients ask payload-shaped names under reads as shared
-infrastructure and stops raising for everyone. Eight `-detection-tunnel-*` flags tune it or switch
-it off. It blocks nothing, and its candidates are counted but not stored yet. On the synthetic
+infrastructure and stops raising for everyone while those asks stay inside the window. Eight
+`-detection-tunnel-*` flags tune it or switch it off. It blocks nothing, and its candidates are counted but not stored yet. On the synthetic
 corpus it stays quiet on the tuning and held-out splits across 40 corpus seeds and names five
-of the seven tunnel shapes in the challenge split, including the slow, the burst and the
-prefixed ones; the two it misses carry their data in queries that were mostly not answered,
-which it does not count by design. It names one benign challenge shape, the busy
-container-platform names, which the subdomain entropy detector also names, at medium severity;
-it misses payloads encoded as pronounceable text and channels that hop domains.
+of the nine tunnel shapes in the challenge split — the slow, the lossy, the burst, and the two
+prefixed ones. The four it misses carry their data in queries that were mostly not answered,
+which it does not count by design (the subdomain entropy detector names two of those shapes, and
+part of a third), in labels too short to read as payload (entropy names that shape as well), or
+as pronounceable text (the subdomain breadth detector names that one); it also misses channels
+that hop registrable domains. It names one benign challenge shape, the busy
+container-platform names, which the subdomain entropy detector also names, at medium severity.
 `docs/runbooks/detection.md` says what it can still name.
 ## 2026-12-22 — a detector for subdomain breadth (this tree; in no published image)
 

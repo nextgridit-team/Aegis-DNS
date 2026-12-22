@@ -199,8 +199,10 @@ generated text, payload-shaped query volume inside the window, the share on TXT 
 the mean length of the whole names.
 
 Severity is `high` when at least half the payload-shaped queries are on TXT records and the
-volume passes 40; confidence is `high` when the whole names average 48 characters. A tunnel
-that carries its data on A records, or in small chunks, raises at `medium`.
+volume passes 40; confidence is `high` when the whole names average 48 characters. A tunnel that
+carries its data on A records raises at `medium`. Small chunks are another matter: a tunnel
+whose labels sit under the label-length threshold does not raise at all — short labels carry
+too few bits to read as payload — and it is the subdomain entropy detector that names that shape.
 
 A subdomain only counts when the query was answered — a channel that works is the thing worth
 naming — and when its label reads as generated text. Names that do not count:
@@ -208,7 +210,8 @@ naming — and when its label reads as generated text. Names that do not count:
 - **Shared names**: another client asked for the same subdomain under the same domain. Payload
   chunks are sent once; a name two clients look up is a name they both use. When enough distinct
   clients ask under one domain (eight at the defaults), the domain reads as shared
-  infrastructure and stops raising for everyone, permanently for as long as the state holds.
+  infrastructure and stops raising for everyone while those asks stay inside the window — a
+  window after the last of them asks, the quiet lapses, and a lone client there raises again.
 - **Names returned to**: the client resolved this subdomain before, more than a minute ago. A
   retry, or an A and AAAA pair, does not count as a return.
 
@@ -217,8 +220,10 @@ carry too few bits and are reused or shared, not streamed. One shape does get na
 container platform generating many distinct service names per client reads as a channel, at
 `medium` severity, the same misjudgement the subdomain entropy detector makes of it. It does not
 see payloads encoded as pronounceable text, a channel that hops to a fresh registrable domain
-every few labels, a tunnel slower than its label threshold per window, or a tunnel whose queries
-were mostly not answered. The state is two maps capped by
+every few labels, a tunnel slower than its label threshold per window, or a tunnel whose
+queries were mostly not answered. The subdomain breadth detector names the pronounceable shape
+it misses; the subdomain entropy detector names the mostly-unanswered one. The state is two maps
+capped by
 `-detection-max-domains`, one per client and domain and one per domain; with both full of
 completely used entries at the defaults they hold on the order of 100 MB. A client that sends
 payload-shaped labels to more domains than the cap evicts older pairs, which shows as

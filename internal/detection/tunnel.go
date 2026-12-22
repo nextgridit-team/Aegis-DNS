@@ -18,8 +18,8 @@ package detection
 // chunk either: a name the client comes back to minutes later is a name it
 // uses, not a payload it is moving, so a subdomain returned to stops counting
 // too. And a domain whose labels look like this for many distinct clients is
-// infrastructure, not a covert channel: once enough clients have crossed
-// there, the domain stops raising, which is what keeps a shared hashed-content
+// infrastructure, not a covert channel: while enough clients are asking there,
+// the domain stops raising, which is what keeps a shared hashed-content
 // provider quiet in a large deployment. Severity reaches high here — unlike
 // subdomain entropy, which stays below it for exactly the shapes this
 // detector adds on top.
@@ -166,13 +166,13 @@ type tunnelQuery struct {
 	txt bool
 }
 
-// tunnelAsked is one registrable domain's recent first askers, and whether
-// enough distinct clients crossed there to read as infrastructure.
+// tunnelAsked is one registrable domain's recent first askers. Enough
+// distinct clients inside the window read as shared infrastructure, a
+// judgement taken again on every query so askers that stop asking age out
+// of it.
 type tunnelAsked struct {
 	askers []firstAsker
 	next   int
-	infra  bool
-	last   int64 // Unix nanoseconds of the most recent crossing
 }
 
 // NewTunnel builds the detector with its state bounded by the factory's caps.
@@ -248,7 +248,7 @@ func isACMEChallenge(sub string) bool {
 // add records one payload-shaped query and measures the pair it belongs to.
 func (d *Tunnel) add(r Record, sub, domain string, score textScore) (Candidate, bool) {
 	hash := maphash.String(d.seed, sub)
-	shared := d.sharedWithAnother(r.ClientID, domain, hash)
+	shared := d.sharedWithAnother(r.ClientID, domain, hash, r.At)
 	p := d.pairs.Entry(pairKey(r.ClientID, domain), func() tunnelPair { return tunnelPair{} })
 	p.push(tunnelQuery{at: r.At.UnixNano(), txt: r.QType == recordTXT}, tunnelBand*d.cfg.MinVolume)
 	if known := p.find(hash); known != nil {
@@ -277,12 +277,13 @@ func (d *Tunnel) add(r Record, sub, domain string, score textScore) (Candidate, 
 // sharedWithAnother reports whether another client already asked for this
 // subdomain, and if so marks the first asker's copy so it stops counting there
 // too.
-func (d *Tunnel) sharedWithAnother(client, domain string, hash uint64) bool {
+func (d *Tunnel) sharedWithAnother(client, domain string, hash uint64, at time.Time) bool {
 	s := d.shared.Entry(domain, func() tunnelAsked { return tunnelAsked{} })
 	for i := range s.askers {
 		if s.askers[i].hash != hash {
 			continue
 		}
+		s.askers[i].at = at.UnixNano()
 		if s.askers[i].client == client {
 			return false
 		}
@@ -293,7 +294,7 @@ func (d *Tunnel) sharedWithAnother(client, domain string, hash uint64) bool {
 		}
 		return true
 	}
-	asker := firstAsker{hash: hash, client: strings.Clone(client)}
+	asker := firstAsker{hash: hash, client: strings.Clone(client), at: at.UnixNano()}
 	if len(s.askers) < tunnelSharedHistory {
 		s.askers = append(s.askers, asker)
 		return false
@@ -304,25 +305,22 @@ func (d *Tunnel) sharedWithAnother(client, domain string, hash uint64) bool {
 }
 
 // crossed reports whether shared infrastructure under the domain should keep
-// this pair quiet: once enough distinct clients have asked for payload-shaped
-// names under one registrable domain, it reads as a shared provider — a
-// hashed-content host — rather than one machine's covert channel, and once it
-// reads that way it stays that way.
+// this pair quiet: while enough distinct clients have asked for payload-shaped
+// names under one registrable domain inside the window, it reads as a shared
+// provider — a hashed-content host — rather than one machine's covert channel.
+// The count is taken again on every query, so the quiet lapses once the window
+// has moved past the last of the askers.
 func (d *Tunnel) crossed(domain string, at time.Time) bool {
 	s := d.shared.Entry(domain, func() tunnelAsked { return tunnelAsked{} })
-	s.last = at.UnixNano()
-	if s.infra {
-		return true
-	}
+	cutoff := at.Add(-d.cfg.Window).UnixNano()
 	seen := make(map[string]struct{}, sharedParentClients)
 	for i := range s.askers {
+		if s.askers[i].at < cutoff {
+			continue
+		}
 		seen[s.askers[i].client] = struct{}{}
 	}
-	if len(seen) < sharedParentClients {
-		return false
-	}
-	s.infra = true
-	return true
+	return len(seen) >= sharedParentClients
 }
 
 // measure totals the subdomains that still count and compares them with the

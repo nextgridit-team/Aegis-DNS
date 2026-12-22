@@ -185,6 +185,32 @@ func TestSharedInfrastructureStopsRaising(t *testing.T) {
 	}
 }
 
+// TestSharedInfrastructureQuietLapsesWhenAskersLeave pins the other half of the
+// shared-infrastructure rule: the quiet is windowed, not latched, so a domain
+// poisoned by a burst of askers raises again once the window has moved past
+// them.
+func TestSharedInfrastructureQuietLapsesWhenAskersLeave(t *testing.T) {
+	subs := make([][]string, 9)
+	for c := range subs {
+		subs[c] = tunnelPayloads(int64(100+c), 25, 32)
+	}
+	var shared []Record
+	for i := range 25 { // interleaved: every client crosses before any one of them fills
+		for c := range subs {
+			shared = append(shared, tunnelAsks(fmt.Sprintf("c%d", c), "metrics.example", subs[c][i:i+1], 1, entropyStart)...)
+		}
+	}
+	d := newTunnel()
+	if got := d.Observe(shared, time.Time{}); len(got) != 0 {
+		t.Fatalf("nine clients under one domain raised %+v, want the domain to read as infrastructure", got)
+	}
+	// the eight others stop asking; a window later their crossings no longer count
+	later := tunnelAsks("c0", "metrics.example", tunnelPayloads(300, 25, 32), 1, entropyStart.Add(4*time.Hour))
+	if got := d.Observe(later, time.Time{}); len(got) != 1 {
+		t.Fatalf("a lone client after the sharers left raised %d candidates, want its finding back", len(got))
+	}
+}
+
 func TestTunnelStateIsBounded(t *testing.T) {
 	d := newTunnel()
 	for c := range 20 {
