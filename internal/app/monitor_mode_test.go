@@ -61,8 +61,9 @@ func monitorHarness(t *testing.T, engine app.EngineView) (*app.Services, *storag
 }
 
 // seedPolicy stores an active policy row directly, for the cases where the stored state is
-// the precondition rather than the thing under test.
-func seedPolicy(t *testing.T, store *storage.Store, id, name, mode string, rules []policy.Rule) {
+// the precondition rather than the thing under test. The row's id is derived from the name:
+// the tests never address the row by id, only by the name the diff matches on.
+func seedPolicy(t *testing.T, store *storage.Store, name, mode string, rules []policy.Rule) {
 	t.Helper()
 	body, err := json.Marshal(rules)
 	if err != nil {
@@ -70,11 +71,11 @@ func seedPolicy(t *testing.T, store *storage.Store, id, name, mode string, rules
 	}
 	now := time.Now().UTC()
 	if _, err := store.CreatePolicy(context.Background(), storage.PolicyRow{
-		ID: id, Name: name, Mode: mode, Priority: 10, State: "active", Version: 1,
+		ID: "pol-" + name, Name: name, Mode: mode, Priority: 10, State: "active", Version: 1,
 		RulesJSON: string(body), CreatedAt: now, UpdatedAt: now,
 		Enforcement: "accepted", CreatedBy: "agent-1",
 	}); err != nil {
-		t.Fatalf("seed policy %s: %v", id, err)
+		t.Fatalf("seed policy %s: %v", name, err)
 	}
 }
 
@@ -191,7 +192,7 @@ func TestPreviewDiffTreatsModeLikeTheCompiler(t *testing.T) {
 	ctx := context.Background()
 	svcs, store, admin, _ := monitorHarness(t, &probeEngine{})
 
-	seedPolicy(t, store, "pol-watch", "cand", "monitor", []policy.Rule{{
+	seedPolicy(t, store, "cand", "monitor", []policy.Rule{{
 		Pattern: "shadow.example.com", Match: policy.MatchSubdomains, Action: policy.ActionNXDomain, Source: policy.SourceManual,
 	}})
 	shadow := policy.PolicySpec{
@@ -226,7 +227,7 @@ func TestPreviewDiffTreatsModeLikeTheCompiler(t *testing.T) {
 
 	// A monitor candidate over a stored enforce policy: publishing it takes the enforce
 	// rules out of the live set, and the diff has to say so.
-	seedPolicy(t, store, "pol-enf", "cand2", "enforce", []policy.Rule{{
+	seedPolicy(t, store, "cand2", "enforce", []policy.Rule{{
 		Pattern: "blocked.example.com", Match: policy.MatchSubdomains, Action: policy.ActionNXDomain, Source: policy.SourceManual,
 	}})
 	preview, err = svcs.Policies.PreviewPolicy(probeCtx(ctx, admin), policy.PolicySpec{

@@ -18,9 +18,10 @@ import (
 	"github.com/nextgridit-team/aegis-dns/internal/storage"
 )
 
-// policyRow stores an active policy with the given mode. Mode is the only axis the tests
-// vary: the row is otherwise a normal, well-formed policy the compiler accepts.
-func (h *compileHarness) policyRow(t *testing.T, id, name, mode string, rules []policy.Rule, expires *time.Time) {
+// monitorGroup stores an ACTIVE permanent monitor-mode policy carrying rules. Mode is the
+// only difference from activeGroup: the row is otherwise a normal, well-formed policy the
+// compiler accepts.
+func (h *compileHarness) monitorGroup(t *testing.T, id, name string, rules []policy.Rule) {
 	t.Helper()
 	body, err := json.Marshal(rules)
 	if err != nil {
@@ -28,22 +29,31 @@ func (h *compileHarness) policyRow(t *testing.T, id, name, mode string, rules []
 	}
 	now := h.clock.Now()
 	if _, err := h.store.CreatePolicy(context.Background(), storage.PolicyRow{
-		ID: id, Name: name, Mode: mode, Priority: 10, State: "active", Version: 1,
+		ID: id, Name: name, Mode: "monitor", Priority: 10, State: "active", Version: 1,
 		RulesJSON: string(body), CreatedAt: now, UpdatedAt: now,
-		ExpiresAt: expires, Enforcement: "accepted", CreatedBy: "agent-1",
+		Enforcement: "accepted", CreatedBy: "agent-1",
 	}); err != nil {
 		t.Fatalf("create policy %s: %v", id, err)
 	}
 }
 
-func (h *compileHarness) monitorGroup(t *testing.T, id, name string, rules []policy.Rule) {
-	t.Helper()
-	h.policyRow(t, id, name, "monitor", rules, nil)
-}
-
+// tempMonitorGroup stores an ACTIVE temporary monitor-mode policy: the same row as
+// monitorGroup with an expiry, the shape policies.create builds for a monitor policy with a
+// ttl.
 func (h *compileHarness) tempMonitorGroup(t *testing.T, id, name string, rules []policy.Rule, expires time.Time) {
 	t.Helper()
-	h.policyRow(t, id, name, "monitor", rules, &expires)
+	body, err := json.Marshal(rules)
+	if err != nil {
+		t.Fatalf("marshal rules: %v", err)
+	}
+	now := h.clock.Now()
+	if _, err := h.store.CreatePolicy(context.Background(), storage.PolicyRow{
+		ID: id, Name: name, Mode: "monitor", Priority: 10, State: "active", Version: 1,
+		RulesJSON: string(body), CreatedAt: now, UpdatedAt: now,
+		ExpiresAt: &expires, Enforcement: "accepted", CreatedBy: "agent-1",
+	}); err != nil {
+		t.Fatalf("create policy %s: %v", id, err)
+	}
 }
 
 // askName loads the published generation the way the resolver does and evaluates one name.

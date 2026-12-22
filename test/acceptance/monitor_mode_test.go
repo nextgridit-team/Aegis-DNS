@@ -85,8 +85,8 @@ func TestMonitorPoliciesNeverBlockResolution(t *testing.T) {
 	if boot.status != http.StatusCreated {
 		t.Fatalf("bootstrap token: status %d, want 201: %s", boot.status, boot.body)
 	}
-	admin, _ := boot.json(t)["secret"].(string)
-	if admin == "" {
+	admin, haveSecret := boot.json(t)["secret"].(string)
+	if !haveSecret || admin == "" {
 		t.Fatalf("bootstrap response carried no credential: %s", boot.body)
 	}
 
@@ -103,7 +103,10 @@ func TestMonitorPoliciesNeverBlockResolution(t *testing.T) {
 	if blockWatch.status != http.StatusCreated {
 		t.Fatalf("create monitor block watcher: status %d, want 201: %s", blockWatch.status, blockWatch.body)
 	}
-	blockWatchID, _ := blockWatch.json(t)["id"].(string)
+	blockWatchID, haveID := blockWatch.json(t)["id"].(string)
+	if !haveID || blockWatchID == "" {
+		t.Fatalf("create monitor block watcher returned no id: %s", blockWatch.body)
+	}
 
 	allowWatch := call(t, "POST", mgmtBase+"/api/v1/policies", admin, map[string]any{
 		"name": "a-watch-allow", "mode": "monitor", "priority": 10,
@@ -173,14 +176,15 @@ func TestMonitorPoliciesNeverBlockResolution(t *testing.T) {
 		t.Fatalf("policies.test on a monitor policy: status %d, want 200: %s", test.status, test.body)
 	}
 	testJSON := test.json(t)
-	if state, _ := testJSON["state"].(string); state == "verified_blocking" {
+	state, haveState := testJSON["state"].(string)
+	if haveState && state == "verified_blocking" {
 		t.Fatalf("policies.test reported state %s for a monitor policy: its rules are not in the rule table, so nothing it observed was its own block", state)
 	}
-	if detail, _ := testJSON["detail"].(string); detail == "" {
+	detail, haveDetail := testJSON["detail"].(string)
+	if !haveDetail || detail == "" {
 		t.Fatalf("policies.test returned no detail: the reason a monitor policy verifies nothing belongs in the response, not in the caller's guesswork: %s", test.body)
-	} else {
-		t.Logf("policies.test on the monitor policy -> state=%s detail=%s", testJSON["state"], detail)
 	}
+	t.Logf("policies.test on the monitor policy -> state=%s detail=%s", testJSON["state"], detail)
 
 	// 3. APPLY an enforce policy on the second watched name, created after the monitor
 	// policies and named after them. It must block: a monitor allow rule cannot neutralise
