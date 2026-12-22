@@ -44,19 +44,26 @@ type EventPayload struct {
 	Data     json.RawMessage `json:"data,omitempty"`
 }
 
-// BuildEnvelope freezes one event into the bytes a receiver will see. includeClientData is the
-// subscription's explicit choice; when it is false every client-identifying key is stripped from
-// the payload recursively before the bytes are produced. The same bytes are stored and signed,
-// so stripping is not a per-attempt transform that could differ between attempts.
-func BuildEnvelope(id string, at time.Time, ev events.Event, includeClientData bool) ([]byte, error) {
-	data := ev.Payload
-	if !includeClientData {
-		stripped, err := stripClientKeys(ev.Payload)
-		if err != nil {
-			return nil, err
-		}
-		data = stripped
+// BuildEnvelope freezes one event into the bytes a receiver will see, with every
+// client-identifying key stripped from the payload recursively. The same bytes are stored and
+// signed, so stripping is not a per-attempt transform that could differ between attempts.
+func BuildEnvelope(id string, at time.Time, ev events.Event) ([]byte, error) {
+	data, err := stripClientKeys(ev.Payload)
+	if err != nil {
+		return nil, err
 	}
+	return marshalEnvelope(id, at, ev, data)
+}
+
+// BuildEnvelopeWithClientData is BuildEnvelope for a subscription whose include_client_data
+// opt-in the caller has already read from the row: the client fields stay in the frozen bytes.
+// The opt-in is decided once, at enqueue, by the code that read the subscription - the envelope
+// builders are two shapes, not one shape with a switch inside it.
+func BuildEnvelopeWithClientData(id string, at time.Time, ev events.Event) ([]byte, error) {
+	return marshalEnvelope(id, at, ev, ev.Payload)
+}
+
+func marshalEnvelope(id string, at time.Time, ev events.Event, data json.RawMessage) ([]byte, error) {
 	env := Envelope{
 		ID:        id,
 		Timestamp: at.UTC().Format(time.RFC3339Nano),

@@ -259,12 +259,26 @@ func (s *webhookService) DeleteWebhook(ctx context.Context, id string) error {
 	}
 	if !existed {
 		// The denial is audited with the same shape any refusal gets, because "an admin tried
-		// to remove a webhook that was not there" is a fact worth having after the fact.
-		_, _ = s.record(ctx, p, op{action: "webhook.delete", objectType: "webhook", objectID: id}, audit.OutcomeDenied, "no such subscription")
+		// to remove a webhook that was not there" is a fact worth having after the fact. A
+		// broken audit write is returned, not swallowed: a caller told "not found" while the
+		// log has a hole has been misled the same way auditResult's callers would be.
+		if _, err := s.record(ctx, p, op{action: "webhook.delete", objectType: "webhook", objectID: id}, audit.OutcomeDenied, "no such subscription"); err != nil {
+			return Internal("the denial completed but its audit entry could not be written: " + err.Error())
+		}
 		return NotFound("webhook subscription", id)
 	}
 	return s.auditResult(ctx, p, op{action: "webhook.delete", objectType: "webhook", objectID: id},
 		audit.OutcomeAllowed, "")
+}
+
+// validDeliveryState is the closed set the deliveries filter accepts: the empty filter means
+// every state. A delivery is pending, delivered or failed - there is no fourth state to ask for.
+func validDeliveryState(state string) bool {
+	switch state {
+	case "", storage.WebhookPending, storage.WebhookDelivered, storage.WebhookFailed:
+		return true
+	}
+	return false
 }
 
 // ListWebhookDeliveries pages one subscription's delivery records, newest first.
@@ -272,7 +286,7 @@ func (s *webhookService) ListWebhookDeliveries(ctx context.Context, subscription
 	if _, err := s.authorize(ctx, op{action: "webhook.deliveries", objectType: "webhook", objectID: subscriptionID, need: ScopeAdmin}); err != nil {
 		return WebhookDeliveryPage{}, err
 	}
-	if f.State != "" && f.State != storage.WebhookPending && f.State != storage.WebhookDelivered && f.State != storage.WebhookFailed {
+	if !validDeliveryState(f.State) {
 		return WebhookDeliveryPage{}, Invalid("state", fmt.Sprintf("unknown delivery state %q; a delivery is %s, %s or %s", f.State, storage.WebhookPending, storage.WebhookDelivered, storage.WebhookFailed))
 	}
 	if _, err := s.deps.Webhooks.GetWebhookSubscription(ctx, subscriptionID); err != nil {

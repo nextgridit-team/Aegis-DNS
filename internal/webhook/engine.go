@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -38,7 +37,7 @@ type Store interface {
 	GetWebhookSubscription(ctx context.Context, id string) (storage.WebhookSubscriptionRow, error)
 	InsertWebhookDelivery(ctx context.Context, d storage.WebhookDeliveryRow) error
 	ListDueWebhookDeliveries(ctx context.Context, now time.Time, limit int) ([]storage.WebhookDeliveryRow, error)
-	CompleteWebhookDelivery(ctx context.Context, id, state string, attempts int, lastStatus int, lastErr string, nextAttempt time.Time, deliveredAt *time.Time) error
+	CompleteWebhookDelivery(ctx context.Context, id string, u storage.WebhookDeliveryUpdate) error
 	PruneWebhookDeliveries(ctx context.Context, before time.Time, keep int) (int64, error)
 }
 
@@ -55,8 +54,9 @@ type HTTPSender struct {
 	RequestTimeout time.Duration
 }
 
-// Send posts one delivery. The response body is drained and closed (bounded) so the connection
-// is reusable and a chatty endpoint cannot leak descriptors.
+// Send posts one delivery. The response body is closed and the status returned; the client
+// disables keep-alives, so there is no connection to reuse and nothing to gain from draining a
+// chatty endpoint's body - closing the response releases the descriptor either way.
 func (h HTTPSender) Send(ctx context.Context, sub storage.WebhookSubscriptionRow, d storage.WebhookDeliveryRow) (int, error) {
 	at := time.Now().UTC()
 	ts := TimestampHeader(at)
@@ -76,7 +76,6 @@ func (h HTTPSender) Send(ctx context.Context, sub storage.WebhookSubscriptionRow
 	if err != nil {
 		return 0, err
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
 	return resp.StatusCode, nil
 }
@@ -225,7 +224,13 @@ func (e *Engine) enqueue(ctx context.Context, ev events.Event) error {
 		// signature, so a receiver quoting one to an operator names a row the delivery
 		// surface can find.
 		id := e.newID()
-		body, err := BuildEnvelope(id, now, ev, sub.IncludeClientData)
+		var body []byte
+		var err error
+		if sub.IncludeClientData {
+			body, err = BuildEnvelopeWithClientData(id, now, ev)
+		} else {
+			body, err = BuildEnvelope(id, now, ev)
+		}
 		if err != nil {
 			return err
 		}
@@ -282,26 +287,33 @@ func (e *Engine) dispatch(ctx context.Context) {
 			e.sleep(ctx, e.PollInterval)
 			continue
 		}
-		groups := make(map[string][]storage.WebhookDeliveryRow)
-		for _, d := range due {
-			groups[d.SubscriptionID] = append(groups[d.SubscriptionID], d)
-		}
-		var wg sync.WaitGroup
-		for subID, rows := range groups {
-			wg.Add(1)
-			go func(subID string, rows []storage.WebhookDeliveryRow) {
-				defer wg.Done()
-				select {
-				case sem <- struct{}{}:
-					defer func() { <-sem }()
-				case <-ctx.Done():
-					return
-				}
-				e.deliverGroup(ctx, subID, rows)
-			}(subID, rows)
-		}
-		wg.Wait()
+		e.deliverBatch(ctx, sem, due)
 	}
+}
+
+// deliverBatch groups a batch by endpoint and hands each group its own goroutine, bounded by
+// the dispatch semaphore, so one slow endpoint spends only its own budget while rows for one
+// subscription stay in sequence order within their group.
+func (e *Engine) deliverBatch(ctx context.Context, sem chan struct{}, due []storage.WebhookDeliveryRow) {
+	groups := make(map[string][]storage.WebhookDeliveryRow)
+	for _, d := range due {
+		groups[d.SubscriptionID] = append(groups[d.SubscriptionID], d)
+	}
+	var wg sync.WaitGroup
+	for subID, rows := range groups {
+		wg.Add(1)
+		go func(subID string, rows []storage.WebhookDeliveryRow) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			e.deliverGroup(ctx, subID, rows)
+		}(subID, rows)
+	}
+	wg.Wait()
 }
 
 // deliverGroup delivers one subscription's due rows in sequence. In-order per endpoint is the
@@ -339,25 +351,24 @@ func (e *Engine) attempt(ctx context.Context, sub storage.WebhookSubscriptionRow
 	now := e.now()
 	switch {
 	case err == nil && status >= 200 && status < 300:
-		if rerr := e.Store.CompleteWebhookDelivery(ctx, d.ID, storage.WebhookDelivered, attempts,
-			status, "", now, &now); rerr != nil && e.Log != nil {
-			e.Log.Error("webhook delivery result could not be recorded", "error", rerr, "delivery", d.ID)
-		}
-		return
+		at := now
+		e.record(ctx, d.ID, storage.WebhookDeliveryUpdate{State: storage.WebhookDelivered,
+			Attempts: attempts, LastStatus: status, NextAttemptAt: now, DeliveredAt: &at})
 	case attempts >= e.MaxAttempts:
-		detail := deliveryError(err, status)
-		if rerr := e.Store.CompleteWebhookDelivery(ctx, d.ID, storage.WebhookFailed, attempts,
-			status, detail, now, nil); rerr != nil && e.Log != nil {
-			e.Log.Error("webhook delivery result could not be recorded", "error", rerr, "delivery", d.ID)
-		}
-		return
+		e.record(ctx, d.ID, storage.WebhookDeliveryUpdate{State: storage.WebhookFailed,
+			Attempts: attempts, LastStatus: status, LastError: deliveryError(err, status), NextAttemptAt: now})
 	default:
-		next := now.Add(e.backoff(attempts))
-		detail := deliveryError(err, status)
-		if rerr := e.Store.CompleteWebhookDelivery(ctx, d.ID, storage.WebhookPending, attempts,
-			status, detail, next, nil); rerr != nil && e.Log != nil {
-			e.Log.Error("webhook delivery result could not be recorded", "error", rerr, "delivery", d.ID)
-		}
+		e.record(ctx, d.ID, storage.WebhookDeliveryUpdate{State: storage.WebhookPending,
+			Attempts: attempts, LastStatus: status, LastError: deliveryError(err, status),
+			NextAttemptAt: now.Add(e.backoff(attempts))})
+	}
+}
+
+// record writes one attempt's outcome. A row that cannot be written is logged and left on its
+// old schedule - the next pass picks it up - never silently dropped.
+func (e *Engine) record(ctx context.Context, id string, u storage.WebhookDeliveryUpdate) {
+	if err := e.Store.CompleteWebhookDelivery(ctx, id, u); err != nil && e.Log != nil {
+		e.Log.Error("webhook delivery result could not be recorded", "error", err, "delivery", id)
 	}
 }
 

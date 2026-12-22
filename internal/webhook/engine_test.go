@@ -42,7 +42,7 @@ func newFakeStore() *fakeStore {
 		now: func() time.Time { return time.Now().UTC() }}
 }
 
-func (f *fakeStore) ListWebhookSubscriptions(ctx context.Context, cursor string, limit int) ([]storage.WebhookSubscriptionRow, error) {
+func (f *fakeStore) ListWebhookSubscriptions(_ context.Context, _ string, _ int) ([]storage.WebhookSubscriptionRow, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []storage.WebhookSubscriptionRow
@@ -52,7 +52,7 @@ func (f *fakeStore) ListWebhookSubscriptions(ctx context.Context, cursor string,
 	return out, nil
 }
 
-func (f *fakeStore) GetWebhookSubscription(ctx context.Context, id string) (storage.WebhookSubscriptionRow, error) {
+func (f *fakeStore) GetWebhookSubscription(_ context.Context, id string) (storage.WebhookSubscriptionRow, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	s, ok := f.subs[id]
@@ -62,7 +62,7 @@ func (f *fakeStore) GetWebhookSubscription(ctx context.Context, id string) (stor
 	return s, nil
 }
 
-func (f *fakeStore) InsertWebhookDelivery(ctx context.Context, d storage.WebhookDeliveryRow) error {
+func (f *fakeStore) InsertWebhookDelivery(_ context.Context, d storage.WebhookDeliveryRow) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, ok := f.rows[d.ID]; ok {
@@ -72,7 +72,7 @@ func (f *fakeStore) InsertWebhookDelivery(ctx context.Context, d storage.Webhook
 	return nil
 }
 
-func (f *fakeStore) ListDueWebhookDeliveries(ctx context.Context, now time.Time, limit int) ([]storage.WebhookDeliveryRow, error) {
+func (f *fakeStore) ListDueWebhookDeliveries(_ context.Context, now time.Time, limit int) ([]storage.WebhookDeliveryRow, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []storage.WebhookDeliveryRow
@@ -87,21 +87,21 @@ func (f *fakeStore) ListDueWebhookDeliveries(ctx context.Context, now time.Time,
 	return out, nil
 }
 
-func (f *fakeStore) CompleteWebhookDelivery(ctx context.Context, id, state string, attempts int, lastStatus int, lastErr string, nextAttempt time.Time, deliveredAt *time.Time) error {
+func (f *fakeStore) CompleteWebhookDelivery(_ context.Context, id string, u storage.WebhookDeliveryUpdate) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	d, ok := f.rows[id]
 	if !ok {
 		return storage.ErrNoSuchWebhookDelivery
 	}
-	d.State, d.Attempts, d.LastStatus, d.LastError = state, attempts, lastStatus, lastErr
-	d.NextAttemptAt = nextAttempt
-	d.DeliveredAt = deliveredAt
+	d.State, d.Attempts, d.LastStatus, d.LastError = u.State, u.Attempts, u.LastStatus, u.LastError
+	d.NextAttemptAt = u.NextAttemptAt
+	d.DeliveredAt = u.DeliveredAt
 	f.rows[id] = d
 	return nil
 }
 
-func (f *fakeStore) PruneWebhookDeliveries(ctx context.Context, before time.Time, keep int) (int64, error) {
+func (f *fakeStore) PruneWebhookDeliveries(_ context.Context, _ time.Time, _ int) (int64, error) {
 	return 0, nil
 }
 
@@ -140,7 +140,7 @@ type scriptedSender struct {
 	seen     map[string][]string
 }
 
-func (s *scriptedSender) Send(ctx context.Context, sub storage.WebhookSubscriptionRow, d storage.WebhookDeliveryRow) (int, error) {
+func (s *scriptedSender) Send(_ context.Context, _ storage.WebhookSubscriptionRow, d storage.WebhookDeliveryRow) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.seen == nil {
@@ -336,7 +336,7 @@ func TestEngineIsolatesSlowEndpoints(t *testing.T) {
 	store.insertSub(live)
 
 	// The dead endpoint answers every attempt with a network error; the live one succeeds.
-	sender := SenderFunc(func(ctx context.Context, sub storage.WebhookSubscriptionRow, d storage.WebhookDeliveryRow) (int, error) {
+	sender := SenderFunc(func(_ context.Context, sub storage.WebhookSubscriptionRow, _ storage.WebhookDeliveryRow) (int, error) {
 		if sub.ID == "whk-dead" {
 			time.Sleep(5 * time.Millisecond) // a slow endpoint, not a hang
 			return 0, errors.New("connection refused")

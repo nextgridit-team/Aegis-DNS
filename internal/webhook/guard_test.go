@@ -62,7 +62,8 @@ func TestCheckURLAcceptsPublicAndOptedInTargets(t *testing.T) {
 // driven directly because the address the transport hands it is exactly the artifact a DNS
 // rebinding would produce.
 func TestDialRefusesWhatAuthoringCannotSee(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Skipf("no loopback listener: %v", err)
 	}
@@ -120,7 +121,10 @@ func TestCheckAddressCoversTheSpecialRanges(t *testing.T) {
 		}
 	}
 	for _, s := range []string{"93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"} {
-		ip, _ := netip.ParseAddr(s)
+		ip, err := netip.ParseAddr(s)
+		if err != nil {
+			t.Fatalf("ParseAddr(%s): %v", s, err)
+		}
 		if err := (AddressPolicy{}).CheckAddress(ip); err != nil {
 			t.Errorf("public %s refused: %v", s, err)
 		}

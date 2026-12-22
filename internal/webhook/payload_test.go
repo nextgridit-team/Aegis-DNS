@@ -3,6 +3,7 @@ package webhook
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -51,11 +52,11 @@ func TestBuildEnvelopeFreezesAndStrips(t *testing.T) {
 		Payload: json.RawMessage(`{"feed_id":"feed-1","client_id":"c-9","nested":{"clients":["a"],"client_tag":"x","kept":1}}`),
 	}
 
-	plain, err := BuildEnvelope("whd-1", at, ev, false)
+	plain, err := BuildEnvelope("whd-1", at, ev)
 	if err != nil {
 		t.Fatalf("BuildEnvelope: %v", err)
 	}
-	again, err := BuildEnvelope("whd-1", at, ev, false)
+	again, err := BuildEnvelope("whd-1", at, ev)
 	if err != nil {
 		t.Fatalf("BuildEnvelope again: %v", err)
 	}
@@ -77,7 +78,7 @@ func TestBuildEnvelopeFreezesAndStrips(t *testing.T) {
 		t.Fatalf("envelope lost its self-contained fields: %+v", env)
 	}
 
-	full, err := BuildEnvelope("whd-1", at, ev, true)
+	full, err := BuildEnvelopeWithClientData("whd-1", at, ev)
 	if err != nil {
 		t.Fatalf("BuildEnvelope include: %v", err)
 	}
@@ -95,9 +96,11 @@ func TestHTTPSenderSignsWhatItSends(t *testing.T) {
 	var gotBody []byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotHeaders = r.Header.Clone()
-		buf := make([]byte, r.ContentLength)
-		n, _ := r.Body.Read(buf)
-		gotBody = buf[:n]
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request body: %v", err)
+		}
+		gotBody = body
 		w.WriteHeader(200)
 	}))
 	defer srv.Close()
@@ -158,7 +161,7 @@ func TestHTTPSenderDoesNotFollowRedirects(t *testing.T) {
 // subscription forgot to set the flag: a loopback URL is refused at connection time, which is
 // where a re-resolved name would be caught too.
 func TestHTTPSenderRefusesLoopbackDial(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {}))
 	defer srv.Close()
 
 	sub := subFor(srv.URL)

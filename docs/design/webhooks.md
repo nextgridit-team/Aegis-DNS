@@ -167,9 +167,10 @@ Two further properties close the remaining paths:
   exactly who asked for the exception. An internal receiver is a legitimate deployment
   shape; a smuggled one is not.
 
-The policy's client is also shaped for delivery: no keep-alives, no HTTP/2, a bounded
-response-header wait, and a drained, bounded response body — a chatty endpoint cannot leak
-descriptors.
+The policy's client is also shaped for delivery: no keep-alives, no HTTP/2, and a bounded
+response-header wait. With keep-alives off there is no connection to reuse, so the response
+body is closed rather than drained — closing releases the descriptor either way, and a chatty
+endpoint gains nothing.
 
 ## Storage
 

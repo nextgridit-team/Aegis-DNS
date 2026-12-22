@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -21,7 +22,7 @@ func mustSubscription(t *testing.T, s *Store, id string) WebhookSubscriptionRow 
 	return w
 }
 
-func mustDelivery(t *testing.T, s *Store, id, subID string, at time.Time) WebhookDeliveryRow {
+func mustDelivery(t *testing.T, s *Store, id, subID string, at time.Time) {
 	t.Helper()
 	d := WebhookDeliveryRow{
 		ID: id, SubscriptionID: subID, EventType: "feed.stale", EventSeq: 42,
@@ -31,7 +32,6 @@ func mustDelivery(t *testing.T, s *Store, id, subID string, at time.Time) Webhoo
 	if err := s.InsertWebhookDelivery(context.Background(), d); err != nil {
 		t.Fatalf("InsertWebhookDelivery(%s): %v", id, err)
 	}
-	return d
 }
 
 // TestWebhookSubscriptionRoundTrip covers the subscription row's storage round trip: the event
@@ -74,7 +74,7 @@ func TestWebhookSubscriptionRoundTrip(t *testing.T) {
 		t.Fatalf("flags round trip: include=%v allow_private=%v, want both true", got.IncludeClientData, got.AllowPrivateAddress)
 	}
 
-	if _, err := s.GetWebhookSubscription(context.Background(), "whk-nope"); err != ErrNoSuchWebhook {
+	if _, err := s.GetWebhookSubscription(context.Background(), "whk-nope"); !errors.Is(err, ErrNoSuchWebhook) {
 		t.Fatalf("unknown id = %v, want ErrNoSuchWebhook", err)
 	}
 }
@@ -152,7 +152,7 @@ func TestListDueWebhookDeliveries(t *testing.T) {
 	mustDelivery(t, s, "whd-newer", "whk-1", now.Add(-1*time.Hour))
 	mustDelivery(t, s, "whd-future", "whk-1", now.Add(time.Hour))
 	mustDelivery(t, s, "whd-done", "whk-1", now.Add(-3*time.Hour))
-	if err := s.CompleteWebhookDelivery(context.Background(), "whd-done", WebhookDelivered, 1, 200, "", now, &now); err != nil {
+	if err := s.CompleteWebhookDelivery(context.Background(), "whd-done", WebhookDeliveryUpdate{State: WebhookDelivered, Attempts: 1, LastStatus: 200, NextAttemptAt: now, DeliveredAt: &now}); err != nil {
 		t.Fatalf("complete delivered: %v", err)
 	}
 
@@ -182,8 +182,8 @@ func TestCompleteWebhookDeliveryTransitions(t *testing.T) {
 	mustDelivery(t, s, "whd-1", "whk-1", now)
 
 	next := now.Add(30 * time.Second)
-	if err := s.CompleteWebhookDelivery(context.Background(), "whd-1", WebhookPending, 1, 500,
-		"endpoint answered 500", next, nil); err != nil {
+	if err := s.CompleteWebhookDelivery(context.Background(), "whd-1", WebhookDeliveryUpdate{State: WebhookPending, Attempts: 1,
+		LastStatus: 500, LastError: "endpoint answered 500", NextAttemptAt: next}); err != nil {
 		t.Fatalf("record retry: %v", err)
 	}
 	rows, err := s.ListWebhookDeliveries(context.Background(), "whk-1", WebhookPending, "", 10)
@@ -198,7 +198,7 @@ func TestCompleteWebhookDeliveryTransitions(t *testing.T) {
 	}
 
 	delivered := now.Add(time.Minute)
-	if err := s.CompleteWebhookDelivery(context.Background(), "whd-1", WebhookDelivered, 2, 200, "", delivered, &delivered); err != nil {
+	if err := s.CompleteWebhookDelivery(context.Background(), "whd-1", WebhookDeliveryUpdate{State: WebhookDelivered, Attempts: 2, LastStatus: 200, NextAttemptAt: delivered, DeliveredAt: &delivered}); err != nil {
 		t.Fatalf("record delivery: %v", err)
 	}
 	rows, err = s.ListWebhookDeliveries(context.Background(), "whk-1", WebhookDelivered, "", 10)
@@ -209,7 +209,7 @@ func TestCompleteWebhookDeliveryTransitions(t *testing.T) {
 		t.Fatalf("delivered_at = %v, want %v", rows[0].DeliveredAt, delivered)
 	}
 
-	if err := s.CompleteWebhookDelivery(context.Background(), "whd-nope", WebhookFailed, 1, 0, "", now, nil); err != ErrNoSuchWebhookDelivery {
+	if err := s.CompleteWebhookDelivery(context.Background(), "whd-nope", WebhookDeliveryUpdate{State: WebhookFailed, Attempts: 1, NextAttemptAt: now}); !errors.Is(err, ErrNoSuchWebhookDelivery) {
 		t.Fatalf("unknown delivery = %v, want ErrNoSuchWebhookDelivery", err)
 	}
 }
@@ -227,7 +227,7 @@ func TestPruneWebhookDeliveries(t *testing.T) {
 	}
 	// Three finish old, one finishes young; one stays pending forever-old.
 	for _, id := range []string{"whd-a", "whd-b", "whd-c", "whd-d"} {
-		if err := s.CompleteWebhookDelivery(context.Background(), id, WebhookFailed, 6, 0, "budget spent", now, nil); err != nil {
+		if err := s.CompleteWebhookDelivery(context.Background(), id, WebhookDeliveryUpdate{State: WebhookFailed, Attempts: 6, LastError: "budget spent", NextAttemptAt: now}); err != nil {
 			t.Fatalf("fail %s: %v", id, err)
 		}
 	}

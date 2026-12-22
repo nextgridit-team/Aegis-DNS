@@ -73,7 +73,7 @@ func (s *Store) CreateWebhookSubscription(ctx context.Context, w WebhookSubscrip
 		                                    allow_private_addresses, secret, created_by,
 		                                    created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		w.ID, w.URL, string(types), boolInt(w.IncludeClientData), boolInt(w.AllowPrivateAddress),
+		w.ID, w.URL, string(types), sqliteBool[w.IncludeClientData], sqliteBool[w.AllowPrivateAddress],
 		w.Secret, w.CreatedBy, formatTime(w.CreatedAt), formatTime(w.UpdatedAt))
 	if err != nil {
 		return fmt.Errorf("storage: create webhook subscription: %w", err)
@@ -99,8 +99,13 @@ func scanWebhookSubscription(row interface{ Scan(...any) error }) (WebhookSubscr
 	}
 	w.IncludeClientData = inclPriv != 0
 	w.AllowPrivateAddress = allowPriv != 0
-	w.CreatedAt, _ = parseTime(createdAt)
-	w.UpdatedAt, _ = parseTime(updatedAt)
+	var err error
+	if w.CreatedAt, err = parseTime(createdAt); err != nil {
+		return WebhookSubscriptionRow{}, fmt.Errorf("storage: webhook %s created_at: %w", w.ID, err)
+	}
+	if w.UpdatedAt, err = parseTime(updatedAt); err != nil {
+		return WebhookSubscriptionRow{}, fmt.Errorf("storage: webhook %s updated_at: %w", w.ID, err)
+	}
 	return w, nil
 }
 
@@ -202,10 +207,18 @@ func scanWebhookDelivery(row interface{ Scan(...any) error }) (WebhookDeliveryRo
 		&d.Attempts, &d.State, &next, &d.LastStatus, &d.LastError, &deliveredAt, &created); err != nil {
 		return WebhookDeliveryRow{}, err
 	}
-	d.NextAttemptAt, _ = parseTime(next)
-	d.CreatedAt, _ = parseTime(created)
+	var err error
+	if d.NextAttemptAt, err = parseTime(next); err != nil {
+		return WebhookDeliveryRow{}, fmt.Errorf("storage: delivery %s next_attempt_at: %w", d.ID, err)
+	}
+	if d.CreatedAt, err = parseTime(created); err != nil {
+		return WebhookDeliveryRow{}, fmt.Errorf("storage: delivery %s created_at: %w", d.ID, err)
+	}
 	if deliveredAt.Valid {
-		t, _ := parseTime(deliveredAt.String)
+		t, err := parseTime(deliveredAt.String)
+		if err != nil {
+			return WebhookDeliveryRow{}, fmt.Errorf("storage: delivery %s delivered_at: %w", d.ID, err)
+		}
 		d.DeliveredAt = &t
 	}
 	return d, nil
@@ -236,21 +249,33 @@ func (s *Store) ListDueWebhookDeliveries(ctx context.Context, now time.Time, lim
 	return out, rows.Err()
 }
 
-// CompleteWebhookDelivery records one attempt's outcome. A delivered or failed row is terminal;
-// a pending row carries the next attempt time the caller computed.
-func (s *Store) CompleteWebhookDelivery(ctx context.Context, id, state string, attempts int, lastStatus int, lastErr string, nextAttempt time.Time, deliveredAt *time.Time) error {
+// WebhookDeliveryUpdate is one attempt's outcome: the state the row moves to, the attempt
+// count after it, the status and error the endpoint gave, and the row's new schedule. A
+// delivered or failed state is terminal; pending carries the next attempt time the caller
+// computed, and a nil DeliveredAt means not yet delivered.
+type WebhookDeliveryUpdate struct {
+	State         string
+	Attempts      int
+	LastStatus    int
+	LastError     string
+	NextAttemptAt time.Time
+	DeliveredAt   *time.Time
+}
+
+// CompleteWebhookDelivery records one attempt's outcome for a delivery row.
+func (s *Store) CompleteWebhookDelivery(ctx context.Context, id string, u WebhookDeliveryUpdate) error {
 	if err := s.checkReady(); err != nil {
 		return err
 	}
 	var delivered sql.NullString
-	if deliveredAt != nil {
-		delivered = sql.NullString{String: formatTime(*deliveredAt), Valid: true}
+	if u.DeliveredAt != nil {
+		delivered = sql.NullString{String: formatTime(*u.DeliveredAt), Valid: true}
 	}
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE webhook_deliveries
 		SET state = ?, attempts = ?, last_status = ?, last_error = ?, next_attempt_at = ?, delivered_at = ?
 		WHERE id = ?`,
-		state, attempts, lastStatus, lastErr, formatTime(nextAttempt), delivered, id)
+		u.State, u.Attempts, u.LastStatus, u.LastError, formatTime(u.NextAttemptAt), delivered, id)
 	if err != nil {
 		return fmt.Errorf("storage: record webhook delivery result: %w", err)
 	}
@@ -331,9 +356,6 @@ func (s *Store) PruneWebhookDeliveries(ctx context.Context, before time.Time, ke
 	return n, nil
 }
 
-func boolInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
-}
+// sqliteBool is the integer SQLite stores for a bool, by lookup rather than a branch: the
+// scanner inverts it with != 0, so it is data the row carries, not control flow.
+var sqliteBool = map[bool]int{false: 0, true: 1}

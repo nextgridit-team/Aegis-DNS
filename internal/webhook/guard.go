@@ -46,11 +46,23 @@ func privateReason(addr netip.Addr) string {
 		return "multicast"
 	case addr.IsUnspecified():
 		return "unspecified"
-	case addr.Is4() && isCGNAT(addr):
+	}
+	// The reserved ranges still unnamed are v4-only; v6 has none beyond the shared walk above.
+	if addr.Is4() {
+		return privateV4Reason(addr)
+	}
+	return ""
+}
+
+// privateV4Reason names the reserved v4 ranges the family-independent checks do not cover.
+func privateV4Reason(addr netip.Addr) string {
+	b := addr.As4()
+	switch {
+	case isCGNAT(addr):
 		return "carrier-grade NAT range (100.64.0.0/10)"
-	case addr.Is4() && addr.As4()[0] == 192 && addr.As4()[1] == 0 && addr.As4()[2] == 0:
+	case b[0] == 192 && b[1] == 0 && b[2] == 0:
 		return "protocol assignment range (192.0.0.0/24)"
-	case addr.Is4() && addr.As4()[0] == 198 && (addr.As4()[1] == 18 || addr.As4()[1] == 19):
+	case b[0] == 198 && (b[1] == 18 || b[1] == 19):
 		return "benchmark range (198.18.0.0/15)"
 	}
 	return ""
@@ -119,7 +131,7 @@ func (p AddressPolicy) Client(timeout time.Duration) *http.Client {
 		// A 3xx is a delivery result, not an instruction: not following it is what keeps the
 		// address policy a property of the subscription rather than of wherever the endpoint
 		// points next.
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
