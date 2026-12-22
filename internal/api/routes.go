@@ -44,7 +44,7 @@ type scopeCase struct {
 // ContractVersion is the baseline of the contract document that this surface implements. The
 // capability manifest reports it and the OpenAPI contract test asserts the document carries
 // the same value, so a stale spec fails the gate instead of misleading an agent.
-const ContractVersion = "1.0.74"
+const ContractVersion = "1.0.77"
 
 // routes is the surface every face calls. M4 adds no route here: it maps these service
 // methods onto MCP tools, and the capability manifest lists both sides.
@@ -131,6 +131,18 @@ func routes(s *Server) []route {
 			Summary: "List recorded queries", Handler: s.handleListQueries},
 		{Method: "GET", Pattern: "/api/v1/queries/{id}", Scope: app.ScopeRead,
 			Summary: "Get one recorded query", Handler: s.handleGetQuery},
+
+		// Findings: the detection pass's record of the query log. Reads are read scope like
+		// the log's. The status change is the first route whose static scope is respond —
+		// acknowledging or closing a finding is incident response on evidence, weaker than
+		// the temporary blocking a respond credential can already do.
+		{Method: "GET", Pattern: "/api/v1/findings", Scope: app.ScopeRead,
+			Summary: "Page findings newest behaviour first", Handler: s.handleListFindings},
+		{Method: "GET", Pattern: "/api/v1/findings/{id}", Scope: app.ScopeRead,
+			Summary: "Get one finding", Handler: s.handleGetFinding},
+		{Method: "POST", Pattern: "/api/v1/findings/{id}/status", Scope: app.ScopeRespond,
+			Destructive: true, Idempotent: true,
+			Summary: "Acknowledge or close a finding", Handler: s.handleSetFindingStatus},
 
 		// Audit.
 		{Method: "GET", Pattern: "/api/v1/audit", Scope: app.ScopeRead,

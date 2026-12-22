@@ -174,6 +174,11 @@ type Deps struct {
 	// fail closed rather than silently activating.
 	Approvals ApprovalStore
 
+	// Findings stores the detection pass's findings. Nil means this process has no
+	// findings surface: the reads answer "not configured" rather than an empty page,
+	// because an empty findings page and an unbacked one are different facts.
+	Findings FindingStore
+
 	// Retention is the prune state the status read reports. Nil means this process does not
 	// read the retention tables, and the status carries no retention section rather than an
 	// empty one.
@@ -244,6 +249,7 @@ type Services struct {
 	Events       EventsService
 	Idempotency  IdempotencyService
 	Approvals    ApprovalService
+	Findings     FindingService
 }
 
 // New wires the services.
@@ -284,6 +290,7 @@ func New(d Deps) (*Services, error) {
 		Health:       &healthService{base: base},
 		Events:       &eventsService{base: base},
 		Idempotency:  &idempotencyService{base: base},
+		Findings:     &findingService{base: base},
 	}, nil
 }
 

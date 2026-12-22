@@ -50,10 +50,11 @@ body's `code`. Mint the credential first, as [Credentials](credential-lifecycle.
 A session can call only the tools its credential's scopes allow, and the scopes are the same
 three the REST API uses, with the same ladder: `admin` implies `respond` implies `read`.
 
-- `read` lists and reads: `queries.list`, `audit.verify`, `events.list`, `policies.preview` and
-  their neighbours;
+- `read` lists and reads: `queries.list`, `findings.list`, `findings.get`, `audit.verify`,
+  `events.list`, `policies.preview` and their neighbours;
 - `respond` adds the temporary-policy path — a policy with a `ttl` and an `incident_id` that
-  expires on its own;
+  expires on its own — and the triage decision: `findings.set_status` acknowledges or closes
+  a finding;
 - `admin` adds management: feeds, publishing, approvals, credentials.
 
 A call outside the session's scopes is refused with the scope it needs, on both faces alike.

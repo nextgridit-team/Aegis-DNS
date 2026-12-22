@@ -91,11 +91,13 @@ func newHarnessDeps(t *testing.T, clock func() time.Time, clients config.ClientI
 		Syncer:      ingest.NewSyncer(store, ingest.NewFetcher("test"), ingest.NewHostsAdapter, now),
 		Idempotency: store,
 		Approvals:   store,
+		Findings:    store,
 		Bus:         bus,
 		Retention:   store,
 		RetentionPolicy: app.RetentionPolicy{
 			QueryWindow:   24 * time.Hour,
 			AuditWindow:   0,
+			FindingWindow: 30 * 24 * time.Hour,
 			SweepInterval: time.Minute,
 			BatchSize:     100,
 		},

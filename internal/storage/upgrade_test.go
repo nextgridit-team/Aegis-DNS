@@ -154,8 +154,8 @@ func TestAnOlderStoreIsMigratedWithoutLoss(t *testing.T) {
 	if err != nil {
 		t.Fatalf("schemaVersion: %v", err)
 	}
-	if version != 9 {
-		t.Fatalf("schema version after upgrade = %d, want 9", version)
+	if version != 10 {
+		t.Fatalf("schema version after upgrade = %d, want 10", version)
 	}
 	facts, err := cur.Integrity(ctx)
 	if err != nil {
@@ -201,6 +201,43 @@ func TestAnOlderStoreIsMigratedWithoutLoss(t *testing.T) {
 	if prunes != 1 {
 		t.Fatalf("retention_prunes rows = %d, want the one just written", prunes)
 	}
+
+	// Migration 10's tables are usable too, and the widened check accepts the new target: a
+	// findings prune record is a row the rebuilt table must be able to hold. The finding's
+	// evidence_rows_retained is false here because the query log holds nothing, which is also
+	// the honest answer for a store upgraded before any detector ever ran.
+	created, err := cur.CreateFinding(ctx, FindingRow{
+		ID: "det_upgrade_1", Detector: "tunnel.label_shape", DetectorVersion: "0",
+		ClientID: "client-a", Domain: "tunnelled.synthetic.test", WindowSeconds: 300,
+		FirstSeen: time.Now().UTC().Add(-time.Hour), LastSeen: time.Now().UTC().Add(-time.Minute),
+		Occurrences: 1, Severity: "high", Confidence: "medium", Status: FindingOpen,
+		Evidence: []FindingEvidence{{Metric: "label_entropy", Value: 3.9, Threshold: 3.5, Comparator: ">"}},
+		Coverage: "complete", OpenedAt: time.Now().UTC().Add(-time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("CreateFinding after the upgrade: %v", err)
+	}
+	if created.EvidenceRowsRetained {
+		t.Fatal("evidence_rows_retained is true over an empty query log; nothing is retained")
+	}
+	if _, err := cur.db.ExecContext(ctx, `INSERT INTO detection_cursor (id, query_id, advanced_at)
+		VALUES (1, 42, ?)`, formatTime(time.Now().UTC())); err != nil {
+		t.Fatalf("detection_cursor does not take a write after the upgrade: %v", err)
+	}
+	var queryID int64
+	if err := cur.db.QueryRowContext(ctx, `SELECT query_id FROM detection_cursor WHERE id = 1`).Scan(&queryID); err != nil {
+		t.Fatalf("read detection_cursor back: %v", err)
+	}
+	if queryID != 42 {
+		t.Fatalf("detection_cursor read back query_id = %d, want 42", queryID)
+	}
+	cur.RecordPruneFailure(ctx, TargetFindings, time.Now().UTC(), "upgrade-path test")
+	if err := cur.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM retention_prunes`).Scan(&prunes); err != nil {
+		t.Fatalf("count retention_prunes again: %v", err)
+	}
+	if prunes != 2 {
+		t.Fatalf("retention_prunes rows = %d, want the audit and findings rows", prunes)
+	}
 }
 
 // TestANewerStoreIsRefused is the other direction, and it is the one goose gets wrong on its
@@ -221,7 +258,7 @@ func TestANewerStoreIsRefused(t *testing.T) {
 		t.Fatalf("open raw: %v", err)
 	}
 	if _, err := raw.ExecContext(ctx,
-		`INSERT INTO goose_db_version (version_id, is_applied) VALUES (10, 1)`); err != nil {
+		`INSERT INTO goose_db_version (version_id, is_applied) VALUES (11, 1)`); err != nil {
 		_ = raw.Close()
 		t.Fatalf("record a newer version: %v", err)
 	}
@@ -236,7 +273,7 @@ func TestANewerStoreIsRefused(t *testing.T) {
 	if err == nil {
 		t.Fatal("Migrate accepted a store written by a newer release: goose reports no migrations to run and the build would serve it")
 	}
-	for _, want := range []string{"schema version 10", "head is 9", "newer release"} {
+	for _, want := range []string{"schema version 11", "head is 10", "newer release"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("refusal %q does not name %q", err, want)
 		}
@@ -250,8 +287,8 @@ func TestANewerStoreIsRefused(t *testing.T) {
 	if facts.Tokens != 1 {
 		t.Fatalf("tokens after the refusal = %d, want 1; the refusal was not read-only", facts.Tokens)
 	}
-	if version, err := schemaVersion(ctx, cur.db); err != nil || version != 10 {
-		t.Fatalf("schema version after the refusal = %d (%v), want the 10 it was refused for", version, err)
+	if version, err := schemaVersion(ctx, cur.db); err != nil || version != 11 {
+		t.Fatalf("schema version after the refusal = %d (%v), want the 11 it was refused for", version, err)
 	}
 }
 
@@ -263,10 +300,135 @@ func TestHeadVersionIsTheHighestMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("headVersion: %v", err)
 	}
-	if head != 9 {
-		t.Fatalf("headVersion = %d, want 9 (migrations/00009_retention.sql)", head)
+	if head != 10 {
+		t.Fatalf("headVersion = %d, want 10 (migrations/00010_findings.sql)", head)
 	}
-	if _, err := os.Stat(filepath.Join("migrations", "00009_retention.sql")); err != nil {
+	if _, err := os.Stat(filepath.Join("migrations", "00010_findings.sql")); err != nil {
 		t.Fatalf("the migration the head names is not on disk: %v", err)
 	}
+}
+
+// TestARetentionHistorySurvivesTheFindingsRebuild is the upgrade rehearsal for migration 10's
+// one structural change: widening the retention target check means rebuilding
+// retention_prunes, and a rebuild that lost the history it was asked to keep would turn a
+// table the operator reads into a table the upgrade emptied. A store left at migration 9 with
+// a prune history — including a failure row, which is the shape a broken deployment carries —
+// is upgraded; every row must survive with its id, target and outcome, and the rebuilt check
+// must still refuse a target nobody defines.
+func TestARetentionHistorySurvivesTheFindingsRebuild(t *testing.T) {
+	ctx := context.Background()
+	old, path := storeAtMigration(t, 9)
+	now := time.Now().UTC()
+	for i, target := range []string{TargetQueryLog, TargetAuditLog, TargetAuditLog} {
+		outcome, deletions := "pruned", 12+i
+		if i == 2 {
+			outcome, deletions = "failed", 0
+		}
+		if _, err := old.DB().ExecContext(ctx, `
+			INSERT INTO retention_prunes (target, cutoff, pruned_at, rows_deleted, oldest_retained,
+			                              more, duration_us, outcome, detail)
+			VALUES (?, ?, ?, ?, NULL, 0, ?, ?, ?)`,
+			target, formatTime(now.Add(-time.Duration(i+1)*time.Hour)), formatTime(now.Add(-time.Duration(i+1)*time.Hour)),
+			deletions, int64(1000+i), outcome, "history-survival rehearsal"); err != nil {
+			t.Fatalf("author retention history %d: %v", i, err)
+		}
+	}
+	ids := historyIDs(t, old.DB())
+	if len(ids) != 3 {
+		t.Fatalf("history rows before upgrade = %d, want 3", len(ids))
+	}
+	if err := old.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	cur, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = cur.Close() }()
+	if err := cur.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate a 9 store: %v", err)
+	}
+	got := historyRows(t, cur.DB())
+	if len(got) != 3 {
+		t.Fatalf("history rows after upgrade = %d, want the 3 that were authored", len(got))
+	}
+	for i, id := range ids {
+		if got[i].id != id {
+			t.Fatalf("history row %d kept id %d, want %d: the rebuild renumbered the prune history", i, got[i].id, id)
+		}
+	}
+	wantOutcomes := []string{"pruned", "pruned", "failed"}
+	wantTargets := []string{TargetQueryLog, TargetAuditLog, TargetAuditLog}
+	wantDeleted := []int{12, 13, 0}
+	for i, h := range got {
+		if h.target != wantTargets[i] || h.outcome != wantOutcomes[i] || h.deleted != wantDeleted[i] {
+			t.Fatalf("history row %d after upgrade = %s/%s/%d, want %s/%s/%d",
+				i, h.target, h.outcome, h.deleted, wantTargets[i], wantOutcomes[i], wantDeleted[i])
+		}
+	}
+	// The widened check accepts the new target, and still refuses one nobody defines: the
+	// rebuild widened the set, it did not remove the constraint.
+	cur.RecordPruneFailure(ctx, TargetFindings, now, "history-survival rehearsal")
+	if _, err := cur.DB().ExecContext(ctx,
+		`INSERT INTO retention_prunes (target, cutoff, pruned_at, outcome) VALUES ('nobody', ?, ?, 'pruned')`,
+		formatTime(now), formatTime(now)); err == nil {
+		t.Fatal("the rebuilt check accepted a target nobody defines")
+	}
+}
+
+// historyIDs reads the prune-history row ids a store carries, before or after an upgrade. The
+// rows live and close inside the helper, so the test body holds the values only.
+func historyIDs(t *testing.T, db *sql.DB) []int64 {
+	t.Helper()
+	rows, err := db.QueryContext(context.Background(), `SELECT id FROM retention_prunes ORDER BY id`)
+	if err != nil {
+		t.Fatalf("read history ids: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			t.Fatalf("scan history id: %v", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("walk history ids: %v", err)
+	}
+	return ids
+}
+
+// historyRow is one prune-history row the upgrade was asked to keep: what it pruned, how
+// that went, and how many rows it removed.
+type historyRow struct {
+	id      int64
+	target  string
+	outcome string
+	deleted int
+}
+
+// historyRows reads the prune history after the upgrade. The rows live and close inside the
+// helper, so the test body compares the values only.
+func historyRows(t *testing.T, db *sql.DB) []historyRow {
+	t.Helper()
+	rows, err := db.QueryContext(context.Background(),
+		`SELECT id, target, outcome, rows_deleted FROM retention_prunes ORDER BY id`)
+	if err != nil {
+		t.Fatalf("read history after upgrade: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []historyRow
+	for rows.Next() {
+		var h historyRow
+		if err := rows.Scan(&h.id, &h.target, &h.outcome, &h.deleted); err != nil {
+			t.Fatalf("scan history after upgrade: %v", err)
+		}
+		out = append(out, h)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("walk history after upgrade: %v", err)
+	}
+	return out
 }

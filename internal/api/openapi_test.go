@@ -493,6 +493,16 @@ func TestOpenAPIStatusesAreReal(t *testing.T) {
 		t.Fatalf("probe of a missing policy = %d (%s), want 404", codeT, truncate(bodyT))
 	}
 
+	// A close without a note is the findings status route's documented 422: the note is the
+	// "why" an operator reading the history acts on, and the service refuses to record a
+	// close that does not carry one. The acknowledge above already observed the 200.
+	codeF, bodyF, _ := f.do(t, http.MethodPost, "/api/v1/findings/"+f.finding+"/status",
+		f.tokens["admin"], map[string]any{"status": "closed"})
+	note("POST", "/api/v1/findings/{id}/status", codeF)
+	if codeF != http.StatusUnprocessableEntity {
+		t.Fatalf("close without a note = %d (%s), want 422", codeF, truncate(bodyF))
+	}
+
 	for path, ops := range doc.Paths {
 		for method, op := range ops {
 			m := strings.ToUpper(method)

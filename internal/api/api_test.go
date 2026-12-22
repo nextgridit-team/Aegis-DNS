@@ -27,15 +27,16 @@ import (
 
 // fixture is a live REST server over a temp store, exactly as aegisd wires it.
 type fixture struct {
-	server *api.Server
-	store  *storage.Store
-	path   string // the state file, so a test can lock it from a second connection
-	app    *app.Services
-	tokens map[string]string // scope label -> secret
-	bus    *events.Bus
-	policy string
-	feed   string
-	query  int64
+	server  *api.Server
+	store   *storage.Store
+	path    string // the state file, so a test can lock it from a second connection
+	app     *app.Services
+	tokens  map[string]string // scope label -> secret
+	bus     *events.Bus
+	policy  string
+	feed    string
+	query   int64
+	finding string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -84,6 +85,7 @@ func newFixtureFull(t *testing.T, publish, seed bool, capacity int) *fixture {
 		Tokens: store, System: store, Publisher: comp, Auth: manager,
 		Idempotency: store,
 		Approvals:   store,
+		Findings:    store,
 		ApprovalTTL: time.Hour,
 		Syncer:      ingest.NewSyncer(store, ingest.NewFetcher("0.1.0"), adapters, now),
 		Bus:         bus,
@@ -152,6 +154,20 @@ func newFixtureFull(t *testing.T, publish, seed bool, capacity int) *fixture {
 		t.Fatalf("fixture query: %v", err)
 	}
 	f.query = row.ID
+	// One finding for the {id} routes: a detector's statement, opened by the store the
+	// way the detection pass will open one.
+	fnd, err := store.CreateFinding(ctx, storage.FindingRow{
+		ID: "fnd_fixture", Detector: "tunnel.label_shape", DetectorVersion: "1",
+		ClientID: "c1", Domain: "ads.example.com", WindowSeconds: 300,
+		FirstSeen: time.Now().UTC().Add(-time.Hour), LastSeen: time.Now().UTC(),
+		Occurrences: 1, Severity: "high", Confidence: "medium",
+		Status: storage.FindingOpen, Coverage: "complete",
+		Evidence: []storage.FindingEvidence{{Metric: "label_entropy", Value: 4.8, Threshold: 4.5, Comparator: ">"}},
+	})
+	if err != nil {
+		t.Fatalf("fixture finding: %v", err)
+	}
+	f.finding = fnd.ID
 	return f
 }
 
@@ -425,6 +441,16 @@ func (f *fixture) fixtureFor(t *testing.T, pattern, method string) routeFixture 
 		return routeFixture{path: pattern, body: map[string]any{"generation": status.Generation, "confirm": true}, status: 200}
 	case "/api/v1/queries/{id}":
 		return routeFixture{path: fmt.Sprintf("/api/v1/queries/%d", f.query), status: 200}
+	case "/api/v1/findings":
+		return routeFixture{path: pattern, status: 200}
+	case "/api/v1/findings/{id}":
+		return routeFixture{path: "/api/v1/findings/" + f.finding, status: 200}
+	case "/api/v1/findings/{id}/status":
+		// Acknowledging the fixture finding is repeatable: an acknowledged finding may be
+		// acknowledged again, and the route's other observed statuses (403 for a read
+		// credential, 404 for an unknown id) do not consume the transition.
+		return routeFixture{path: "/api/v1/findings/" + f.finding + "/status",
+			body: map[string]any{"status": "acknowledged"}, status: 200}
 	case "/api/v1/events":
 		// follow=0 answers the retained backlog and closes: a test must not hold a stream
 		// open, and the live path is covered by the MCP/REST delivery tests.
