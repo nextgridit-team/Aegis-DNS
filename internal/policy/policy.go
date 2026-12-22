@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -239,6 +240,11 @@ type PolicySpec struct {
 	Mode        PolicyMode `json:"mode"`
 	Priority    int32      `json:"priority"`
 	ClientIDs   []string   `json:"client_ids,omitempty"`
+	// Networks is the policy-level network scope, intersected into every rule the
+	// policy contributes (RestrictNetworks): the same CIDR spelling Rule.Networks
+	// takes, validated and canonicalised at authoring. Empty means the policy
+	// declares no network scope of its own.
+	Networks []string `json:"networks,omitempty"`
 }
 
 // Validate checks the authoring body. It is the service layer's gate; storage records,
@@ -321,16 +327,25 @@ type ImpactPreview struct {
 	SampleMatches    []string       `json:"sample_matches"`
 	CollateralRisk   bool           `json:"collateral_risk"`
 	// Diff is what the candidate would change in the rule table. It compares content by
-	// (pattern, match, action) and never by rule id: ids are provenance-bearing (D65), so
-	// an id that moves while the rule stays the same is not a change.
+	// (pattern, match, action, client scope, network scope) and never by rule id: ids
+	// are provenance-bearing (D65), so an id that moves while the rule stays the same
+	// is not a change — while a rule narrowed to a different network is a change, not
+	// noise, because its scope decides whose traffic it touches.
 	Diff RuleDiff `json:"diff"`
 }
 
-// RuleRef is a rule's content without its provenance-bearing id, for diffs and previews.
+// RuleRef is a rule's content without its provenance-bearing id, for diffs and
+// previews. The scopes are part of the content: a rule scoped to one client set or
+// one network is a different rule from the unscoped one with the same pattern,
+// match and action, so both are carried unconditionally — including their zero
+// value — for the same reason BlockedRule prints every field: a field omitted when
+// empty would let a scope change read as no change.
 type RuleRef struct {
-	Pattern string    `json:"pattern"`
-	Match   MatchType `json:"match"`
-	Action  Action    `json:"action"`
+	Pattern  string    `json:"pattern"`
+	Match    MatchType `json:"match"`
+	Action   Action    `json:"action"`
+	Clients  []string  `json:"clients"`
+	Networks []string  `json:"networks"`
 }
 
 // BlockedRule is a rule a refused revert would let a later publish apply, with every field
@@ -354,6 +369,7 @@ type BlockedRule struct {
 	Action    Action     `json:"action"`
 	Category  string     `json:"category"`
 	Clients   []string   `json:"clients"`
+	Networks  []string   `json:"networks"`
 	Priority  int32      `json:"priority"`
 	NotBefore *time.Time `json:"not_before"`
 	NotAfter  *time.Time `json:"not_after"`
@@ -365,10 +381,14 @@ type BlockedRule struct {
 // list: a field that decides the refusal is a field the operator can see.
 func BlockedRuleOf(r Rule) BlockedRule {
 	// A nil client scope must print as [] rather than null so the field is present and reads
-	// as "scoped to no client", which is what an unscoped rule means.
+	// as "scoped to no client", which is what an unscoped rule means. The network scope
+	// prints the same way, for the same reason.
 	clients := make([]string, len(r.Clients))
 	copy(clients, r.Clients)
 	sort.Strings(clients)
+	networks := make([]string, len(r.Networks))
+	copy(networks, r.Networks)
+	sort.Strings(networks)
 	out := BlockedRule{
 		Pattern:  r.Pattern,
 		Match:    r.Match,
@@ -376,6 +396,7 @@ func BlockedRuleOf(r Rule) BlockedRule {
 		Category: r.Category,
 		Priority: r.Priority,
 		Clients:  clients,
+		Networks: networks,
 	}
 	if !r.NotBefore.IsZero() {
 		t := r.NotBefore.UTC()
@@ -388,8 +409,8 @@ func BlockedRuleOf(r Rule) BlockedRule {
 	return out
 }
 
-// BehaviourKey is the identity of the reported rule: every reported field, in a canonical
-// encoding. Two blocked rules are the same rule only when this is equal.
+// BehaviourKey is the identity of the reported rule: every reported field, in a
+// canonical encoding. Two blocked rules are the same rule only when this is equal.
 func (b BlockedRule) BehaviourKey() string {
 	var notBefore, notAfter time.Time
 	if b.NotBefore != nil {
@@ -398,34 +419,32 @@ func (b BlockedRule) BehaviourKey() string {
 	if b.NotAfter != nil {
 		notAfter = *b.NotAfter
 	}
-	return behaviourKey(b.Pattern, b.Match, b.Action, b.Category, b.Priority, b.Clients, notBefore, notAfter)
-}
-
-// RuleBehaviourKey is the identity a revert compares a stored rule by, encoded by the same
-// function BehaviourKey uses. Provenance (ID, Source, FeedID, PolicyID) is excluded: it names
-// where a rule came from, not what it does, so a rule that moves between sources without
-// changing behaviour is the same rule.
-func RuleBehaviourKey(r Rule) string {
-	return behaviourKey(r.Pattern, r.Match, r.Action, r.Category, r.Priority, r.Clients, r.NotBefore, r.NotAfter)
-}
-
-// behaviourKey is the one encoding of a rule's behaviour. Both RuleBehaviourKey and
-// BehaviourKey call it, so the comparison and the report cannot disagree about which fields
-// make a rule: adding a field here adds it to both.
-func behaviourKey(pattern string, match MatchType, action Action, category string, priority int32,
-	clients []string, notBefore, notAfter time.Time) string {
-	sorted := append([]string(nil), clients...)
-	sort.Strings(sorted)
+	clients := append([]string(nil), b.Clients...)
+	networks := append([]string(nil), b.Networks...)
+	sort.Strings(clients)
+	sort.Strings(networks)
 	return strings.Join([]string{
-		pattern,
-		match.String(),
-		action.String(),
-		category,
-		strconv.FormatInt(int64(priority), 10),
-		strings.Join(sorted, ","),
+		b.Pattern,
+		b.Match.String(),
+		b.Action.String(),
+		b.Category,
+		strconv.FormatInt(int64(b.Priority), 10),
+		strings.Join(clients, ","),
+		strings.Join(networks, ","),
 		notBefore.UTC().Format(time.RFC3339Nano),
 		notAfter.UTC().Format(time.RFC3339Nano),
 	}, "\x00")
+}
+
+// RuleBehaviourKey is the identity a revert compares a stored rule by, encoded by
+// the same function BehaviourKey uses, over the same projection BlockedRuleOf
+// builds: provenance (ID, Source, FeedID, PolicyID) is excluded because it names
+// where a rule came from, not what it does, so a rule that moves between sources
+// without changing behaviour is the same rule. Routing both through one encoding
+// is what keeps the comparison and the report from disagreeing about which fields
+// make a rule: adding a field to BlockedRule adds it to both.
+func RuleBehaviourKey(r Rule) string {
+	return BlockedRuleOf(r).BehaviourKey()
 }
 
 // RuleChange is one rule whose content changed while its pattern stayed the same.
@@ -436,7 +455,9 @@ type RuleChange struct {
 }
 
 // RuleDiff is the content-level delta a candidate would apply. Added and Removed are
-// whole rules; Changed is a same-pattern rule whose match or action differs.
+// whole rules; Changed is a same-pattern rule whose match, action or scope differs —
+// the scopes are content, so a rule narrowed to another network is a change, not
+// noise, and the paired From/To refs carry both scopes.
 type RuleDiff struct {
 	Added   []RuleRef    `json:"added"`
 	Removed []RuleRef    `json:"removed"`
@@ -444,8 +465,8 @@ type RuleDiff struct {
 }
 
 // DiffRules computes the content delta from current to candidate, ignoring rule ids (D65).
-// Rules are paired by pattern first, so a match/action change is reported as Changed rather
-// than as one removal plus one addition. Order is deterministic.
+// Rules are paired by pattern first, so a match/action/scope change is reported as
+// Changed rather than as one removal plus one addition. Order is deterministic.
 func DiffRules(current, candidate []Rule) RuleDiff {
 	diff := RuleDiff{Added: []RuleRef{}, Removed: []RuleRef{}, Changed: []RuleChange{}}
 
@@ -502,10 +523,21 @@ func DiffRules(current, candidate []Rule) RuleDiff {
 }
 
 func tupleKey(r Rule) string {
-	return r.Pattern + "\x00" + r.Match.String() + "\x00" + r.Action.String()
+	return strings.Join([]string{
+		r.Pattern, r.Match.String(), r.Action.String(),
+		strings.Join(r.Clients, ","), strings.Join(r.Networks, ","),
+	}, "\x00")
 }
 
-func refOf(r Rule) RuleRef { return RuleRef{Pattern: r.Pattern, Match: r.Match, Action: r.Action} }
+func refOf(r Rule) RuleRef {
+	clients := make([]string, len(r.Clients))
+	copy(clients, r.Clients)
+	sort.Strings(clients)
+	networks := make([]string, len(r.Networks))
+	copy(networks, r.Networks)
+	sort.Strings(networks)
+	return RuleRef{Pattern: r.Pattern, Match: r.Match, Action: r.Action, Clients: clients, Networks: networks}
+}
 
 func refLess(a, b RuleRef) bool {
 	if a.Pattern != b.Pattern {
@@ -514,7 +546,13 @@ func refLess(a, b RuleRef) bool {
 	if a.Match != b.Match {
 		return a.Match < b.Match
 	}
-	return a.Action < b.Action
+	if a.Action != b.Action {
+		return a.Action < b.Action
+	}
+	if c, d := strings.Join(a.Clients, ","), strings.Join(b.Clients, ","); c != d {
+		return c < d
+	}
+	return strings.Join(a.Networks, ",") < strings.Join(b.Networks, ",")
 }
 
 // QuerySample is one aggregated row of recorded query history for a preview.
@@ -524,6 +562,15 @@ type QuerySample struct {
 	ClientID  string `json:"client_id"`
 	ClientTag string `json:"client_tag"`
 	Hits      int64  `json:"hits"`
+	// Sources are the source addresses the sample is replayed from. The query log
+	// records the client identity a source resolved to, not the address itself,
+	// so the caller supplies the addresses the client's bindings cover — the
+	// addresses that client's traffic could have come from. A sample is counted
+	// once when ANY of them reaches a rule: the address is unknown, and the
+	// client's own prefixes are the honest replay set. A sample with no sources
+	// (an unbound client, or a caller with no bindings) is replayed with no
+	// address, which a network-scoped rule does not admit.
+	Sources []netip.Addr `json:"sources,omitempty"`
 }
 
 // ImpactWindow is the query history a preview replays. Samples is bounded by the caller
@@ -535,6 +582,35 @@ type ImpactWindow struct {
 
 // PreviewMaxSamples bounds an impact window, per the contract.
 const PreviewMaxSamples = 200000
+
+// replaySample replays one history sample through Evaluate, from every source
+// address the sample carries. A sample with sources is counted once when any of
+// them reaches a rule — the recorded row does not name the address, so the
+// caller's set of possible addresses is the honest replay; a sample with none is
+// replayed with no address, which a network-scoped rule does not admit. The
+// first matching evaluation is returned, so the preview's collateral check sees
+// the rule the traffic actually hit, not a later, different one.
+func replaySample(set *CompiledSet, s QuerySample) (Evaluation, bool) {
+	in := MatchInput{
+		QName:     s.Name,
+		QType:     s.QType,
+		QClass:    1,
+		Now:       time.Time{},
+		ClientTag: s.ClientTag,
+	}
+	if len(s.Sources) == 0 {
+		dec := Evaluate(set, in)
+		return dec, len(dec.Matched) > 0
+	}
+	for _, src := range s.Sources {
+		in.SourceAddr = src
+		dec := Evaluate(set, in)
+		if len(dec.Matched) > 0 {
+			return dec, true
+		}
+	}
+	return Evaluation{}, false
+}
 
 // Preview replays a query-history window through Evaluate and aggregates the result. It
 // is a pure function: it never touches live traffic and never publishes anything. The set
@@ -558,14 +634,8 @@ func Preview(set *CompiledSet, w ImpactWindow) ImpactPreview {
 		out.HistoryTruncated = true
 	}
 	for _, s := range samples {
-		dec := Evaluate(set, MatchInput{
-			QName:     s.Name,
-			QType:     s.QType,
-			QClass:    1,
-			Now:       time.Time{},
-			ClientTag: s.ClientTag,
-		})
-		if len(dec.Matched) == 0 {
+		dec, matched := replaySample(set, s)
+		if !matched {
 			continue
 		}
 		out.MatchedQueries += s.Hits

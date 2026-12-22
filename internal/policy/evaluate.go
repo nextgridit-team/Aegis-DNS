@@ -34,6 +34,13 @@ const (
 // gets (D40(a)), never a scan of every rule. All the indexes were built by Compile
 // in one call, so a tag cannot be half-scoped within a generation.
 //
+// The network scope is applied after the index, to the candidates collect returned:
+// a rule that carries Rule.Networks is visible only to a source address inside one
+// of its prefixes (an unknown address hides it), whatever index produced it. The
+// check is a map lookup over prefixes Compile parsed, so it costs nothing for
+// scopeless rules and is bounded by the candidates on the matching suffixes, like
+// every other part of the call.
+//
 // Passing a CompiledSet that Compile did not produce is a programming error, not
 // an input error: such a value carries no index, and answering it from a scan would
 // silently reintroduce the linear path the contract forbids. It panics, with a
@@ -57,6 +64,7 @@ func Evaluate(set *CompiledSet, in MatchInput) Evaluation {
 		}
 	}
 	matched, _ := ix.collect(in.QName, in.Now, nil)
+	matched = set.scopeToNetworks(matched, in.SourceAddr)
 	if len(matched) == 0 {
 		ev.Matched = nil
 		return ev

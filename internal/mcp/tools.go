@@ -329,7 +329,7 @@ func Catalog() []*tool {
 		},
 		{
 			Name: "rules.revert", Title: "Revert the ruleset",
-			Description: "Restore the compiled set to a prior generation. It reports which rules were removed and restored; the policy objects themselves are untouched. A stored generation published while monitor policies still compiled carries their rules: restoring it verbatim would put monitor rules back on the wire, so the revert drops them and names each dropped policy in monitor_dropped instead. A revert is a data-plane rollback only: the guard asks what the next publish would compile, so it refuses only when an active source (a policy, or a feed's stored entries) would re-assert a rule the target generation lacks — a source shadowed by another active source, or one whose rule the target already carries, does not block. On refusal it returns code revert_blocked_by_policy and names each blocking source by kind, id and name, with every field of every rule it would re-assert (pattern, match, action, category, clients, priority, not_before, not_after — zero values included). Fix the named sources — revoke the policies (DELETE /api/v1/policies/{id}), or correct the feeds' documents and sync them (POST /api/v1/feeds/{id}/sync) or unregister the feeds — then call rules.revert again.",
+			Description: "Restore the compiled set to a prior generation. It reports which rules were removed and restored; the policy objects themselves are untouched. A stored generation published while monitor policies still compiled carries their rules: restoring it verbatim would put monitor rules back on the wire, so the revert drops them and names each dropped policy in monitor_dropped instead. A revert is a data-plane rollback only: the guard asks what the next publish would compile, so it refuses only when an active source (a policy, or a feed's stored entries) would re-assert a rule the target generation lacks — a source shadowed by another active source, or one whose rule the target already carries, does not block. On refusal it returns code revert_blocked_by_policy and names each blocking source by kind, id and name, with every field of every rule it would re-assert (pattern, match, action, category, clients, networks, priority, not_before, not_after — zero values included). Fix the named sources — revoke the policies (DELETE /api/v1/policies/{id}), or correct the feeds' documents and sync them (POST /api/v1/feeds/{id}/sync) or unregister the feeds — then call rules.revert again.",
 			Scope:       app.ScopeAdmin, Mutating: true,
 			Service: "Policies.RevertRuleset",
 			Schema: object(map[string]any{
@@ -404,6 +404,7 @@ func Catalog() []*tool {
 				"mode":             enumOf("Candidate mode. A monitor candidate never reaches the live rule set: its preview reports what the rules would match, and its diff is empty unless it replaces an enforce policy, whose rules the change removes.", "monitor", "enforce"),
 				"priority":         map[string]any{"type": "integer", "description": "Tie-break priority; higher wins at equal specificity."},
 				"client_ids":       strArray("Client ids the candidate is scoped to. Empty means every client."),
+				"networks":         strArray("IPv4/IPv6 CIDR prefixes the candidate's rules are additionally scoped to (intersected with each rule's own networks). Empty means no network scope of its own."),
 				"rules":            ruleSchema(),
 				"delete_policy_id": str("Return the diff deleting this policy would apply, instead of previewing a candidate."),
 				"revert_generation": map[string]any{"type": "integer",
@@ -447,6 +448,7 @@ func Catalog() []*tool {
 				"mode":        enumOf("monitor stores the policy for observation: its rules never reach the live rule set, and policies.preview reports what they would match; enforce blocks.", "monitor", "enforce"),
 				"priority":    map[string]any{"type": "integer", "description": "Tie-break priority; higher wins at equal specificity."},
 				"client_ids":  strArray("Client ids this policy is scoped to. Empty means every client."),
+				"networks":    strArray("IPv4/IPv6 CIDR prefixes this policy's rules are additionally scoped to (intersected with each rule's own networks). Empty means no network scope of its own."),
 				"rules":       ruleSchema(),
 				"ttl":         dur("How long the policy lives. Supplying it makes the policy temporary and it expires at that point; omit it for a permanent policy. Capped by the deployment's max temporary TTL."),
 				"incident_id": str("The incident this temporary policy answers. Refused without a ttl."),
@@ -486,6 +488,7 @@ func Catalog() []*tool {
 				"mode":        enumOf("monitor or enforce.", "monitor", "enforce"),
 				"priority":    map[string]any{"type": "integer", "description": "Tie-break priority."},
 				"client_ids":  strArray("Client ids this version is scoped to."),
+				"networks":    strArray("IPv4/IPv6 CIDR prefixes this version's rules are additionally scoped to (intersected with each rule's own networks). Empty means no network scope of its own."),
 				"rules":       ruleSchema(),
 			}, "id", "name", "mode", "rules"),
 			Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
@@ -529,7 +532,7 @@ func Catalog() []*tool {
 		},
 		{
 			Name: "policies.test", Title: "Probe a policy's enforcement",
-			Description: "Ask the engine to probe the live rule table for this policy's patterns and return the observed answer. On a blocking observation the policy is recorded as verified_blocking (this is the only writer of that state); a probe that observes an allow, sees two generations, or cannot reach the rule table reports the observation and leaves stored enforcement unchanged. The result names the client tag probed. It changes no policy content.",
+			Description: "Ask the engine to probe the live rule table for this policy's patterns and return the observed answer. On a blocking observation the policy is recorded as verified_blocking (this is the only writer of that state); a probe that observes an allow, sees two generations, or cannot reach the rule table reports the observation and leaves stored enforcement unchanged. The result names the client tag and, for a network-scoped rule, the source address probed from (the base of its first prefix — a probe from no address is outside every network scope, so the rule is probed from inside it). It changes no policy content.",
 			Scope:       app.ScopeRead,
 			Service:     "Policies.TestPolicy",
 			Schema: object(map[string]any{

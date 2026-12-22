@@ -369,11 +369,19 @@ func (l *Loader) load(ctx context.Context, c candidate) (compiled *policy.Compil
 	}
 
 	class = FailureEnvelope
-	// FormatVersion is the gate (D38(d)): version 1 carries no client scope, so
-	// reading it as "no client scope" would silently ignore Rule.Clients in a file
-	// that has them. Refuse and let last-known-good serve.
-	if file.FormatVersion != 2 {
-		return nil, fmt.Errorf("dns: %s format_version %d, want 2", c.name, file.FormatVersion)
+	// FormatVersion is the gate (D38(d), extended by the network scope): a file
+	// marked with a version this build cannot fully read hides a scope from the
+	// reader rather than from the traffic, so it is refused and last-known-good
+	// serves. Version 1 carries no client scope and version 4+ may carry one this
+	// build does not know; both are refused. Version 2 (client scope only) is
+	// still read: it predates Rule.Networks and a file that carries none decodes
+	// with Networks nil everywhere, which is its exact meaning — the reverse
+	// direction is the dangerous one, and it is refused by the older build itself,
+	// whose gate accepts only 2. This build writes 3.
+	switch file.FormatVersion {
+	case 2, 3:
+	default:
+		return nil, fmt.Errorf("dns: %s format_version %d, want 2 or 3", c.name, file.FormatVersion)
 	}
 	if file.Set.Generation == 0 {
 		return nil, fmt.Errorf("dns: %s has generation 0, which is preview-only", c.name)
