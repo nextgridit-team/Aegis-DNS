@@ -5,7 +5,8 @@ read, what they keep, and what a finding is. It is the shared shape several plan
 detectors are written against; the issues that follow it implement one detector at a time.
 The runtime this document designs — bounded passes over the query log behind a durable
 cursor, with the bounded state and the restart replay — has shipped; the
-subdomain entropy, DGA-like name and beaconing detectors have shipped too. The other detectors, the finding model and the
+subdomain entropy, DGA-like name, beaconing and DNS tunneling detectors have shipped too. The
+other detectors, the finding model and the
 surfaces below have not.
 
 Two boundaries hold the whole design; every section below rests on one of them:

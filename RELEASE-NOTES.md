@@ -40,6 +40,27 @@ $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.imag
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
 
+## 2026-12-22 — a detector for DNS tunneling (this tree; in no published image)
+
+**Before:** a client moving data through DNS — many distinct, long, generated-looking subdomains
+under one domain, in queries that were answered — raised nothing that named the channel.
+
+**Now:** `tunnel.label_shape` is registered and on by default. It raises one updatable finding per
+client and domain when the compound signal is there: distinct labels, their length, their
+generated-text evidence, the volume of payload-shaped queries inside the window, and the share on
+TXT records, which with the volume drives the severity. Only answered queries count, a name the
+client returns to after a minute does not count, a name another client also asked for does not
+count, and a domain enough distinct clients ask payload-shaped names under reads as shared
+infrastructure and stops raising for everyone. Eight `-detection-tunnel-*` flags tune it or switch
+it off. It blocks nothing, and its candidates are counted but not stored yet. On the synthetic
+corpus it stays quiet on the tuning and held-out splits across 40 corpus seeds and names five
+of the seven tunnel shapes in the challenge split, including the slow, the burst and the
+prefixed ones; the two it misses carry their data in queries that were mostly not answered,
+which it does not count by design. It names one benign challenge shape, the busy
+container-platform names, which the subdomain entropy detector also names, at medium severity;
+it misses payloads encoded as pronounceable text and channels that hop domains.
+`docs/runbooks/detection.md` says what it can still name.
+
 ## 2026-12-22 — subdomain entropy tells hash lookups and workload names apart (this tree; in no published image)
 
 **Before:** `entropy.subdomain_labels` named nearly every client that used a hash blocklist or
