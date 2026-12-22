@@ -163,6 +163,10 @@ func TestStartupRefusesADetectorThresholdThatDoesNotApply(t *testing.T) {
 	if code == 0 || !strings.Contains(output, "tunnel labels") {
 		t.Fatalf("exit %d, output %q; want a refusal naming the labels", code, output)
 	}
+	code, output = runAegisd(t, "-detection-breadth-min-labels", "4")
+	if code == 0 || !strings.Contains(output, "breadth labels") {
+		t.Fatalf("exit %d, output %q; want a refusal naming the breadth labels", code, output)
+	}
 	t.Setenv("AEGIS_DETECTION_SUBDOMAIN_ENTROPY_WINDOW", "0s")
 	code, output = runAegisd(t)
 	if code == 0 || !strings.Contains(output, "subdomain entropy window") {

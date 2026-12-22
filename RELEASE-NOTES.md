@@ -60,6 +60,16 @@ which it does not count by design. It names one benign challenge shape, the busy
 container-platform names, which the subdomain entropy detector also names, at medium severity;
 it misses payloads encoded as pronounceable text and channels that hop domains.
 `docs/runbooks/detection.md` says what it can still name.
+## 2026-12-22 — a detector for subdomain breadth (this tree; in no published image)
+
+**Before:** a client walking a list of likely host names under one domain raised nothing.
+
+**Now:** `breadth.parent_labels` is registered and on by default. It raises when one client asks for
+many readable host names under one parent, at least twice as many as any other client. Names other
+clients use, and names the client keeps returning to, do not count. Severity is low, or medium when
+at least half of the names do not exist; it is never high. Three `-detection-breadth-*` flags tune it
+or switch it off. It blocks nothing, and its candidates are counted but not stored yet.
+`docs/runbooks/detection.md` says what ordinary traffic it can still name.
 
 ## 2026-12-22 — subdomain entropy tells hash lookups and workload names apart (this tree; in no published image)
 
