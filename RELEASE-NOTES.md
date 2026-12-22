@@ -45,6 +45,37 @@ $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.imag
 **Before:** a client sending at ten times its usual query rate, or several a minute around the clock, raised nothing.
 
 **Now:** `frequency.client_rate` is registered and on by default. It raises when a client's recent per-minute rate is far from its own baseline — the baseline is that client's previous hour, reduced to a median and a median deviation, so one burst neither poisons it nor hides in it — or, at medium severity, when the rate is high enough on its own, which is how a client busy since before the detector started watching is found. A wake burst — a hundred queries in the first minute after login — does not raise, because it is wide, not deep. Eight `-detection-frequency-*` flags tune it or switch it off. It blocks nothing, and its candidates are counted but not stored yet. `docs/runbooks/detection.md` says what ordinary traffic it can still name, and what it cannot see: a tunnel throttled below the floor, or a rate that rises slowly enough that each window is only a little above the fifty before it.
+## 2026-12-22 — the beaconing detector follows a schedule over several names (this tree; in no published image)
+
+**Before:** `beacon.fixed_interval` looked at one name at a time, so malware that kept one schedule but
+picked a different name for each contact raised nothing.
+
+**Now:** it also raises when 2 to 8 names that only one client uses, under different registrable
+domains, together keep a schedule. The finding has an empty domain and quotes the names. A script that
+checks several sites in turn looks the same and can be named. The detector's version is now `2`; no
+flag changed, and findings about single names are as before.
+
+## 2026-12-22 — a detector for subdomain breadth (this tree; in no published image)
+
+**Before:** a client walking a list of likely host names under one domain raised nothing.
+
+**Now:** `breadth.parent_labels` is registered and on by default. It raises when one client asks for
+many readable host names under one parent, at least twice as many as any other client. Names other
+clients use, and names the client keeps returning to, do not count. Severity is low, or medium when
+at least half of the names do not exist; it is never high. Three `-detection-breadth-*` flags tune it
+or switch it off. It blocks nothing, and its candidates are counted but not stored yet.
+`docs/runbooks/detection.md` says what ordinary traffic it can still name.
+
+## 2026-12-22 — subdomain entropy tells hash lookups and workload names apart (this tree; in no published image)
+
+**Before:** `entropy.subdomain_labels` named nearly every client that used a hash blocklist or
+resolved many short-lived cluster names, because by label shape alone those are tunnels.
+
+**Now:** labels with one of those two explanations raise only when they fill the whole history, 64
+labels by default instead of 16, at low severity, and the evidence says which explanation applied.
+Hash lookups are recognised by their answers, mostly negative with some positive; workload names by
+their form. Other labels are judged as before, by themselves. The detector's version is now `2`. No
+flag changed. `docs/runbooks/detection.md` says what it can still name.
 
 ## 2026-12-22 — a detector for beaconing (this tree; in no published image)
 

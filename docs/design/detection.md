@@ -5,7 +5,7 @@ read, what they keep, and what a finding is. It is the shared shape several plan
 detectors are written against; the issues that follow it implement one detector at a time.
 The runtime this document designs — bounded passes over the query log behind a durable
 cursor, with the bounded state and the restart replay — has shipped; the
-subdomain entropy, DGA-like name and beaconing detectors have shipped too. The other detectors, the finding model and the
+subdomain entropy, DGA-like name, beaconing and subdomain breadth detectors have shipped too. The other detectors, the finding model and the
 surfaces below have not.
 
 Two boundaries hold the whole design; every section below rests on one of them:
@@ -397,9 +397,17 @@ domain), and a capped history per domain of which client asked for a label first
   no evidence. No zone is excluded by name.
 - *Internationalized names* are decoded first and scored on what is left in ASCII, and only
   when they decode to one script, so the prefix cannot disguise a payload.
-- *Hash lookup services* (hash blocklists, file reputation) and *short-lived workload names*
-  can still raise, because by shape alone they are the same thing. Severity therefore never
-  reaches high here; the tunnel detector combines this signal with others.
+- *Hash lookup services* (hash blocklists, file reputation) are told apart by their answers:
+  names of one digest length, mostly answered "no such name" with some positive answers among
+  them. A tunnel's server answers every query alike, and one that sends data back cannot do it
+  in negative answers.
+- *Short-lived workload names* are told apart by form: a readable name with two short generated
+  parts behind it, which leaves about ten bytes a query for a payload.
+
+Labels with either explanation raise only when they fill the whole history, at low severity,
+and the evidence names the context. Labels without one are judged by themselves first, so
+ordinary names around a payload do not hide it. Neither form is proof, so severity never
+reaches high here; the tunnel detector combines this signal with others.
 
 ### Tunnel indicators (`tunnel.label_shape`)
 
@@ -472,23 +480,33 @@ which names of one registrable domain a client uses regularly.
   asks for no new collection; an interval at or just above a usual lifetime is marked in the
   evidence and stays at low severity.
 - *Sleep/wake patterns*: a gap far beyond the usual interval starts the history again.
+- *Several names*: one schedule over a few names that only this client uses, under different
+  registrable domains, raises for the client as a whole, with an empty `domain`. Names asked for
+  together at each beat are a page or a feed reader and do not, and neither does a set in which one
+  name is regular by itself. A stricter share of intervals must fit, because contacts at random
+  moments look regular now and then. A script checking several sites in turn is not separable.
+  State: a capped list of recent contacts with such names per client.
 - *A single device of its make* has a beacon's timing and is raised at low or medium severity.
   Nothing in the query log separates the two.
 
 ### Subdomain breadth (`breadth.parent_labels`)
 
-Measures, per client and parent domain: distinct labels queried beneath the
-parent in a window, against the parent's own baseline across the deployment.
-The finding's `domain` is the parent domain. State: capped label sets per parent,
-with saturation reporting.
+Measures, per client and parent domain: distinct readable host names asked for directly
+beneath the parent in a window, against the broadest other client under the same parent. The
+finding's `domain` is the parent domain. State: a capped set of names per (client, parent),
+and per parent a capped history of which client asked for a name first and the breadth of the
+broadest few clients.
 
-- *Wildcard-DNS services* (tenant subdomains on shared platforms, object stores,
-  git forges) legitimately carry enormous label breadth. The deployment-wide
-  baseline is the whole defence: breadth that is ordinary for the parent, because
-  every client shows it, is that platform's shape; the finding is a client whose
-  breadth under a parent exceeds the deployment's own norm for that parent.
-- *Certificate and monitoring tooling* that walks many names does so briefly;
-  the window requires sustained breadth, not one sweep.
+- *Shared platforms and company hosts*: a name another client asks for does not count, and
+  neither does one the client returns to twice. A client must be twice as broad as any other,
+  so a platform where everyone meets many names does not raise.
+- *Numbered hosts* (tile servers, shards, farms) are one name once the number is removed. A
+  walk over numbers is missed for the same reason.
+- *Generated labels* belong to subdomain entropy: a set whose text reads as generated on
+  average does not raise here.
+- *Monitoring, inventory and audit tooling* that sweeps readable names once, and a person who
+  opens many tenants of one platform, can still raise. Nothing in the query log separates one
+  sweep from a walk, so severity stays low unless most of the names do not exist.
 
 ### Query frequency (`frequency.client_rate`)
 

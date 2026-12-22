@@ -159,6 +159,10 @@ func TestStartupRefusesADetectorThresholdThatDoesNotApply(t *testing.T) {
 	if code == 0 || !strings.Contains(output, "beacon samples") {
 		t.Fatalf("exit %d, output %q; want a refusal naming the samples", code, output)
 	}
+	code, output = runAegisd(t, "-detection-breadth-min-labels", "4")
+	if code == 0 || !strings.Contains(output, "breadth labels") {
+		t.Fatalf("exit %d, output %q; want a refusal naming the labels", code, output)
+	}
 	code, output = runAegisd(t, "-detection-frequency-min-active-minutes", "0")
 	if code == 0 || !strings.Contains(output, "frequency active minutes") {
 		t.Fatalf("exit %d, output %q; want a refusal naming the active minutes", code, output)

@@ -31,6 +31,9 @@ type detectorFlags struct {
 	beaconDuration *time.Duration
 	beaconPercent  *int
 
+	breadthEnabled     *bool
+	breadthWindow      *time.Duration
+	breadthLabels      *int
 	frequencyEnabled   *bool
 	frequencyWindow    *time.Duration
 	frequencyHistory   *time.Duration
@@ -47,6 +50,7 @@ func registerDetectorFlags(env *envReader) detectorFlags {
 	f.registerEntropy(env)
 	f.registerDGA(env)
 	f.registerBeacon(env)
+	f.registerBreadth(env)
 	f.registerFrequency(env)
 	return f
 }
@@ -109,6 +113,19 @@ func (f *detectorFlags) registerBeacon(env *envReader) {
 	f.beaconPercent = flag.Int("detection-beacon-min-regular-percent",
 		env.integer("AEGIS_DETECTION_BEACON_MIN_REGULAR_PERCENT", def.MinRegularPercent),
 		"share of intervals that must fit the schedule (env AEGIS_DETECTION_BEACON_MIN_REGULAR_PERCENT)")
+}
+
+func (f *detectorFlags) registerBreadth(env *envReader) {
+	def := detection.DefaultBreadthConfig()
+	f.breadthEnabled = flag.Bool("detection-breadth-enabled",
+		env.bool("AEGIS_DETECTION_BREADTH_ENABLED", def.Enabled),
+		"run the subdomain breadth detector (env AEGIS_DETECTION_BREADTH_ENABLED)")
+	f.breadthWindow = flag.Duration("detection-breadth-window",
+		env.duration("AEGIS_DETECTION_BREADTH_WINDOW", def.Window),
+		"how far back host names count (env AEGIS_DETECTION_BREADTH_WINDOW)")
+	f.breadthLabels = flag.Int("detection-breadth-min-labels",
+		env.integer("AEGIS_DETECTION_BREADTH_MIN_LABELS", def.MinLabels),
+		"distinct host names under one parent that raise a finding (env AEGIS_DETECTION_BREADTH_MIN_LABELS)")
 }
 
 // registerFrequency declares the frequency detector's flags.
@@ -175,6 +192,10 @@ func (f detectorFlags) build(cfg detection.Config) ([]detection.Detector, error)
 	if err := beacon.Validate(); err != nil {
 		return nil, err
 	}
+	breadth := detection.BreadthConfig{Enabled: *f.breadthEnabled, Window: *f.breadthWindow, MinLabels: *f.breadthLabels}
+	if err := breadth.Validate(); err != nil {
+		return nil, err
+	}
 	frequency := detection.FrequencyConfig{
 		Enabled:          *f.frequencyEnabled,
 		Window:           *f.frequencyWindow,
@@ -198,6 +219,9 @@ func (f detectorFlags) build(cfg detection.Config) ([]detection.Detector, error)
 	}
 	if beacon.Enabled {
 		detectors = append(detectors, detection.NewBeacon(state, beacon))
+	}
+	if breadth.Enabled {
+		detectors = append(detectors, detection.NewBreadth(state, breadth))
 	}
 	if frequency.Enabled {
 		detectors = append(detectors, detection.NewFrequency(state, frequency))

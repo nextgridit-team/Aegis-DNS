@@ -16,6 +16,7 @@ func Detectors() []detection.Detector {
 		detection.NewSubdomainEntropy(state, detection.DefaultSubdomainEntropyConfig()),
 		detection.NewDGA(state, detection.DefaultDGAConfig()),
 		detection.NewBeacon(state, detection.DefaultBeaconConfig()),
+		detection.NewBreadth(state, detection.DefaultBreadthConfig()),
 		detection.NewFrequency(state, detection.DefaultFrequencyConfig()),
 	}
 }
