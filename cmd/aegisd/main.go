@@ -138,6 +138,7 @@ func run() error {
 		detectionMaxDomains = flag.Int("detection-max-domains",
 			env.integer("AEGIS_DETECTION_MAX_DOMAINS", detection.DefaultConfig().MaxDomains),
 			"per-domain state entries the detectors keep (env AEGIS_DETECTION_MAX_DOMAINS)")
+		detectorSettings = registerDetectorFlags(env)
 
 		// The resolver's own configuration file, read here for one reason: its clients[]
 		// bindings are the only description of which client tags exist and which binding id
@@ -199,6 +200,10 @@ func run() error {
 		MaxDomains: *detectionMaxDomains,
 	}
 	if err := detectionCfg.Validate(); err != nil {
+		return err
+	}
+	registeredDetectors, err := detectorSettings.build(detectionCfg)
+	if err != nil {
 		return err
 	}
 
@@ -290,18 +295,17 @@ func run() error {
 		logger.Info("verification channel", "socket", *verifySocket, "timeout", verifyTTL.String())
 	}
 
-	// The detector runtime. It registers no detectors yet — the first one lands with the
-	// findings merge — so today it passes, warms nothing and reports itself in the
-	// status read: the runtime ships wired and observable first, and the runtime itself
-	// is what gets reviewed rather than the runtime plus its first tenant. It reads
-	// rows the drain already committed, through the storage seam only, in its own
-	// goroutine; nothing in the answer or ingest path waits on it.
+	// The detector runtime. It reads rows the drain already committed, through the
+	// storage seam only, in its own goroutine; nothing in the answer or ingest path waits
+	// on it. No collector is wired yet, so candidates are counted in the status read and
+	// not stored.
 	detectors := &detection.Runtime{
-		Rows:   store,
-		Cursor: store,
-		Config: detectionCfg,
-		Now:    now,
-		Log:    logger,
+		Rows:      store,
+		Cursor:    store,
+		Detectors: registeredDetectors,
+		Config:    detectionCfg,
+		Now:       now,
+		Log:       logger,
 	}
 
 	deps := app.Deps{

@@ -40,6 +40,50 @@ $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.imag
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
 
+## 2026-12-22 — the first behavioural detector: subdomain entropy (this tree; in no published image)
+
+**Before:** the detector runtime passed over the query log with no detector registered.
+
+**Now:** `entropy.subdomain_labels` is registered and on by default. It raises a candidate when
+one client asks for many distinct generated-looking subdomains of one registrable domain inside
+two hours, with the measured values, their thresholds and up to three example labels. Nothing
+stores candidates yet, so today its effect is the `candidates` count, and its bounded state, in
+the `detection` section of the status read. It blocks nothing. Five flags tune it or switch it
+off (`-detection-subdomain-entropy-enabled=false`); a threshold that does not apply stops the
+process at start-up.
+
+On the synthetic corpus it names every encoded tunnel and none of the main look-alikes. On unseen
+shapes it also names mail servers that use a hash blocklist and most clients that resolve many
+short-lived workload names, at `low` severity, and it misses payloads encoded as pronounceable
+text. `docs/runbooks/detection.md` says what to check. Those numbers rank detectors against each
+other; they are not a field detection rate.
+
+The evaluation harness gains a split of unseen shapes, a breakdown per behaviour, and `--seeds`
+to add up many corpora. It also builds new detectors for every split; before, one instance would
+have carried its state from the tuning split into the held-out one.
+
+## 2026-12-22 — a labelled corpus scores the detectors that do not exist yet (this tree; in no published image)
+
+**Before:** the detector runtime shipped wired and observable, with no detector registered, and
+the issues that would add the first detectors were queued behind it. Nothing could say whether
+a threshold was better than another one: tuning a detector would have been guesswork, and a
+reviewer comparing two versions of a detector would have been comparing opinions.
+
+**Now:** `test/detection` holds a repeatable evaluation harness. A seeded generator builds a
+labelled synthetic corpus — six attack behaviours (tunnelling, DGA-like names, fixed-interval
+beaconing, abnormal frequency, subdomain breadth, new-destination bursts) and eight benign
+look-alikes chosen because they share a shape with an attack (CDN and cloud names, telemetry,
+software updates, mail authentication and blocklist lookups, reverse DNS, service discovery,
+internationalized names, plain browsing) — split deterministically into a tuning set and a
+held-out set, both containing every behaviour. One command, `go run ./test/detection/cmd/eval`,
+feeds each split through every registered detector and prints true and false positives per
+detector, counted per client, with `--json` for machine reading. It runs in a fraction of a
+second and needs no network. The registry is empty today — the harness ships ahead of its first
+tenant, and a detector registers itself in the same change that adds it. The README states what
+a synthetic score does not prove: it ranks detectors against a fixed corpus, it is not a field
+detection rate, it cannot catch agreement with the generator itself, and the benign set is a
+floor.
+
 ## 2026-12-22 — the query log records which client asked (this tree; in no published image)
 
 **Before:** a recorded query carried a client tag but never a client id. The wire record had
@@ -199,7 +243,7 @@ The store carries a policy's own network scope in a new `networks` column (migra
 `00014_policy_networks.sql`, schema head 14); a rule's own scope lives inside its JSON with the
 rest of its content. The verify wire between the policy test and the resolver gained a
 `source_addr`, hashed into the probe digest as the address it names, so an IPv4-mapped spelling
-and the plain IPv4 form are one question. Contract 1.0.84: the policy schemas gained `networks`
+and the plain IPv4 form are one question. Contract 1.0.83: the policy schemas gained `networks`
 and the policy-test description says how a scoped probe is placed.
 
 ## 2026-12-22 — which clients contacted a domain (this tree; in no published image)

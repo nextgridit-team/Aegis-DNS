@@ -30,13 +30,23 @@ The pass runs inside `aegisd`, and takes these from flags with an environment fo
 | `-detection-max-clients` | `AEGIS_DETECTION_MAX_CLIENTS` | `4096` | per-client state entries the detectors keep |
 | `-detection-max-domains` | `AEGIS_DETECTION_MAX_DOMAINS` | `16384` | per-domain state entries the detectors keep |
 
+Each detector adds an enable switch and its thresholds:
+
+| flag | environment | default | meaning |
+| --- | --- | --- | --- |
+| `-detection-subdomain-entropy-enabled` | `AEGIS_DETECTION_SUBDOMAIN_ENTROPY_ENABLED` | `true` | run the subdomain entropy detector |
+| `-detection-subdomain-entropy-window` | `AEGIS_DETECTION_SUBDOMAIN_ENTROPY_WINDOW` | `2h` | how far back labels count |
+| `-detection-subdomain-entropy-min-labels` | `AEGIS_DETECTION_SUBDOMAIN_ENTROPY_MIN_LABELS` | `16` | distinct generated-looking labels under one domain that raise (2 to 256; it also sizes the per-pair history at four times this) |
+| `-detection-subdomain-entropy-min-characters` | `AEGIS_DETECTION_SUBDOMAIN_ENTROPY_MIN_CHARACTERS` | `384` | characters those labels carry together |
+| `-detection-subdomain-entropy-min-bits` | `AEGIS_DETECTION_SUBDOMAIN_ENTROPY_MIN_BITS` | `6` | bits of evidence for generated text over words that one label needs to count |
+
 They are `aegisd` settings rather than resolver settings because `aegisd` is the process
 that reads the query log: the resolver neither records nor detects, and a bound it cannot
 apply is a bound that quietly does nothing. Every setting is a bound on the pass's own work
 — how often it starts, how much it reads, how much state its detectors keep — so no
 setting can delay an answer.
 
-All six are validated at start-up, before the store is opened and before the first pass. A
+All of them are validated at start-up, before the store is opened and before the first pass. A
 value that does not apply (a zero interval, a negative bound) is refused with the flag
 named: a bound that does not apply is an unbounded pass, and that must stop the process at
 boot, not surprise it at the first tick.
@@ -72,6 +82,32 @@ Each structure reports its cap, its length and its eviction count in status. A d
 whose map is evicting constantly is a detector watching more clients than it holds state
 for; the fix is the cap, not the memory.
 
+## The subdomain entropy detector
+
+`entropy.subdomain_labels` raises when one client asks for many distinct generated-looking
+subdomains of one registrable domain inside the window. A label counts when its letters and
+digits follow each other the way random characters do and not the way words do, in any of the
+languages the measure was built from. It stops counting when the client asks for it again a
+minute or more later, or when another client asks for it: that is how host names behave.
+
+The evidence is the number of labels, the characters they carry, the mean bits per label and
+the mean entropy ratio, each with its threshold, and up to three of the newest labels as
+examples. Severity is `low`, or `medium` when the history is full; it is never `high`, because
+the shape of a label cannot tell a payload from a lookup keyed by a hash.
+
+Expect it to name these ordinary clients, and check the examples before acting:
+
+- **A mail server using a hash blocklist**, or any client whose software looks up hashes nobody
+  else asks about. Every query is a new random label, exactly like a tunnel.
+- **A client resolving many short-lived workload names** that end in a template hash and a pod
+  suffix, when it resolves dozens of new ones in the window.
+
+It does not see payloads encoded as pronounceable text, random registered names (they have no
+subdomain), or a tunnel slower than its label threshold per window. The state is two maps capped
+by `-detection-max-domains`, one per client and domain and one per domain; with both full of
+completely used entries at the defaults they hold on the order of 100 MB. A client that sends
+generated labels to more domains than the cap evicts older pairs, which shows as `evictions`.
+
 ## Restart: state is replayed, findings are not
 
 After a restart, the pass replays recent rows — the ones behind the cursor that a previous
@@ -100,7 +136,6 @@ carries the configuration in effect, how far behind the present the cursor is, t
 pass (rows, candidates, faults, outcome, error), the restart replay, and per-detector:
 window, warming, bounded structures with their caps and evictions, and fault counts.
 
-In this tree the runtime ships with no detector registered yet — the `detectors` list is
-empty and the passes read and cursor past the log, but nothing computes a finding. The
-first detector lands with the findings merge; until then the section is the runtime's own
-health, not a threat picture.
+In this tree nothing stores findings yet. A detector's candidates are counted in the last
+pass's `candidates` and then dropped, so a number above zero says a detector raised something
+and not about whom.
