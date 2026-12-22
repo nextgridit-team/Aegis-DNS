@@ -1,5 +1,5 @@
 {
-"contract_version": "1.0.86",
+"contract_version": "1.0.87",
   "routes": [
     {
       "method": "GET",

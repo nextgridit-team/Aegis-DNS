@@ -298,28 +298,40 @@ func (h *labelHistory) find(hash uint64) *seenLabel {
 // stops it counting for that client too.
 func (d *SubdomainEntropy) sharedWithAnother(client, domain string, hash uint64) bool {
 	s := d.shared.Entry(domain, func() domainHistory { return domainHistory{} })
-	for _, l := range s.labels {
-		if l.hash != hash {
-			continue
-		}
-		if l.client == client {
-			return false
-		}
-		if other := d.pairs.At(pairKey(l.client, domain)); other != nil {
-			if known := other.find(hash); known != nil {
-				known.host = true
-			}
-		}
-		return true
-	}
-	asker := firstAsker{hash: hash, client: client}
-	if len(s.labels) < sharedHistory {
-		s.labels = append(s.labels, asker)
+	first, known := s.asker(hash)
+	if !known {
+		s.add(firstAsker{hash: hash, client: client})
 		return false
 	}
-	s.labels[s.next] = asker
+	if first == client {
+		return false
+	}
+	if other := d.pairs.At(pairKey(first, domain)); other != nil {
+		if l := other.find(hash); l != nil {
+			l.host = true
+		}
+	}
+	return true
+}
+
+// asker returns the client that asked for a label first, while it is remembered.
+func (s *domainHistory) asker(hash uint64) (client string, known bool) {
+	for _, l := range s.labels {
+		if l.hash == hash {
+			return l.client, true
+		}
+	}
+	return "", false
+}
+
+// add remembers a label, overwriting the oldest of a full history.
+func (s *domainHistory) add(a firstAsker) {
+	if len(s.labels) < sharedHistory {
+		s.labels = append(s.labels, a)
+		return
+	}
+	s.labels[s.next] = a
 	s.next = (s.next + 1) % len(s.labels)
-	return false
 }
 
 // labelTotals adds up the labels of one kind.

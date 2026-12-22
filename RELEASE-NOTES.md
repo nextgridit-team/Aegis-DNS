@@ -26,19 +26,30 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.86` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| REST and MCP contract | `1.0.87` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
 | store schema | head `15` | `ls internal/storage/migrations \| tail -1` prints `00015_findings.sql`; a running instance reports `"store_migrated":"ok: schema 15"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.86
+1.0.87
 $ ls internal/storage/migrations | tail -1
 00015_findings.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
     ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
+
+## 2026-12-22 — a detector for subdomain breadth (this tree; in no published image)
+
+**Before:** a client walking a list of likely host names under one domain raised nothing.
+
+**Now:** `breadth.parent_labels` is registered and on by default. It raises when one client asks for
+many readable host names under one parent, at least twice as many as any other client. Names other
+clients use, and names the client keeps returning to, do not count. Severity is low, or medium when
+at least half of the names do not exist; it is never high. Three `-detection-breadth-*` flags tune it
+or switch it off. It blocks nothing, and its candidates are counted but not stored yet.
+`docs/runbooks/detection.md` says what ordinary traffic it can still name.
 
 ## 2026-12-22 — subdomain entropy tells hash lookups and workload names apart (this tree; in no published image)
 
