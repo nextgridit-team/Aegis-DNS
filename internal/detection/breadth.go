@@ -389,6 +389,7 @@ func (n *parentNorm) broadest(client string, hosts int, at int64, window time.Du
 // hostTally adds up the names that still count.
 type hostTally struct {
 	hosts, missing, numbered int
+	unvouched                int // existing numbers left out of hosts
 	bits                     float64
 	first                    int64
 }
@@ -408,6 +409,7 @@ func (d *Breadth) tally(at time.Time, set *hostSet) hostTally {
 		}
 		if numbered {
 			t.numbered += n
+			t.unvouched += max(h.numbers.at(at, d.cfg.Window).count()-n, 0)
 			t.bits += float64(h.stemBits) * float64(n)
 		} else {
 			t.bits += float64(h.bits)
@@ -464,7 +466,7 @@ func (d *Breadth) measure(r Record, parent string, norm *parentNorm, set *hostSe
 	if hosts < d.cfg.MinLabels || hosts < breadthNorm*other || t.bits > 0 {
 		return Candidate{}, false
 	}
-	percent := 100 * float64(t.missing) / float64(hosts)
+	percent := 100 * float64(t.missing) / float64(hosts+t.unvouched)
 	c := Candidate{
 		ClientID:      r.ClientID,
 		ClientTag:     r.ClientTag,

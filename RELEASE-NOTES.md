@@ -50,6 +50,29 @@ resolve is still one name. The evidence says how many names were numbered, and t
 at least half of all names do not exist, as before. An inventory tool going through numbered machines that are
 often switched off can now be named. The detector's version is `2`; no flag changed.
 
+## 2026-12-22 — a detector for DNS tunneling (this tree; in no published image)
+
+**Before:** a client moving data through DNS — many distinct, long, generated-looking subdomains
+under one domain, in queries that were answered — raised nothing that named the channel.
+
+**Now:** `tunnel.label_shape` is registered and on by default. It raises one updatable finding per
+client and domain when the compound signal is there: distinct labels, their length, their
+generated-text evidence, the volume of payload-shaped queries inside the window, and the share on
+TXT records, which with the volume drives the severity. Only answered queries count, a name the
+client returns to after a minute does not count, a name another client also asked for does not
+count, and a domain enough distinct clients ask payload-shaped names under reads as shared
+infrastructure and stops raising for everyone while those asks stay inside the window. Eight
+`-detection-tunnel-*` flags tune it or switch it off. It blocks nothing, and its candidates are counted but not stored yet. On the synthetic
+corpus it stays quiet on the tuning and held-out splits across 40 corpus seeds and names five
+of the nine tunnel shapes in the challenge split — the slow, the lossy, the burst, and the two
+prefixed ones. The four it misses carry their data in queries that were mostly not answered,
+which it does not count by design (the subdomain entropy detector names two of those shapes, and
+part of a third), in labels too short to read as payload (entropy names that shape as well), or
+as pronounceable text (the subdomain breadth detector names that one); it also misses channels
+that hop registrable domains. It names one benign challenge shape, the busy
+container-platform names, which the subdomain entropy detector also names, at medium severity.
+`docs/runbooks/detection.md` says what it can still name.
+
 ## 2026-12-22 — the beaconing detector follows a schedule over several names (this tree; in no published image)
 
 **Before:** `beacon.fixed_interval` looked at one name at a time, so malware that kept one schedule but

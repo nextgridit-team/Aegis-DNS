@@ -116,6 +116,17 @@ func TestOrdinaryHostNamesDoNotCount(t *testing.T) {
 	}
 }
 
+// TestTheMissingShareCoversEveryNumber pins that existing numbers beyond those vouched for still
+// lower the share, and with it the severity.
+func TestTheMissingShareCoversEveryNumber(t *testing.T) {
+	for n, want := range map[int]string{2: "medium", 3: "low"} {
+		got := newBreadth().Observe(numberedHosts("c1", "srv%d", 36, oneIn(n)), time.Time{})
+		if len(got) != 1 || got[0].Severity != want {
+			t.Errorf("one in %d missing: %+v, want severity %s", n, got, want)
+		}
+	}
+}
+
 // numberedHosts builds one client's queries for name1 to nameN, a second apart. missing says which
 // numbers do not exist.
 func numberedHosts(client, name string, n int, missing func(i int) bool) []Record {
