@@ -5,9 +5,10 @@ read, what they keep, and what a finding is. It is the shared shape several plan
 detectors are written against; the issues that follow it implement one detector at a time.
 The runtime this document designs — bounded passes over the query log behind a durable
 cursor, with the bounded state and the restart replay — has shipped; the
-subdomain entropy, DGA-like name, beaconing and subdomain breadth detectors, the finding model with its
-merge, and the findings routes and tools have shipped too. The other detectors, the detector list, and the
-`finding.raised` and `finding.updated` events have not, and a finding that closes itself emits no event yet.
+subdomain entropy, DGA-like name, beaconing, DNS tunneling and subdomain breadth detectors, the finding
+model with its merge, and the findings routes and tools have shipped too. The other detectors, the
+detector list, and the `finding.raised` and `finding.updated` events have not, and a finding that closes
+itself emits no event yet.
 
 Two boundaries hold the whole design; every section below rests on one of them:
 
@@ -294,7 +295,7 @@ implicit. `-detection-finding-window` came with the findings store and `-detecti
 with the merge. `docs/runbooks/detection.md` is the operator runbook for what shipped.
 
 Per-detector thresholds and enable switches are flags of the same shape
-(`-detection-tunnel-label-shape-enabled` and so on), defaulted per detector in the
+(`-detection-tunnel-enabled` and so on), defaulted per detector in the
 sections below, so a deployment tunes one detector without re-tuning the rest. All
 of it validates at start-up and fails to start on a nonsensical value, before the
 store is opened — the same refusal the retention windows get, for the same reason:
@@ -413,7 +414,12 @@ reaches high here; the tunnel detector combines this signal with others.
 ### Tunnel indicators (`tunnel.label_shape`)
 
 Measures, per client and parent domain: label length, label character-class mix
-(hex or base32/base64-like), and distinct-label volume under one parent. The
+(hex or base32/base64-like), distinct-label volume under one parent, and the
+record-type mix of the queries that carried them — only queries that were
+answered count, and a channel that leans on TXT records is the stronger shape,
+so TXT share and volume drive the severity. A subdomain asked for again after
+the first minute is a name the client uses, not a chunk it is moving, and stops
+counting as payload. The
 finding's `domain` is the parent domain it measured. State: a
 capped label set per (client, parent), evicted least-recently-active, with the
 saturation rule above.
@@ -425,8 +431,8 @@ False positives it could fire on, and the handling:
   compound signal — length plus character-class plus sustained distinct-label
   volume from the one client — rather than any one of them, and by a
   deployment-wide parent baseline: a parent whose subdomains look like this for
-  every client is infrastructure, and the detector compares the client against the
-  deployment's own distribution instead of an absolute number.
+  enough distinct clients is infrastructure, and stops raising for everyone,
+  rather than being compared against an absolute number.
 - *ACME challenges* (`_acme-challenge` labels) are deliberately random. The
   well-known prefix is excluded by name before scoring.
 - *Software that encodes session ids in subdomains* (some SaaS and VoIP) looks

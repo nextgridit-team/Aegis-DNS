@@ -43,7 +43,7 @@ func TestTheCorpusBecomesFindings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	behaviour := map[string]string{"entropy.subdomain_labels": "tunnel", "dga.nxdomain_run": "dga", "beacon.fixed_interval": "beacon", "breadth.parent_labels": "breadth"}
+	behaviour := map[string]string{"entropy.subdomain_labels": "tunnel", "dga.nxdomain_run": "dga", "beacon.fixed_interval": "beacon", "breadth.parent_labels": "breadth", "tunnel.label_shape": "tunnel"}
 	for detector, attack := range behaviour {
 		for _, cl := range c.Split(corpus.HeldOut) {
 			found, err := store.ListFindings(ctx, storage.FindingFilter{Detector: detector, ClientID: cl.ID})
