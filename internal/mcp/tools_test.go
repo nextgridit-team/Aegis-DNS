@@ -233,7 +233,12 @@ func TestToolScopeMatchesServiceContract(t *testing.T) {
 		switch tl.Scope {
 		case "", app.ScopeRead, app.ScopeAdmin:
 		case app.ScopeRespond:
-			t.Errorf("%s declares the respond scope; no tool may, that scope is for M5 incident policy", tl.Name)
+			// respond is incident response on evidence the store already holds. A tool at
+			// that scope may acknowledge or close a finding; it still cannot touch
+			// permanent policy or configuration, which is the line the scope draws.
+			if tl.Name != "findings.set_status" {
+				t.Errorf("%s declares the respond scope; acknowledging or closing a finding is the only tool action it carries", tl.Name)
+			}
 		default:
 			t.Errorf("%s declares unknown scope %q", tl.Name, tl.Scope)
 		}
@@ -245,8 +250,8 @@ func TestToolScopeMatchesServiceContract(t *testing.T) {
 		// answer.
 		// A read tool may require admin (auth.list_tokens: credential metadata is not a
 		// read for everyone). What may not happen is a mutation declared at read.
-		if tl.Name != "auth.issue_token" && tl.Mutating && tl.Scope != app.ScopeAdmin {
-			t.Errorf("%s mutates without an admin declaration", tl.Name)
+		if tl.Name != "auth.issue_token" && tl.Mutating && tl.Scope != app.ScopeAdmin && tl.Scope != app.ScopeRespond {
+			t.Errorf("%s mutates without an admin or respond declaration", tl.Name)
 		}
 	}
 }
@@ -377,6 +382,8 @@ func minimalArgs(t *testing.T, name string) json.RawMessage {
 		return json.RawMessage(`{"id":"pol-000000","name":"x","mode":"enforce","rules":[{"pattern":"a.example","match":"exact","action":"nxdomain"}]}`)
 	case "policies.create":
 		return json.RawMessage(`{"name":"x","mode":"enforce","rules":[{"pattern":"a.example","match":"exact","action":"nxdomain"}]}`)
+	case "findings.set_status":
+		return json.RawMessage(`{"id":"fnd-000000","status":"acknowledged"}`)
 	default:
 		return json.RawMessage(`{}`)
 	}

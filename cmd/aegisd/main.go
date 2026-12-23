@@ -90,11 +90,13 @@ func run() error {
 		verifyTTL = flag.Duration("verify-timeout", verify.DefaultTimeout,
 			"how long one policy probe may wait for the resolver's answer")
 
-		// Retention. The windows are how long recorded queries and audit entries are kept; an
-		// audit window of zero keeps audit entries for ever, which is the default because
-		// pruning the record of who changed what is an operator's decision. Each flag has an
-		// environment form because the shipped deployment configures the process through the
-		// compose environment, and a flag spelled out in a compose file is a setting an
+		// Retention. The windows are how long recorded queries, audit entries and closed
+		// findings are kept; an audit window of zero keeps audit entries for ever, which is
+		// the default because pruning the record of who changed what is an operator's
+		// decision. The finding window has no zero: a finding names a client, and a store
+		// that names clients does not keep them for ever by default. Each flag has an
+		// environment form because the shipped deployment configures the process through
+		// the compose environment, and a flag spelled out in a compose file is a setting an
 		// operator cannot change without editing the file.
 		retentionQueries = flag.Duration("retention-query-window",
 			env.duration("AEGIS_RETENTION_QUERY_WINDOW", retention.DefaultPolicy().QueryWindow),
@@ -102,6 +104,9 @@ func run() error {
 		retentionAudit = flag.Duration("retention-audit-window",
 			env.duration("AEGIS_RETENTION_AUDIT_WINDOW", retention.DefaultPolicy().AuditWindow),
 			"how long an audit entry is kept; 0 never prunes (env AEGIS_RETENTION_AUDIT_WINDOW)")
+		retentionFindings = flag.Duration("detection-finding-window",
+			env.duration("AEGIS_DETECTION_FINDING_WINDOW", retention.DefaultPolicy().FindingWindow),
+			"how long a closed finding is kept, counted from when it closed (env AEGIS_DETECTION_FINDING_WINDOW)")
 		retentionEvery = flag.Duration("retention-interval",
 			env.duration("AEGIS_RETENTION_INTERVAL", retention.DefaultPolicy().SweepInterval),
 			"how often a retention pass runs (env AEGIS_RETENTION_INTERVAL)")
@@ -133,6 +138,9 @@ func run() error {
 		detectionMaxDomains = flag.Int("detection-max-domains",
 			env.integer("AEGIS_DETECTION_MAX_DOMAINS", detection.DefaultConfig().MaxDomains),
 			"per-domain state entries the detectors keep (env AEGIS_DETECTION_MAX_DOMAINS)")
+		detectionQuiet = flag.Duration("detection-quiet-close",
+			env.duration("AEGIS_DETECTION_QUIET_CLOSE", detection.DefaultConfig().QuietClose),
+			"how long a finding's behaviour must stay away before the finding closes itself (env AEGIS_DETECTION_QUIET_CLOSE)")
 		detectorSettings = registerDetectorFlags(env)
 
 		// The resolver's own configuration file, read here for one reason: its clients[]
@@ -175,6 +183,7 @@ func run() error {
 	policy := retention.Policy{
 		QueryWindow:   *retentionQueries,
 		AuditWindow:   *retentionAudit,
+		FindingWindow: *retentionFindings,
 		SweepInterval: *retentionEvery,
 		BatchSize:     *retentionBatch,
 	}
@@ -192,9 +201,14 @@ func run() error {
 		WarmupRows: *detectionWarmup,
 		MaxClients: *detectionMaxClients,
 		MaxDomains: *detectionMaxDomains,
+		QuietClose: *detectionQuiet,
 	}
 	if err := detectionCfg.Validate(); err != nil {
 		return err
+	}
+	if policy.FindingWindow < detectionCfg.QuietClose {
+		return fmt.Errorf("-detection-finding-window %s must be at least -detection-quiet-close %s: "+
+			"a finding that needs that long to close cannot be kept for less", policy.FindingWindow, detectionCfg.QuietClose)
 	}
 	registeredDetectors, err := detectorSettings.build(detectionCfg)
 	if err != nil {
@@ -291,11 +305,12 @@ func run() error {
 
 	// The detector runtime. It reads rows the drain already committed, through the
 	// storage seam only, in its own goroutine; nothing in the answer or ingest path waits
-	// on it. No collector is wired yet, so candidates are counted in the status read and
-	// not stored.
+	// on it. What a pass finds is stored for an operator to read; nothing here acts on it.
 	detectors := &detection.Runtime{
 		Rows:      store,
 		Cursor:    store,
+		Findings:  store,
+		Dropped:   queryLogDropped,
 		Detectors: registeredDetectors,
 		Config:    detectionCfg,
 		Now:       now,
@@ -315,11 +330,13 @@ func run() error {
 		Bus:         bus,
 		Idempotency: store,
 		Approvals:   store,
+		Findings:    store,
 		Webhooks:    store,
 		Retention:   store,
 		RetentionPolicy: app.RetentionPolicy{
 			QueryWindow:   policy.QueryWindow,
 			AuditWindow:   policy.AuditWindow,
+			FindingWindow: policy.FindingWindow,
 			SweepInterval: policy.SweepInterval,
 			BatchSize:     policy.BatchSize,
 		},

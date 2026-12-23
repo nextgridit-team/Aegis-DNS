@@ -187,6 +187,10 @@ type Deps struct {
 	// fail closed rather than silently activating.
 	Approvals ApprovalStore
 
+	// Findings stores the detection pass's findings. Nil means this process has no
+	// findings surface: the reads answer "not configured" rather than an empty page,
+	// because an empty findings page and an unbacked one are different facts.
+	Findings FindingStore
 	// Webhooks stores event-delivery subscriptions and their delivery records. Nil
 	// means this process refuses the webhook surface rather than accepting registrations it
 	// can neither match events against nor deliver; the engine wiring fails the same way.
@@ -267,6 +271,7 @@ type Services struct {
 	Events       EventsService
 	Idempotency  IdempotencyService
 	Approvals    ApprovalService
+	Findings     FindingService
 	Webhooks     WebhookService
 }
 
@@ -312,6 +317,7 @@ func New(d Deps) (*Services, error) {
 		Health:       &healthService{base: base},
 		Events:       &eventsService{base: base},
 		Idempotency:  &idempotencyService{base: base},
+		Findings:     &findingService{base: base},
 		Webhooks:     &webhookService{base: base},
 	}, nil
 }

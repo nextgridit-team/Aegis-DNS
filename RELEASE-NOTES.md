@@ -26,13 +26,15 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.86` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` || store schema | head `14` | `ls internal/storage/migrations \| tail -1` prints `00014_policy_networks.sql`; a running instance reports `"store_migrated":"ok: schema 14"` |
+| REST and MCP contract | `1.0.89` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| store schema | head `15` | `ls internal/storage/migrations \| tail -1` prints `00015_findings.sql`; a running instance reports `"store_migrated":"ok: schema 15"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.86$ ls internal/storage/migrations | tail -1
-00014_policy_networks.sql
+1.0.89
+$ ls internal/storage/migrations | tail -1
+00015_findings.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
     ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
@@ -60,14 +62,51 @@ becomes — source read the way the wire enum spells it: a policy with an expiry
 responder's temporary one, and nothing in the policies table comes from a feed, so that kind
 matches nothing. REST gains the `source` parameter so both faces accept the same filters, and
 the declared surface now says what both faces accept: `rcode` on queries, `object_type` and
-`object_id` on audit, `client_id` and `source` on policies — contract `1.0.86`.
+`object_id` on audit, `client_id` and `source` on policies — contract `1.0.89`.
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.86
+1.0.89
 $ python3 -c 'import json;print([x["name"] for x in json.load(open("docs/openapi.json"))["paths"]["/api/v1/policies"]["get"]["parameters"]])'
 ['state', 'source', 'client_id', 'enforcement', 'cursor', 'limit']
 ```
+## 2026-12-22 — detectors store what they find (this tree; in no published image)
+
+**Before:** the status read counted what the detectors raised, and nothing said about whom. The findings
+table and its routes existed but nothing wrote to them.
+
+**Now:** each pass stores its findings, readable with `GET /api/v1/findings` and MCP `findings.list`. There is
+one per detector, client and domain; repeats update it, and it closes itself after 24 hours without a repeat
+(`-detection-quiet-close`). An evidence entry may quote up to three `examples`, and `coverage` is `partial`
+when recorded queries were lost inside the window. A finding blocks nothing. Expect findings about ordinary
+traffic too, mostly at low severity; `docs/runbooks/detection.md` says which. The contract is `1.0.88`: it adds
+`examples` to a finding's evidence and `quiet_close` to the detection settings in the status read. No migration.
+
+**What you must do:** nothing, unless you set `-detection-finding-window` below 24 hours. The process now refuses
+to start with a finding window shorter than the quiet-close interval; lower both.
+
+## 2026-12-22 — a detector for DNS tunneling (this tree; in no published image)
+
+**Before:** a client moving data through DNS — many distinct, long, generated-looking subdomains
+under one domain, in queries that were answered — raised nothing that named the channel.
+
+**Now:** `tunnel.label_shape` is registered and on by default. It raises one updatable finding per
+client and domain when the compound signal is there: distinct labels, their length, their
+generated-text evidence, the volume of payload-shaped queries inside the window, and the share on
+TXT records, which with the volume drives the severity. Only answered queries count, a name the
+client returns to after a minute does not count, a name another client also asked for does not
+count, and a domain enough distinct clients ask payload-shaped names under reads as shared
+infrastructure and stops raising for everyone while those asks stay inside the window. Eight
+`-detection-tunnel-*` flags tune it or switch it off. It blocks nothing, and its candidates are counted but not stored yet. On the synthetic
+corpus it stays quiet on the tuning and held-out splits across 40 corpus seeds and names five
+of the nine tunnel shapes in the challenge split — the slow, the lossy, the burst, and the two
+prefixed ones. The four it misses carry their data in queries that were mostly not answered,
+which it does not count by design (the subdomain entropy detector names two of those shapes, and
+part of a third), in labels too short to read as payload (entropy names that shape as well), or
+as pronounceable text (the subdomain breadth detector names that one); it also misses channels
+that hop registrable domains. It names one benign challenge shape, the busy
+container-platform names, which the subdomain entropy detector also names, at medium severity.
+`docs/runbooks/detection.md` says what it can still name.
 
 ## 2026-12-22 — the beaconing detector follows a schedule over several names (this tree; in no published image)
 
@@ -373,6 +412,55 @@ The three suites are the demonstration: the app suite proves the aggregation (la
 window clamp, 200-client cap, truncation flag, normalization), the api suite pins the wire shape
 over the real router, and the mcp suite proves the tool returns the service's answer rather than
 recomputing it.
+
+## 2026-12-22 — findings are stored, listed and triaged (this tree; in no published image)
+
+**Before:** behavioural detection had nowhere to put what it finds. The design named findings —
+a detector's conclusion about a client's traffic, the evidence that produced it, and what an
+operator decided to do about it — but the store had no table for them, the API had no route to
+read one, and the only record of an incident was the temporary policy someone created in
+response, which expires and takes the history with it.
+
+**Now:** the store gains the `findings` table (schema 15) plus a detection cursor the pass
+advances in the same transaction that writes what it found. A finding names its detector and
+version, the client and domain it is about, the behaviour window, first and last seen,
+occurrences, severity, confidence, the evidence metrics that tripped it, and — computed at read
+time against the query log — whether the rows its window summarises are still retained. Closed
+findings are immutable: the store refuses a status change on one, and the merge that advances a
+live finding belongs to the detection pass, not to triage.
+
+The surface is two reads and one decision, on REST and MCP alike: `GET /api/v1/findings` and
+`GET /api/v1/findings/{id}` (`findings.list`, `findings.get`, read scope) page findings newest
+behaviour first, filtered by detector, client, status, domain, severity and a last-seen window;
+`POST /api/v1/findings/{id}/status` (`findings.set_status`) acknowledges or closes one, at
+respond scope — acknowledging or closing a finding is incident response on evidence the store
+already holds, weaker than the temporary blocking a respond credential can already do. A close
+must carry a note, because a history row that says "an operator ended this" without a why is a
+row nobody can act on; the note lands in the audit entry, and the close publishes a
+`finding.closed` event naming the finding, the operator reason and the time.
+
+Retention learns a third window: `-detection-finding-window` (default 30 days, matching the
+query window) decides how long a closed finding is kept, counted from when it closed. Open and
+acknowledged findings are never pruned, whatever the window — the window decides when a record
+of a finished incident may go, not when an operator's unread triage queue may go. Unlike the
+audit window there is no zero sentinel: a finding names a client, and a store that names clients
+does not keep them for ever by default.
+
+```
+$ go test -count=1 -run 'TestFinding|TestFindings' ./internal/app ./internal/storage -v
+--- PASS: TestFindingsReadsAreReadScopeAndCarryTheEvidence (0.51s)
+--- PASS: TestFindingStatusChangeIsRespondAndRecordsTheDecision (0.57s)
+--- PASS: TestFindingsFailClosedWithoutAStore (0.48s)
+ok  	github.com/nextgridit-team/aegis-dns/internal/app	1.576s
+--- PASS: TestFindingsListNewestFirstWithFiltersAndCursor (0.34s)
+--- PASS: TestFindingStatusChangesFollowTheLifecycle (0.37s)
+--- PASS: TestFindingEvidenceRowsRetained (0.36s)
+--- PASS: TestFindingCreationGuards (0.43s)
+ok  	github.com/nextgridit-team/aegis-dns/internal/storage	1.508s
+```
+
+The detection pass that writes findings is the next milestone's work; this build ships the
+tables it will write and the triage surface its output is read through.
 
 ## 2026-12-22 — monitor-mode policies stop blocking (this tree; in no published image)
 
