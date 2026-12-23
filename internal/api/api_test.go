@@ -62,7 +62,10 @@ func newFixtureOpts(t *testing.T, publish, seed bool) *fixture {
 	return newFixtureFull(t, publish, seed, 128)
 }
 
-func newFixtureFull(t *testing.T, publish, seed bool, capacity int) *fixture {
+// newFixtureFull is the shared constructor. The optional tweaks run over the Deps before
+// app.New, so a test can observe a policy corner (a tight intake rate, a short window)
+// without duplicating the construction.
+func newFixtureFull(t *testing.T, publish, seed bool, capacity int, tweaks ...func(*app.Deps)) *fixture { //nolint:revive // publish/seed choose the fixture shape once, here, instead of a constructor per shape
 	t.Helper()
 	ctx := context.Background()
 	dbPath := t.TempDir() + "/aegis.db"
@@ -81,18 +84,23 @@ func newFixtureFull(t *testing.T, publish, seed bool, capacity int) *fixture {
 		return intelligence.NewHosts(body, intelligence.Source{ID: feed.Name}), nil
 	}
 	bus := events.NewBus(capacity)
-	svcs, err := app.New(app.Deps{
+	deps := app.Deps{
 		Feeds: store, Policies: store, Audit: store, Queries: store,
 		Tokens: store, System: store, Publisher: comp, Auth: manager,
 		Idempotency: store,
 		Approvals:   store,
 		Findings:    store,
 		Webhooks:    store,
+		Evidence:    store,
 		ApprovalTTL: time.Hour,
 		Syncer:      ingest.NewSyncer(store, ingest.NewFetcher("0.1.0"), adapters, now),
 		Bus:         bus,
 		Now:         now, CompilerVersion: "0.1.0",
-	})
+	}
+	for _, tweak := range tweaks {
+		tweak(&deps)
+	}
+	svcs, err := app.New(deps)
 	if err != nil {
 		t.Fatalf("services: %v", err)
 	}
@@ -111,6 +119,7 @@ func newFixtureFull(t *testing.T, publish, seed bool, capacity int) *fixture {
 	adminCtx := app.WithPrincipal(ctx, adminPrincipal)
 	for label, scopes := range map[string][]app.Scope{
 		"read": {app.ScopeRead}, "respond": {app.ScopeRespond}, "none": nil,
+		"evidence": {app.ScopeEvidence},
 	} {
 		if label == "none" {
 			continue
@@ -344,6 +353,31 @@ func webhookBody(name string) map[string]any {
 	}
 }
 
+// evidenceBatch is one valid one-record intake body, distinct per prefix so two batches never
+// collide on the intake key (source, source_event_id). The timestamp is fixed rather than
+// generated: the skew bound refuses a record from the future, and a deterministic clock keeps
+// the body valid however long the test takes.
+func evidenceBatch(prefix string) map[string]any {
+	return map[string]any{
+		"records": []map[string]any{{
+			"source":          "edr",
+			"source_event_id": prefix + "-" + fmt.Sprint(time.Now().UnixNano()),
+			"time":            "2026-12-22T09:00:00Z",
+			"type":            "alert",
+			"severity":        "high",
+			"entities":        []map[string]any{{"type": "domain", "value": prefix + ".evidence.example"}},
+		}},
+	}
+}
+
+// newFixtureEvidence is newFixture with a corner of the intake policy pinned, so a test can
+// observe what a tight bound produces without flooding the shipped defaults: the 429 a spent
+// bucket answers is the operator's own rate being enforced, not a server failure.
+func newFixtureEvidence(t *testing.T, policy app.EvidencePolicy) *fixture {
+	t.Helper()
+	return newFixtureFull(t, true, true, 128, func(d *app.Deps) { d.EvidencePolicy = policy })
+}
+
 // TestCreateFeedDialectRegistration pins the registration contract for dialects. A caller
 // that omits the field, or sends the empty string, is stored as hosts - the shape an omitted
 // dialect means - and a spelling an earlier build could store still syncs through the alias,
@@ -533,6 +567,8 @@ func (f *fixture) fixtureFor(t *testing.T, pattern, method string) routeFixture 
 		return routeFixture{path: "/api/v1/webhooks/" + f.webhook, status: 200}
 	case "/api/v1/webhooks/{id}/deliveries":
 		return routeFixture{path: "/api/v1/webhooks/" + f.webhook + "/deliveries", status: 200}
+	case "/api/v1/evidence":
+		return routeFixture{path: pattern, body: evidenceBatch("matrix"), status: 200}
 	}
 	return routeFixture{path: pattern, status: 200}
 }

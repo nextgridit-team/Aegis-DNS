@@ -8,9 +8,9 @@ import (
 )
 
 // TestScopeMatrix is the contract's configuration table applied to the real router: every
-// declared route × {no token, read, respond, admin} must produce exactly the status the
-// policy implies. A route that gains a handler without a scope, or a scope that widens by
-// accident, fails here.
+// declared route × {no token, read, respond, admin, evidence} must produce exactly the
+// status the policy implies. A route that gains a handler without a scope, or a scope that
+// widens by accident, fails here.
 func TestScopeMatrix(t *testing.T) {
 	f := newFixture(t)
 	routes := f.server.Routes()
@@ -23,7 +23,8 @@ func TestScopeMatrix(t *testing.T) {
 	}{{"none", func() string { return "" }},
 		{"read", func() string { return f.tokens["read"] }},
 		{"respond", func() string { return f.tokens["respond"] }},
-		{"admin", func() string { return f.tokens["admin"] }}}
+		{"admin", func() string { return f.tokens["admin"] }},
+		{"evidence", func() string { return f.tokens["evidence"] }}}
 
 	for _, rt := range routes {
 		for _, c := range cases {
@@ -75,6 +76,13 @@ func wantStatus(method, routeScope string, public bool, callerScope string, succ
 		return http.StatusForbidden
 	case "respond":
 		if routeScope == "read" || routeScope == "respond" {
+			return success
+		}
+		return http.StatusForbidden
+	case "evidence":
+		// The intake scope is not a rung on the ladder: it implies nothing, not even
+		// read, and only admin widens into it.
+		if routeScope == "evidence" {
 			return success
 		}
 		return http.StatusForbidden

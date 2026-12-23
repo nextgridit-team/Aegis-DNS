@@ -191,16 +191,16 @@ func (c ClientIdentity) boundIDs() string {
 	return strings.Join(quoted, ", ")
 }
 
-// LoadClientIdentity reads the resolver's configuration file and derives the client identity
-// it declares. It is how the management plane learns the tag universe, and it fails closed:
-// a file that cannot be read, does not parse, fails validation, or declares no client
-// binding is an error naming the file and the reason. A process that started without a
-// vocabulary would refuse every scoped write one request at a time; an operator has to see
-// this once, at start-up, not on every publish.
-func LoadClientIdentity(path string) (ClientIdentity, error) {
+// LoadClients reads the resolver's configuration file and returns both the client identity
+// it declares and the bindings it declares them from. It is one read of one file, so the
+// identity the compiler compiles against and the index the evidence intake resolves
+// through can never disagree about what the file said - which is what keeps a client
+// entity's stamp the same client the answer path would stamp for the same address. It
+// fails closed for the same reasons LoadClientIdentity does.
+func LoadClients(path string) (ClientIdentity, []ClientBinding, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return ClientIdentity{}, newErr(path, strconv.Quote(path), err.Error(), err)
+		return ClientIdentity{}, nil, newErr(path, strconv.Quote(path), err.Error(), err)
 	}
 	// decodeFile rather than Load: this reads the file the resolver reads, not this
 	// process's overrides of it. Clients[] has no environment address, so an override could
@@ -208,15 +208,26 @@ func LoadClientIdentity(path string) (ClientIdentity, error) {
 	// would fail the load, which would be a start-up failure describing the wrong problem.
 	cfg, err := decodeFile(bytes.NewReader(raw))
 	if err != nil {
-		return ClientIdentity{}, fmt.Errorf("%s: %w", path, err)
+		return ClientIdentity{}, nil, fmt.Errorf("%s: %w", path, err)
 	}
 	if err := cfg.Validate(); err != nil {
-		return ClientIdentity{}, fmt.Errorf("%s: %w", path, err)
+		return ClientIdentity{}, nil, fmt.Errorf("%s: %w", path, err)
 	}
 	if !cfg.declaresClients() {
-		return ClientIdentity{}, fmt.Errorf("%s: defines no clients[] bindings: without one no source can carry a tag, so a scoped rule could never fire", path)
+		return ClientIdentity{}, nil, fmt.Errorf("%s: defines no clients[] bindings: without one no source can carry a tag, so a scoped rule could never fire", path)
 	}
-	return NewClientIdentity(cfg.Clients), nil
+	return NewClientIdentity(cfg.Clients), cfg.Clients, nil
+}
+
+// LoadClientIdentity reads the resolver's configuration file and derives the client identity
+// it declares. It is how the management plane learns the tag universe, and it fails closed:
+// a file that cannot be read, does not parse, fails validation, or declares no client
+// binding is an error naming the file and the reason. A process that started without a
+// vocabulary would refuse every scoped write one request at a time; an operator has to see
+// this once, at start-up, not on every publish.
+func LoadClientIdentity(path string) (ClientIdentity, error) {
+	id, _, err := LoadClients(path)
+	return id, err
 }
 
 // declaresClients reports whether any binding in the file carries a tag.

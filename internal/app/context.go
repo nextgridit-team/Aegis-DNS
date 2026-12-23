@@ -19,6 +19,10 @@ const (
 	ScopeRespond Scope = auth.ScopeRespond
 	// ScopeAdmin permits every mutating method, including credential management.
 	ScopeAdmin Scope = auth.ScopeAdmin
+	// ScopeEvidence permits exactly the external-evidence intake. It sits outside the
+	// authority ladder: it implies nothing - not even read - because a submitter of
+	// events must be able to feed without learning what anyone queried.
+	ScopeEvidence Scope = auth.ScopeEvidence
 )
 
 // Principal is the authenticated caller. On HTTP it is derived from a bearer token by the

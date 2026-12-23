@@ -1,5 +1,5 @@
-// Package retention prunes recorded queries, the audit log and closed findings on a clock,
-// one bounded batch per tick, and reports what it did.
+// Package retention prunes recorded queries, the audit log, closed findings and external
+// evidence on a clock, one bounded batch per tick, and reports what it did.
 //
 // The rules this package holds, and why:
 //
@@ -39,6 +39,7 @@ type Store interface {
 	PruneQueries(ctx context.Context, cutoff time.Time, batch int) (storage.PruneResult, error)
 	PruneAudit(ctx context.Context, cutoff time.Time, batch int) (storage.PruneResult, error)
 	PruneFindings(ctx context.Context, cutoff time.Time, batch int) (storage.PruneResult, error)
+	PruneEvidence(ctx context.Context, cutoff time.Time, batch int) (storage.PruneResult, error)
 	RecordPruneFailure(ctx context.Context, target string, cutoff time.Time, detail string)
 }
 
@@ -72,6 +73,14 @@ type Policy struct {
 	AuditWindow time.Duration
 	// FindingWindow is how long a closed finding is kept after closed_at.
 	FindingWindow time.Duration
+	// EvidenceWindow is how long an external evidence record is kept after it was stored,
+	// and it follows the finding window's rule for the finding window's reason: evidence
+	// names a client, so it is not kept for ever by default. The window is measured from
+	// stored_at, this product's clock, never the source's: a source with a broken clock
+	// cannot extend how long its records are held. Evidence is context for findings, so
+	// it may outlive the raw queries the same way findings do, and it is validated on
+	// its own.
+	EvidenceWindow time.Duration
 	// SweepInterval is how often a pass runs, so it is also the rate a backlog drains at.
 	SweepInterval time.Duration
 	// BatchSize is the most rows one table loses per pass: it bounds one transaction, not one
@@ -90,8 +99,11 @@ func DefaultPolicy() Policy {
 		// A month of closed findings matches the query window the findings summarise, and
 		// the design names it: 720h.
 		FindingWindow: 720 * time.Hour,
-		SweepInterval: DefaultInterval,
-		BatchSize:     DefaultBatch,
+		// A month of external evidence matches the finding window it is context for:
+		// evidence that outlives the finding it explains has nobody left to explain it to.
+		EvidenceWindow: 720 * time.Hour,
+		SweepInterval:  DefaultInterval,
+		BatchSize:      DefaultBatch,
 	}
 }
 
@@ -124,6 +136,12 @@ func (p Policy) Validate() error {
 			"(-detection-finding-window): closed findings are pruned after this window, counted "+
 			"from when the finding closed, because a store that names clients does not keep them for ever",
 			p.FindingWindow)
+	}
+	if p.EvidenceWindow <= 0 {
+		return fmt.Errorf("retention: the evidence window %s must be a positive duration "+
+			"(-evidence-retention-window): external evidence is pruned after this window, counted "+
+			"from when this product stored it, because a store that names clients does not keep them for ever",
+			p.EvidenceWindow)
 	}
 	if p.SweepInterval <= 0 {
 		return fmt.Errorf("retention: the sweep interval %s must be a positive duration "+
@@ -194,6 +212,10 @@ func (s *Sweeper) Tick(ctx context.Context) (Report, error) {
 	// Findings always run: the window has no zero sentinel, so the pass is unconditional
 	// and the store decides what is due - which is closed findings only.
 	rep.add(s.prune(ctx, storage.TargetFindings, at.Add(-s.Policy.FindingWindow), s.Policy.BatchSize))
+	// Evidence always runs, for the same reason: the window has no zero sentinel. The
+	// boundary is stored_at, this product's clock, so the pass is due by what this
+	// product did, not by what the source's clock claims.
+	rep.add(s.prune(ctx, storage.TargetEvidence, at.Add(-s.Policy.EvidenceWindow), s.Policy.BatchSize))
 	return rep, errors.Join(rep.Errors...)
 }
 
@@ -224,6 +246,8 @@ func (s *Sweeper) prune(ctx context.Context, target string, cutoff time.Time, ba
 		res, err = s.Store.PruneAudit(ctx, cutoff, batch)
 	case storage.TargetFindings:
 		res, err = s.Store.PruneFindings(ctx, cutoff, batch)
+	case storage.TargetEvidence:
+		res, err = s.Store.PruneEvidence(ctx, cutoff, batch)
 	default:
 		return run{err: fmt.Errorf("retention: unknown prune target %q", target)}
 	}

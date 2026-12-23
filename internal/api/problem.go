@@ -44,6 +44,8 @@ func statusOf(code string) int {
 		return http.StatusBadRequest
 	case app.CodeConflict, app.CodeRevertBlockedByPolicy:
 		return http.StatusConflict
+	case app.CodeRateLimited:
+		return http.StatusTooManyRequests
 	case app.CodeBusy, app.CodeUnavailable:
 		return http.StatusServiceUnavailable
 	case app.CodeUpstream:
@@ -94,6 +96,8 @@ func writeProblem(w http.ResponseWriter, r *http.Request, err error) {
 		p.Title = "bad request"
 	case http.StatusConflict:
 		p.Title = "conflict"
+	case http.StatusTooManyRequests:
+		p.Title = "rate limited"
 	case http.StatusServiceUnavailable:
 		p.Title = "unavailable"
 	case http.StatusMethodNotAllowed:

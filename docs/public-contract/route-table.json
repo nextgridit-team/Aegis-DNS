@@ -1,5 +1,5 @@
 {
-"contract_version": "1.0.90",
+"contract_version": "1.0.92",
   "routes": [
     {
       "method": "GET",
@@ -404,6 +404,15 @@
       ],
       "public": false,
       "destructive": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/evidence",
+      "scopes": [
+        "evidence"
+      ],
+      "public": false,
+      "destructive": true
     }
   ]
 }
