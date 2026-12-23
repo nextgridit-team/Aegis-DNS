@@ -128,6 +128,31 @@ type Structure struct {
 	Drops     int64  `json:"drops"`
 }
 
+// Learner is a detector whose baseline is longer than the replay after a restart can cover. The
+// runtime stores what it learned with the read position and hands it back at start-up.
+type Learner interface {
+	Detector
+	// Remember restores the stored rows, before the first record.
+	Remember(rows []storage.MemoryRow)
+	// Unsaved returns every change since the last Saved. A pass that fails to commit asks again.
+	Unsaved() []storage.MemoryRow
+	// Saved says that what Unsaved returned is stored.
+	Saved()
+	// Learning reports whether the baseline is still too young for the detector to raise.
+	Learning() bool
+}
+
+// Enricher is a detector that supports other detectors' findings. It sees every candidate of a
+// pass before they are stored, and may add evidence and raise confidence.
+type Enricher interface {
+	Enrich(raised []Candidate)
+}
+
+// MemoryStore reads what learners stored. *storage.Store satisfies it.
+type MemoryStore interface {
+	DetectionMemory(ctx context.Context, detector string) ([]storage.MemoryRow, error)
+}
+
 // Rows is the recorded-query read the pass needs. *storage.Store satisfies it.
 type Rows interface {
 	// RowsAfterID returns up to limit rows with id greater than after, in id order.

@@ -70,6 +70,10 @@ Each detector adds an enable switch and its thresholds:
 | `-detection-frequency-min-ratio` | `AEGIS_DETECTION_FREQUENCY_MIN_RATIO` | `3` | how many times its own baseline a changed rate must be |
 | `-detection-frequency-min-mad` | `AEGIS_DETECTION_FREQUENCY_MIN_MAD` | `3` | how many baseline deviations a changed rate must clear its baseline by |
 | `-detection-frequency-min-active-minutes` | `AEGIS_DETECTION_FREQUENCY_MIN_ACTIVE_MINUTES` | `6` | minutes of the window that must each carry at least half the floor's pace, so a burst does not read as a rate |
+| `-detection-destination-enabled` | `AEGIS_DETECTION_DESTINATION_ENABLED` | `true` | run the new-destination detector |
+| `-detection-destination-learning` | `AEGIS_DETECTION_DESTINATION_LEARNING` | `168h` | how long it learns which domains are in use, for the deployment and for each client, before it raises (96h to 336h) |
+| `-detection-destination-min-hours` | `AEGIS_DETECTION_DESTINATION_MIN_HOURS` | `4` | separate hours of one day in which a client must ask for a new domain (2 to 24) |
+| `-detection-destination-min-periods` | `AEGIS_DETECTION_DESTINATION_MIN_PERIODS` | `8` | separate five-minute periods of two hours in which a client must bring in new domains (3 to 24) |
 
 They are `aegisd` settings rather than resolver settings because `aegisd` is the process
 that reads the query log: the resolver neither records nor detects, and a bound it cannot
@@ -313,6 +317,51 @@ holds the window and the history plus the minute in progress. After a restart th
 window and a history of the client's rows before the ring is full, and until then the client reads
 `warming`.
 
+## The new-destination detector
+
+`destination.new_for_client` raises when one client keeps asking for a domain that nobody on the network
+used before, in at least 4 separate hours of a day. New alone is not enough, because people open new sites
+every day. The hours count only when the client's own past says they are unusual:
+
+- **The client is normally idle then**, and asks for none of its usual domains in those hours. The evidence
+  has `usually_idle_hours`.
+- **The client runs around the clock and hardly ever takes up new domains**, as a server or an appliance
+  does. Then every hour counts, and the evidence has `new_domains_before`.
+
+A domain is new for seven days after its first lookup, and only while at most two clients ask for it. Lookups
+that found nothing or that policy refused do not count. Severity is always `low`.
+
+**Many new domains in a short time** raise one finding for the client, with an empty `domain`. What counts is
+in how many separate five-minute periods of two hours the client asked for a domain nobody used before: at
+least 8, and at least three times as many as on its second busiest day of the last two weeks. A period in which it
+also asked for a domain in normal use does not count. The evidence has `new_domain_periods`, with the last three
+domains, and `times_usual`. Severity and confidence are `low`.
+
+Expect this to name a person who opens many new sites straight from a list, such as a conference programme, and a
+weekly job that goes through new domains, the second time it runs. It misses a program that works while the user is
+browsing, and one that is done within half an hour.
+
+After an update from a build without this rule, the counting starts then and the first such finding can come a week
+later. The status does not show that wait. An older build cannot read the rows of a newer one and learns for a
+week again.
+
+**It learns for a week before it raises anything.** The status shows it as `warming` until then. It also
+judges no client it has known for less than that. What it learned is stored in the database with the read
+position, so a restart does not start the week again. It does start again after four days without any lookup,
+and when a domain in use had to be forgotten because `-detection-max-domains` is too small; evictions of
+`domains` in the status show that. The stored rows hold hashes of client ids and domains, not the names.
+Hashes of known names can still be recognised, so treat the table like the query log. It has no retention
+setting: what nobody asked for during 35 days is removed.
+
+**It supports the other detectors.** A finding of another detector about a client and a domain that is new in
+this sense gets `domain_age_hours` in its evidence and one step more confidence. When another detector names
+the same client and domain in the same pass, this detector's finding gets `agreeing_detectors` and one step
+more. Severity does not change.
+
+Expect it to name a server that takes up a new service for hours at a time, and a program that begins to work at
+night on a machine that was never on at night. It does not see a new domain used only in the client's working hours, a
+few single lookups, or a client whose machine was always busy at night.
+
 ## Restart: state is replayed, findings are not
 
 After a restart, the pass replays recent rows — the ones behind the cursor that a previous
@@ -322,7 +371,8 @@ the widest window any detector declared and no more than `-detection-warmup-rows
 Candidates raised during the replay are discarded: their findings were produced before the
 restart, and re-raising them would double every finding on every restart. If the row budget
 ends the replay early, the affected detectors report `warming` in status until their windows
-fill again from live rows.
+fill again from live rows. What the new-destination detector learned over days is read back from the
+database first.
 
 ## Faults
 

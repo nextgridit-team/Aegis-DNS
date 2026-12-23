@@ -364,10 +364,11 @@ const (
 	budgetTime      = time.Minute
 	budgetCorpora   = 60
 	budgetDetectors = 7
-	// budgetPerRecord is what one detector may take for one record. It is twice the 2.4
-	// microseconds that BenchmarkScorePerRecord in test/detection/eval gave on a desktop
-	// core on 2026-12-22, because a laptop's core is assumed to be half as fast.
-	budgetPerRecord = 4800 * time.Nanosecond
+	// budgetPerRecord is what one detector may take for one record. BenchmarkScorePerRecord in
+	// test/detection/eval gave 0.6 to 0.94 microseconds on a busy desktop core on 2026-12-22,
+	// with five and with six detectors. This is twice 1.2, which leaves room for a slower
+	// detector, because a laptop's core is assumed to be half as fast.
+	budgetPerRecord = 2400 * time.Nanosecond
 
 	maxRecords = int(budgetTime / (budgetCorpora * budgetDetectors * budgetPerRecord))
 )
@@ -388,5 +389,24 @@ func TestSplitHelpers(t *testing.T) {
 	}
 	if len(c.Records(Tuning)) == 0 || len(c.Records(HeldOut)) == 0 {
 		t.Fatal("a named split returned no records")
+	}
+}
+
+// TestRecordsAtTheSameMomentKeepTheirOrder pins the order generated times do not reach, because
+// they never meet: by client, and within a client as recorded.
+func TestRecordsAtTheSameMomentKeepTheirOrder(t *testing.T) {
+	at := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+	c := &Corpus{}
+	for _, id := range []string{"b", "a"} {
+		c.Tuning = append(c.Tuning, Client{ID: id, Records: records([]query{
+			{name: id + "1", at: at}, {name: id + "2", at: at}, {name: id + "0", at: at.Add(-time.Second)},
+		})})
+	}
+	var got []string
+	for _, r := range c.Records(Tuning) {
+		got = append(got, r.Name)
+	}
+	if want := "b0 a0 b1 b2 a1 a2"; strings.Join(got, " ") != want {
+		t.Fatalf("order %v, want %s", got, want)
 	}
 }

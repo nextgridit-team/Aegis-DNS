@@ -61,6 +61,28 @@ var historyBehaviours = []behaviour{
 	{name: "history-rare-job", attack: false, emit: emitHistoryRareJob},
 	{name: "history-vendor-moved", attack: false, emit: emitHistoryVendorMoved},
 	{name: "history-monday-rush", attack: false, emit: emitHistoryMondayRush},
+	// Added before the detector for new destinations; see history_destinations.go.
+	{name: "history-new-by-day", attack: true, emit: emitHistoryNewByDay},
+	{name: "history-appliance-new", attack: true, emit: emitHistoryApplianceNew},
+	{name: "history-late-night", attack: false, emit: emitHistoryLateNight},
+	{name: "history-server-upgrade", attack: false, emit: emitHistoryServerUpgrade},
+	{name: "history-time-zone", attack: false, emit: emitHistoryTimeZone},
+	{name: "history-till-new", attack: true, emit: emitHistoryTillNew},
+	{name: "history-tablet-holiday", attack: false, emit: emitHistoryTabletHoliday},
+	// Added before the detector looked at many new domains together; see history_bursts.go.
+	{name: "history-burst-slow", attack: true, emit: emitHistoryBurstSlow},
+	{name: "history-burst-server", attack: true, emit: emitHistoryBurstServer},
+	{name: "history-burst-night", attack: true, emit: emitHistoryBurstNight},
+	{name: "history-research", attack: false, emit: emitHistoryResearch},
+	{name: "history-researcher", attack: false, emit: emitHistoryResearcher},
+	{name: "history-mail-server", attack: false, emit: emitHistoryMailServer},
+	{name: "history-conference", attack: false, emit: emitHistoryConference},
+	// Added after the rule for many new domains was settled.
+	{name: "history-burst-weekend", attack: true, emit: emitHistoryBurstWeekend},
+	{name: "history-burst-busy", attack: true, emit: emitHistoryBurstBusy},
+	{name: "history-feed-import", attack: false, emit: emitHistoryFeedImport},
+	{name: "history-shopping", attack: false, emit: emitHistoryShopping},
+	{name: "history-link-check", attack: false, emit: emitHistoryLinkCheck},
 }
 
 // generateHistory builds the history clients, one for each behaviour unless they share names.

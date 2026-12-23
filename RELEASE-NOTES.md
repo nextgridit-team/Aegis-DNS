@@ -45,6 +45,32 @@ $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.imag
 **Before:** a client sending at ten times its usual query rate, or several a minute around the clock, raised nothing.
 
 **Now:** `frequency.client_rate` is registered and on by default. It raises when a client's recent per-minute rate is far from its own baseline — the baseline is that client's previous hour, reduced to a median and a median deviation, so one burst neither poisons it nor hides in it — or, at medium severity, when the rate is high enough on its own, which is how a client busy since before the detector started watching is found. A wake burst — a hundred queries in the first minute after login — does not raise, because it is wide, not deep. Eight `-detection-frequency-*` flags tune it or switch it off. It blocks nothing; its candidates are stored as findings like every other detector's. `docs/runbooks/detection.md` says what ordinary traffic it can still name, and what it cannot see: a tunnel throttled below the floor, or a rate that rises slowly enough that each window is only a little above the fifty before it.
+## 2026-12-22 — new destinations: many new domains in a short time (this tree; in no published image)
+
+**Before:** `destination.new_for_client` looked at one new domain at a time. A client that went through a list of
+domains nobody on the network used before was named by nothing.
+
+**Now:** it also raises one finding for the client, without a domain, when new domains arrive in at least eight
+separate five-minute periods of two hours and that is far above what the client usually does. Severity and confidence
+are `low`. `-detection-destination-min-periods` tunes it. `docs/runbooks/detection.md` says what it names wrongly
+and what it misses.
+
+**What you must do:** nothing. What the detector learned is kept, but this rule counts for a week before it raises.
+Going back to an older build makes the detector learn for a week again.
+
+## 2026-12-22 — a detector for new destinations (this tree; in no published image)
+
+**Before:** nothing said that a client had begun to use a domain nobody on the network used before.
+
+**Now:** `destination.new_for_client` is registered and on by default. It learns for a week, and then raises when a
+client asks for such a domain in at least four separate hours of a day while it is normally idle, or at any hour
+when it is a machine that runs around the clock and hardly ever takes up new domains. Severity is always `low`. A finding of
+another detector about the same client and new domain gains a step of confidence. Three `-detection-destination-*`
+flags tune it or switch it off. `docs/runbooks/detection.md` says what it names wrongly and what it misses.
+
+**What you must do:** nothing. Migration 16 adds the table `detection_memory`, where the detector keeps what it
+learned across restarts. It holds hashes of client ids and domain names, for up to 35 days after their last use.
+
 ## 2026-12-22 — the list reads return every record their filters match (this tree; in no published image)
 
 **Before:** all three list reads filtered in memory after fetching a fixed window of rows, and
@@ -75,6 +101,7 @@ $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table
 $ python3 -c 'import json;print([x["name"] for x in json.load(open("docs/openapi.json"))["paths"]["/api/v1/policies"]["get"]["parameters"]])'
 ['state', 'source', 'client_id', 'enforcement', 'cursor', 'limit']
 ```
+
 ## 2026-12-22 — subdomain breadth notices a walk over numbered hosts (this tree; in no published image)
 
 **Before:** `breadth.parent_labels` took `srv01`, `srv02`, `srv03` for one server farm, so a client guessing
@@ -200,6 +227,7 @@ other; they are not a field detection rate.
 The evaluation harness gains a split of unseen shapes, a breakdown per behaviour, and `--seeds`
 to add up many corpora. It also builds new detectors for every split; before, one instance would
 have carried its state from the tuning split into the held-out one.
+
 ## 2026-12-22 — a labelled corpus scores the detectors that do not exist yet (this tree; in no published image)
 
 **Before:** the detector runtime shipped wired and observable, with no detector registered, and

@@ -31,25 +31,29 @@ type detectorFlags struct {
 	beaconDuration *time.Duration
 	beaconPercent  *int
 
-	tunnelEnabled      *bool
-	tunnelWindow       *time.Duration
-	tunnelLabels       *int
-	tunnelSubdomainLen *int
-	tunnelBits         *int
-	tunnelVolume       *int
-	tunnelTXTPercent   *int
-	tunnelNameLength   *int
-	breadthEnabled     *bool
-	breadthWindow      *time.Duration
-	breadthLabels      *int
-	frequencyEnabled   *bool
-	frequencyWindow    *time.Duration
-	frequencyHistory   *time.Duration
-	frequencyFloor     *float64
-	frequencySustained *float64
-	frequencyRatio     *float64
-	frequencyMad       *float64
-	frequencyActive    *int
+	tunnelEnabled       *bool
+	tunnelWindow        *time.Duration
+	tunnelLabels        *int
+	tunnelSubdomainLen  *int
+	tunnelBits          *int
+	tunnelVolume        *int
+	tunnelTXTPercent    *int
+	tunnelNameLength    *int
+	breadthEnabled      *bool
+	breadthWindow       *time.Duration
+	breadthLabels       *int
+	frequencyEnabled    *bool
+	frequencyWindow     *time.Duration
+	frequencyHistory    *time.Duration
+	frequencyFloor      *float64
+	frequencySustained  *float64
+	frequencyRatio      *float64
+	frequencyMad        *float64
+	frequencyActive     *int
+	destinationEnabled  *bool
+	destinationLearning *time.Duration
+	destinationHours    *int
+	destinationPeriods  *int
 }
 
 // registerDetectorFlags declares the flags. Call it before flag.Parse.
@@ -61,6 +65,7 @@ func registerDetectorFlags(env *envReader) detectorFlags {
 	f.registerTunnel(env)
 	f.registerBreadth(env)
 	f.registerFrequency(env)
+	f.registerDestination(env)
 	return f
 }
 
@@ -194,6 +199,22 @@ func (f *detectorFlags) registerFrequency(env *envReader) {
 		"minutes of the window that must each carry at least half the floor's pace, so a burst does not read as a rate (env AEGIS_DETECTION_FREQUENCY_MIN_ACTIVE_MINUTES)")
 }
 
+func (f *detectorFlags) registerDestination(env *envReader) {
+	def := detection.DefaultDestinationConfig()
+	f.destinationEnabled = flag.Bool("detection-destination-enabled",
+		env.bool("AEGIS_DETECTION_DESTINATION_ENABLED", def.Enabled),
+		"run the new-destination detector (env AEGIS_DETECTION_DESTINATION_ENABLED)")
+	f.destinationLearning = flag.Duration("detection-destination-learning",
+		env.duration("AEGIS_DETECTION_DESTINATION_LEARNING", def.Learning),
+		"how long it learns which domains are in use before it raises (env AEGIS_DETECTION_DESTINATION_LEARNING)")
+	f.destinationHours = flag.Int("detection-destination-min-hours",
+		env.integer("AEGIS_DETECTION_DESTINATION_MIN_HOURS", def.MinHours),
+		"separate hours of a day in which a client must ask for a new domain (env AEGIS_DETECTION_DESTINATION_MIN_HOURS)")
+	f.destinationPeriods = flag.Int("detection-destination-min-periods",
+		env.integer("AEGIS_DETECTION_DESTINATION_MIN_PERIODS", def.MinPeriods),
+		"separate five-minute periods of two hours in which a client must bring in new domains (env AEGIS_DETECTION_DESTINATION_MIN_PERIODS)")
+}
+
 // build validates the parsed thresholds and constructs the enabled detectors. A disabled
 // detector's thresholds are validated too: a value that would be refused when it is switched
 // on is refused now.
@@ -259,6 +280,10 @@ func (f detectorFlags) build(cfg detection.Config) ([]detection.Detector, error)
 	if err := frequency.Validate(); err != nil {
 		return nil, err
 	}
+	destination := detection.DestinationConfig{Enabled: *f.destinationEnabled, Learning: *f.destinationLearning, MinHours: *f.destinationHours, MinPeriods: *f.destinationPeriods}
+	if err := destination.Validate(); err != nil {
+		return nil, err
+	}
 	state := detection.StateFactory{MaxClients: cfg.MaxClients, MaxDomains: cfg.MaxDomains}
 	var detectors []detection.Detector
 	if entropy.Enabled {
@@ -278,6 +303,9 @@ func (f detectorFlags) build(cfg detection.Config) ([]detection.Detector, error)
 	}
 	if frequency.Enabled {
 		detectors = append(detectors, detection.NewFrequency(state, frequency))
+	}
+	if destination.Enabled {
+		detectors = append(detectors, detection.NewDestination(state, destination))
 	}
 	return detectors, nil
 }
