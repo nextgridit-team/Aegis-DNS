@@ -143,6 +143,14 @@ windows of a few hours are scored here too, and what they name among these clien
 | `history-burst-rounds` | attack: a program on a camera tries four new domains every fifteen minutes, five times |
 | `history-server-patch-day` | three applications on a server are updated within an hour, each from three new domains |
 | `history-server-digests` | a server checks three new links every half an hour through one afternoon |
+| `history-server-rotation` | attack: a program on a server calls four new domains in turn, one about every twenty minutes |
+| `history-camera-loader` | attack: a program on a camera loads parts from five new domains, then calls one of them every hour |
+| `history-server-shadow` | attack: a program on a server calls a new domain within seconds of the server's own lookups |
+| `history-server-agent` | a monitoring agent on a server reports to one new domain every hour |
+| `history-camera-moved` | a camera's maker moves its two names to a new domain; the old ones are no longer asked for |
+| `history-server-backup` | a server copies its data to a new service of three domains every night |
+| `history-server-timer` | attack: a program on a server calls a new domain every hour, to within a few seconds |
+| `history-camera-replaced` | attack: a program on a camera ends the maker's software and calls its own domain every three hours |
 
 The rules of the challenge split apply. The clients ask for about sixteen names a working day, far
 less than real ones, so that two weeks fit into the size limit. The split therefore cannot say what

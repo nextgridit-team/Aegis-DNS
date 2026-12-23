@@ -365,9 +365,17 @@ this sense gets `domain_age_hours` in its evidence and one step more confidence.
 the same client and domain in the same pass, this detector's finding gets `agreeing_detectors` and one step
 more. Severity does not change.
 
-Expect it to name a server that takes up a new service for hours at a time, and a program that begins to work at
-night on a machine that was never on at night. It does not see a new domain used only in the client's working hours, a
-few single lookups, or a client whose machine was always busy at night.
+**Expect it to name a server or an appliance that takes up a new service**: a monitoring agent, a nightly backup,
+public lists it begins to fetch, a camera whose maker moved to another domain. The query log cannot tell these from
+a program that calls home. Regular lookups are no sign of a harmless service, because such a program can run from a
+timer. Several domains that begin together are none either, and neither is a usual domain that is no longer asked
+for, because a program can end the software that asked for it. So the detector makes no exception for them. Ask who
+maintains the machine what changed at `first_seen`, and mark the finding as expected if that explains it. A service
+with several domains raises one finding for each.
+
+Expect it to name a program that begins to work at night on a machine that was never on at night, too. It does not
+see a new domain used only in the client's working hours, a few single lookups, or a client whose machine was always
+busy at night.
 
 ## Restart: state is replayed, findings are not
 
