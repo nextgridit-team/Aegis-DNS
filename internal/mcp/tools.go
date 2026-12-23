@@ -991,5 +991,5 @@ func Catalog() []*tool {
 			},
 		},
 	}
-	return append(tools, findingsTools()...)
+	return append(append(tools, findingsTools()...), containmentTools()...)
 }

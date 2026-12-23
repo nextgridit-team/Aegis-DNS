@@ -39,6 +39,9 @@ type PolicyStore interface {
 	SetEnforcement(ctx context.Context, id, state string, generation uint64, at time.Time, detail string) error
 	SetPolicyState(ctx context.Context, id, state string) error
 	ActivePolicies(ctx context.Context) ([]storage.PolicyRow, error)
+	// ListPoliciesByFinding returns every policy linked to a finding, any state, in
+	// creation order. The finding's half of the containment link reads through it.
+	ListPoliciesByFinding(ctx context.Context, findingID string) ([]storage.PolicyRow, error)
 }
 
 // ApprovalStore is the human-decision repository.

@@ -217,22 +217,27 @@ func scanToken(sc scanner) (Token, error) {
 // PolicyRow is one stored policy: the authoring object in its primitive stored form. The
 // service layer maps it to policy.Policy; storage does not import the rule model.
 type PolicyRow struct {
-	ID            string
-	Name          string
-	Description   string
-	Mode          string
-	Priority      int32
-	ClientIDs     string
-	Networks      string
-	RulesJSON     string
-	State         string
-	Version       int64
-	CreatedBy     string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	ExpiresAt     *time.Time
-	IncidentID    string
-	Reason        string
+	ID          string
+	Name        string
+	Description string
+	Mode        string
+	Priority    int32
+	ClientIDs   string
+	Networks    string
+	RulesJSON   string
+	State       string
+	Version     int64
+	CreatedBy   string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	ExpiresAt   *time.Time
+	IncidentID  string
+	Reason      string
+	// FindingID names the finding this policy responds to, when it was created as a
+	// containment. Empty for every other policy. Provenance only: updates and reverts
+	// never move it, because an edit changes what a containment enforces, not what
+	// it was born from.
+	FindingID     string
 	Enforcement   string
 	EnfGeneration uint64
 	VerifiedAt    *time.Time
@@ -281,12 +286,12 @@ func (s *Store) CreatePolicy(ctx context.Context, p PolicyRow) (PolicyRow, error
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO policies (id, name, description, mode, priority, client_ids, networks, rules_json,
 		                      state, version, created_by, created_at, updated_at, expires_at,
-		                      incident_id, reason, enforcement, enforcement_generation,
+		                      incident_id, reason, finding_id, enforcement, enforcement_generation,
 		                      verified_at, enforcement_detail)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.ID, p.Name, p.Description, p.Mode, p.Priority, p.ClientIDs, p.Networks, p.RulesJSON,
 		p.State, p.Version, p.CreatedBy, formatTime(p.CreatedAt), formatTime(p.UpdatedAt),
-		nullTime(p.ExpiresAt), p.IncidentID, p.Reason, p.Enforcement, p.EnfGeneration,
+		nullTime(p.ExpiresAt), p.IncidentID, p.Reason, p.FindingID, p.Enforcement, p.EnfGeneration,
 		nullTime(p.VerifiedAt), p.EnfDetail); err != nil {
 		return PolicyRow{}, fmt.Errorf("storage: create policy: %w", err)
 	}
@@ -500,9 +505,42 @@ func (s *Store) ActivePolicies(ctx context.Context) ([]PolicyRow, error) {
 	return out, rows.Err()
 }
 
+// ListPoliciesByFinding returns every policy linked to a finding, in any state, newest first.
+//
+// State is deliberately not filtered: the containment view on a finding is provenance
+// first and enforcement second. An operator reading it wants the containment that is
+// enforcing now AND the ones that expired or were revoked, because "what happened to
+// this finding before" is part of the answer. Each row carries its own state and
+// expires_at, so the caller can tell them apart; the service decides what "current"
+// means.
+//
+// The order is (created_at DESC, id DESC) rather than (name, id) because this is a
+// history for one subject: the containment that is enforcing now is first, and the
+// ones that expired or were revoked follow it back in time.
+func (s *Store) ListPoliciesByFinding(ctx context.Context, findingID string) ([]PolicyRow, error) {
+	if err := s.checkReady(); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, policySelect+
+		` WHERE finding_id = ? ORDER BY created_at DESC, id DESC`, findingID)
+	if err != nil {
+		return nil, fmt.Errorf("storage: list policies by finding: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []PolicyRow
+	for rows.Next() {
+		p, err := scanPolicy(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 const policySelect = `SELECT id, name, description, mode, priority, client_ids, networks, rules_json,
 	state, version, created_by, created_at, updated_at, expires_at, incident_id, reason,
-	enforcement, enforcement_generation, verified_at, enforcement_detail FROM policies`
+	finding_id, enforcement, enforcement_generation, verified_at, enforcement_detail FROM policies`
 
 func insertVersion(ctx context.Context, tx *sql.Tx, p PolicyRow) error {
 	_, err := tx.ExecContext(ctx, `
@@ -527,7 +565,7 @@ func scanPolicy(sc scanner) (PolicyRow, error) {
 	)
 	if err := sc.Scan(&p.ID, &p.Name, &p.Description, &p.Mode, &p.Priority, &p.ClientIDs,
 		&p.Networks, &p.RulesJSON, &p.State, &p.Version, &p.CreatedBy, &created, &updated, &expires,
-		&p.IncidentID, &p.Reason, &p.Enforcement, &p.EnfGeneration, &verified,
+		&p.IncidentID, &p.Reason, &p.FindingID, &p.Enforcement, &p.EnfGeneration, &verified,
 		&p.EnfDetail); err != nil {
 		return PolicyRow{}, err
 	}

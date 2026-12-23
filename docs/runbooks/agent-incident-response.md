@@ -348,6 +348,32 @@ The schema's `403` text for this route - "the credential lacks the admin scope" 
 admin path, so read it as covering the body without a `ttl`. A respond credential with a `ttl` is
 accepted; a respond credential without one is not.
 
+### c1c-alt — contain the finding instead of writing the block
+
+When the trigger is a stored finding, the block does not have to be written by hand.
+`POST /api/v1/findings/{id}/containment/preview` (read scope) derives the candidate - one enforced
+subdomains rule on the finding's domain, scoped to the finding's client - and returns the same
+impact preview a hand-written spec gets; `POST /api/v1/findings/{id}/containment` makes it, taking
+`ttl` and `reason` and nothing else. The scope field is the one choice the caller owns: empty is
+the finding's client, and `"all"` - every client - must be named, because a block on everyone is
+the most a containment can ever do and should look like a decision. The widened proposal is
+previewed on its own blast radius, not the client's.
+
+The containment is a temporary policy - same compile, same publish, same expiry sweep - carrying
+one field the authoring route will not take: the finding it answers. The link is both ways, so the
+drill of reading back what was done does not need the policy id kept by hand:
+`GET /api/v1/findings/{id}/containment` returns every containment the finding has had, active or
+expired, newest first, and the policy itself carries `finding_id`. Repeat calls are safe while one
+is active - the existing policy comes back with `created=false`, never a second policy - and a
+finding that cannot be scoped (no client, a client no binding declares, a deployment with no
+client vocabulary) is refused with the same wording the scoped-policy path uses, rather than
+widened to everyone. A closed finding is refused too: it is history, and containment responds to
+open behaviour. The MCP tools are `findings.propose_containment`, `findings.contain` and
+`findings.list_containment`.
+
+**Reversal:** the TTL, exactly as for a hand-written temporary block; the containment expires on
+its own and stays in the finding's history.
+
 ### c1d — verify enforcement
 
 ```

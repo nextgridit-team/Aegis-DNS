@@ -233,11 +233,14 @@ func TestToolScopeMatchesServiceContract(t *testing.T) {
 		switch tl.Scope {
 		case "", app.ScopeRead, app.ScopeAdmin:
 		case app.ScopeRespond:
-			// respond is incident response on evidence the store already holds. A tool at
-			// that scope may acknowledge or close a finding; it still cannot touch
-			// permanent policy or configuration, which is the line the scope draws.
-			if tl.Name != "findings.set_status" {
-				t.Errorf("%s declares the respond scope; acknowledging or closing a finding is the only tool action it carries", tl.Name)
+			// respond is incident response on evidence the store already holds. Its tools
+			// acknowledge or close a finding and contain one through the temporary-policy
+			// path — the same surface the REST routes give that scope. They still cannot
+			// touch permanent policy or configuration, which is the line the scope draws.
+			switch tl.Name {
+			case "findings.set_status", "findings.contain":
+			default:
+				t.Errorf("%s declares the respond scope; acknowledging, closing or containing a finding is the only tool action it carries", tl.Name)
 			}
 		default:
 			t.Errorf("%s declares unknown scope %q", tl.Name, tl.Scope)
@@ -384,6 +387,10 @@ func minimalArgs(t *testing.T, name string) json.RawMessage {
 		return json.RawMessage(`{"name":"x","mode":"enforce","rules":[{"pattern":"a.example","match":"exact","action":"nxdomain"}]}`)
 	case "findings.set_status":
 		return json.RawMessage(`{"id":"fnd-000000","status":"acknowledged"}`)
+	case "findings.contain":
+		// Minimal valid args so the refusal the test is proving is the scope check,
+		// not argument decoding — the same discipline as webhooks.create above.
+		return json.RawMessage(`{"id":"fnd-000000","ttl":"1h","reason":"refusal probe"}`)
 	default:
 		return json.RawMessage(`{}`)
 	}

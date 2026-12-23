@@ -19,6 +19,7 @@ import (
 	"github.com/nextgridit-team/aegis-dns/internal/intelligence"
 	"github.com/nextgridit-team/aegis-dns/internal/jsonkeys"
 	"github.com/nextgridit-team/aegis-dns/internal/policy"
+	"github.com/nextgridit-team/aegis-dns/internal/storage"
 )
 
 type openAPIDoc struct {
@@ -506,6 +507,28 @@ func TestOpenAPIStatusesAreReal(t *testing.T) {
 	note("POST", "/api/v1/findings/{id}/status", codeF)
 	if codeF != http.StatusUnprocessableEntity {
 		t.Fatalf("close without a note = %d (%s), want 422", codeF, truncate(bodyF))
+	}
+
+	// The containment create's first answer is the documented 201. The route loop observes
+	// only the repeat's 200 — the scope-matrix fixture seeds the containment so every matrix
+	// row sees one status — so a fresh finding stands in for the first create. Its client is
+	// the one the fixture's vocabulary declares, so the containment scopes to it.
+	firstFinding, err := f.store.CreateFinding(context.Background(), storage.FindingRow{
+		ID: "fnd_first", Detector: "tunnel.label_shape", DetectorVersion: "1",
+		ClientID: "c1", Domain: "first.example.com", WindowSeconds: 300,
+		FirstSeen: time.Now().UTC().Add(-time.Hour), LastSeen: time.Now().UTC(),
+		Occurrences: 1, Severity: "high", Confidence: "medium",
+		Status: storage.FindingOpen, Coverage: "complete",
+		Evidence: []storage.FindingEvidence{{Metric: "label_entropy", Value: 4.8, Threshold: 4.5, Comparator: ">"}},
+	})
+	if err != nil {
+		t.Fatalf("first-create finding: %v", err)
+	}
+	codeC, bodyC, _ := f.do(t, http.MethodPost, "/api/v1/findings/"+firstFinding.ID+"/containment",
+		f.tokens["admin"], map[string]any{"ttl": "1h", "reason": "the first create"})
+	note("POST", "/api/v1/findings/{id}/containment", codeC)
+	if codeC != http.StatusCreated {
+		t.Fatalf("first containment create = %d (%s), want 201", codeC, truncate(bodyC))
 	}
 
 	for path, ops := range doc.Paths {

@@ -54,7 +54,9 @@ three the REST API uses, with the same ladder: `admin` implies `respond` implies
   `events.list`, `policies.preview` and their neighbours;
 - `respond` adds the temporary-policy path — a policy with a `ttl` and an `incident_id` that
   expires on its own — and the triage decision: `findings.set_status` acknowledges or closes
-  a finding;
+  a finding, `findings.contain` makes the finding's containment (a temporary policy derived
+  from the finding, previewed first with `findings.propose_containment` and listed after with
+  `findings.list_containment`);
 - `admin` adds management: feeds, publishing, approvals, credentials, webhook subscriptions.
 
 A call outside the session's scopes is refused with the scope it needs, on both faces alike.

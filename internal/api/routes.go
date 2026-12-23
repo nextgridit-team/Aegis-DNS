@@ -44,7 +44,7 @@ type scopeCase struct {
 // ContractVersion is the baseline of the contract document that this surface implements. The
 // capability manifest reports it and the OpenAPI contract test asserts the document carries
 // the same value, so a stale spec fails the gate instead of misleading an agent.
-const ContractVersion = "1.0.87"
+const ContractVersion = "1.0.89"
 
 // routes is the surface every face calls. M4 adds no route here: it maps these service
 // methods onto MCP tools, and the capability manifest lists both sides.
@@ -143,6 +143,18 @@ func routes(s *Server) []route {
 		{Method: "POST", Pattern: "/api/v1/findings/{id}/status", Scope: app.ScopeRespond,
 			Destructive: true, Idempotent: true,
 			Summary: "Acknowledge or close a finding", Handler: s.handleSetFindingStatus},
+		// Containment: the responder's one-move answer to a finding, built on the
+		// temporary-policy path. The proposal is a read like every other preview; the
+		// create is respond, like the status change and the temporary policy it wraps;
+		// the listing is the finding's half of the both-way link. The create is
+		// idempotent on the finding, so a retried request cannot stack a second policy.
+		{Method: "POST", Pattern: "/api/v1/findings/{id}/containment/preview", Scope: app.ScopeRead,
+			Summary: "Preview the containment a create would make for this finding", Handler: s.handleProposeContainment},
+		{Method: "POST", Pattern: "/api/v1/findings/{id}/containment", Scope: app.ScopeRespond,
+			Destructive: true, Idempotent: true,
+			Summary: "Contain a finding with a temporary, client-scoped policy", Handler: s.handleContainFinding},
+		{Method: "GET", Pattern: "/api/v1/findings/{id}/containment", Scope: app.ScopeRead,
+			Summary: "List the policies linked to this finding", Handler: s.handleListFindingContainments},
 
 		// Audit.
 		{Method: "GET", Pattern: "/api/v1/audit", Scope: app.ScopeRead,

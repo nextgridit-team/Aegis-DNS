@@ -1,5 +1,5 @@
 {
-"contract_version": "1.0.87",
+  "contract_version": "1.0.89",
   "routes": [
     {
       "method": "GET",
@@ -212,6 +212,24 @@
       "tool": "findings.set_status"
     },
     {
+      "method": "POST",
+      "path": "/api/v1/findings/{id}/containment/preview",
+      "scope": "read",
+      "tool": "findings.propose_containment"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/findings/{id}/containment",
+      "scope": "respond",
+      "tool": "findings.contain"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/findings/{id}/containment",
+      "scope": "read",
+      "tool": "findings.containment"
+    },
+    {
       "method": "GET",
       "path": "/api/v1/stats",
       "scope": "read",
@@ -376,6 +394,18 @@
       "route": "POST /api/v1/findings/{id}/status"
     },
     {
+      "name": "findings.contain",
+      "route": "POST /api/v1/findings/{id}/containment"
+    },
+    {
+      "name": "findings.containment",
+      "route": "GET /api/v1/findings/{id}/containment"
+    },
+    {
+      "name": "findings.propose_containment",
+      "route": "POST /api/v1/findings/{id}/containment/preview"
+    },
+    {
       "name": "queries.list",
       "route": "GET /api/v1/queries"
     },
@@ -421,19 +451,19 @@
       "id": "3.1",
       "kind": "route",
       "subject": "GET /api/v1/status",
-      "title": "Route orphan: `GET /api/v1/status` — no tool. Do not add one."
+      "title": "Route orphan: `GET /api/v1/status` \u2014 no tool. Do not add one."
     },
     {
       "id": "3.2",
       "kind": "route",
       "subject": "GET /api/v1/capabilities",
-      "title": "Route orphan: `GET /api/v1/capabilities` — no tool, probably correctly."
+      "title": "Route orphan: `GET /api/v1/capabilities` \u2014 no tool, probably correctly."
     },
     {
       "id": "3.3",
       "kind": "tool",
       "subject": "events.list",
-      "title": "Tool orphan: `events.list` — no Appendix R route. The tool stays; the table is missing the row."
+      "title": "Tool orphan: `events.list` \u2014 no Appendix R route. The tool stays; the table is missing the row."
     }
   ]
 }

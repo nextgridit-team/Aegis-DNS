@@ -279,6 +279,15 @@ type TempPolicySpec struct {
 	TTL        time.Duration `json:"ttl"`
 	IncidentID string        `json:"incident_id"`
 	Reason     string        `json:"reason"`
+	// FindingID names the finding this temporary policy responds to, when it was created
+	// as a containment. The field is part of the spec rather than a separate creation
+	// mode so a containment runs the one temporary-policy path that already exists —
+	// same validation, same compile, same publish, same expiry sweep — and only carries
+	// provenance the plain path does not. It is set by the containment service, which
+	// has read the finding; the authoring routes do not accept it, and the service
+	// refuses a link to a finding that does not exist, so the column cannot name
+	// something nobody read. Empty for every other temporary policy.
+	FindingID string `json:"finding_id,omitempty"`
 }
 
 // Policy is the stored authoring object plus its derived enforcement view.
@@ -297,6 +306,12 @@ type Policy struct {
 	// incident that caused it. Omitted for a permanent policy.
 	IncidentID string `json:"incident_id,omitempty"`
 	Reason     string `json:"reason,omitempty"`
+	// FindingID names the finding this policy was created to contain, when it was. It is
+	// the other half of the both-way link: a containment policy says which finding
+	// produced it, and a finding's containment view finds the policy again. Like
+	// IncidentID it is responder provenance, never authoring content: updates and
+	// reverts do not move it. Omitted for every policy that is not a containment.
+	FindingID string `json:"finding_id,omitempty"`
 	// ClientTags names the tag each client the policy names scopes by, so a reader of a
 	// create or update response sees the identity enforcement actually runs on — one entry
 	// per named id, in the order the spec named them. It is filled by the service that

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Aegis DNS management API",
-    "version": "1.0.87",
+    "version": "1.0.89",
     "description": "The REST face of the single app.Services layer (ADR-0003, D68(a)). Every route here has exactly one service method behind it, and MCP exposes the same methods."
   },
   "servers": [
@@ -613,6 +613,10 @@
             "items": {
               "$ref": "#/components/schemas/ClientTagRef"
             }
+          },
+          "finding_id": {
+            "type": "string",
+            "description": "The finding this policy was created to contain. Present on a containment and omitted on every other policy; updates and reverts never move it, because an edit changes what a containment enforces, not what it was born from."
           }
         }
       },
@@ -2348,6 +2352,89 @@
             "description": "records a full structure could not take"
           }
         }
+      },
+      "ContainmentCreate": {
+        "type": "object",
+        "required": [
+          "ttl",
+          "reason"
+        ],
+        "properties": {
+          "ttl": {
+            "type": "string",
+            "description": "How long the containment lasts, as a Go duration string such as \"30m\" or \"24h\". The containment is a temporary policy: it expires on its own, and sweeping the expiry is the platform's job, not the operator's."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why the containment is being made. Required: the audit entry that records the decision must say why, and a future reader of the finding's history must be able to tell a response from a reflex."
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "client",
+              "all"
+            ],
+            "description": "Who the containment governs. client is the default and need not be spelled: the finding's own client. all is an explicit widening to every client and must be chosen, never defaulted into - a block on everyone is the most a containment can ever do and should look like a decision."
+          }
+        }
+      },
+      "ContainmentProposal": {
+        "type": "object",
+        "required": [
+          "scope",
+          "policy",
+          "preview"
+        ],
+        "properties": {
+          "scope": {
+            "type": "string",
+            "enum": [
+              "client",
+              "all"
+            ],
+            "description": "The scope this proposal reflects. The client scope is what a create without a scope field would do; the all scope is what a widening create would do, and has its own preview so the widening is judged before it is made."
+          },
+          "policy": {
+            "$ref": "#/components/schemas/PolicySpec",
+            "description": "The temporary policy a containment would submit: one enforced subdomains rule on the finding's domain, named for the finding, scoped to the finding's client or to everyone."
+          },
+          "preview": {
+            "$ref": "#/components/schemas/ImpactPreview",
+            "description": "The answer count movement the candidate would cause, the same preview a hand-written spec gets."
+          },
+          "existing": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Policy"
+              }
+            ],
+            "description": "The finding's active containment, when one already holds it. A create would return this policy rather than make a second one, so the proposal says so up front."
+          }
+        }
+      },
+      "ContainmentResult": {
+        "type": "object",
+        "required": [
+          "policy",
+          "created"
+        ],
+        "properties": {
+          "policy": {
+            "$ref": "#/components/schemas/Policy",
+            "description": "The containment policy. Its finding_id names the finding it was made from."
+          },
+          "created": {
+            "type": "boolean",
+            "description": "false when an active containment already held the finding and this call returned it instead of making a second one. One finding, one active containment."
+          }
+        }
+      },
+      "ContainmentList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/Policy"
+        },
+        "description": "Every policy linked to the finding, active or not, newest first. Expired and revoked containments stay in the history: what contained a finding before is part of what an operator responding to it now reads."
       }
     }
   },
@@ -3979,7 +4066,7 @@
         "tags": [
           "findings"
         ],
-        "description": "The detection pass's record of the query log: what behaviour was seen, for which client, how confident the detector was. since and until bound the behaviour window by last_seen — triage over what is happening now, not when a finding was opened.",
+        "description": "The detection pass's record of the query log: what behaviour was seen, for which client, how confident the detector was. since and until bound the behaviour window by last_seen \u2014 triage over what is happening now, not when a finding was opened.",
         "responses": {
           "200": {
             "description": "One page of findings",
@@ -4099,7 +4186,7 @@
         "tags": [
           "findings"
         ],
-        "description": "One finding, including evidence_rows_retained — whether the query log still holds the rows its window summarises. A finding whose evidence rows are gone keeps its measured values and says so.",
+        "description": "One finding, including evidence_rows_retained \u2014 whether the query log still holds the rows its window summarises. A finding whose evidence rows are gone keeps its measured values and says so.",
         "responses": {
           "200": {
             "description": "The finding",
@@ -4215,6 +4302,215 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/FindingStatusChange"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/findings/{id}/containment/preview": {
+      "post": {
+        "operationId": "proposeContainment",
+        "summary": "Preview the containment a create would make for this finding",
+        "tags": [
+          "findings"
+        ],
+        "description": "The containment's dry run: the temporary policy a create would submit, derived from the finding, with its impact preview. Read scope, like every other preview: judging a block is weaker than making it. The scope field selects which proposal - the client scope a create would default to, or the all scope a widening create would make - so the widening is previewed before it is chosen, not after.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContainmentCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The proposal: the derived policy and its impact preview, plus the active containment when one already holds the finding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContainmentProposal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such finding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Malformed or invalid scope body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/findings/{id}/containment": {
+      "post": {
+        "operationId": "containFinding",
+        "summary": "Contain a finding with a temporary policy",
+        "tags": [
+          "findings"
+        ],
+        "description": "Creates the finding's containment: a temporary, enforced, client-scoped subdomains block on the finding's domain, ttl and reason required, linked both ways to the finding. Respond scope with the destructive flag and the idempotency the temporary path already carries. The client scope is the default; all is the explicit widening. While a containment is active a repeat returns the existing policy with created false rather than a second one - one finding, one active containment. A closed finding is refused: it is history, and containment responds to open behaviour.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContainmentCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The containment was created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContainmentResult"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "An active containment already held the finding; it is returned unchanged and created is false",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContainmentResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Credential lacks respond",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such finding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The idempotency key is already claimed by a different request, or the finding is closed or names no client",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Malformed body, a ttl that is not a positive Go duration, a missing reason, or a scope that is neither client nor all",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "get": {
+        "operationId": "listFindingContainments",
+        "summary": "List every policy linked to this finding",
+        "tags": [
+          "findings"
+        ],
+        "description": "The finding's half of the both-way link: every containment made for it, active, expired or revoked, newest first. What contained a finding before is part of the record an operator reads while deciding what to do now, so a closed finding is read here rather than refused.",
+        "responses": {
+          "200": {
+            "description": "The finding's containments",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContainmentList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such finding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
               }
             }
           }
@@ -4807,7 +5103,7 @@
             "name": "client_tag",
             "in": "query",
             "required": false,
-            "description": "Keep only queries from clients carrying this binding tag — the spelling an operator knows a client by, where client_id is the binding's id. Same window and same zeros-not-everyone rule as client_id.",
+            "description": "Keep only queries from clients carrying this binding tag \u2014 the spelling an operator knows a client by, where client_id is the binding's id. Same window and same zeros-not-everyone rule as client_id.",
             "schema": {
               "type": "string"
             }

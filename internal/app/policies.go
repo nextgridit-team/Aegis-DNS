@@ -44,6 +44,20 @@ type PolicyService interface {
 	// CreateTemporary [mutate] [scope: respond] creates an expiring policy. The TTL is
 	// mandatory and clamped to the configured maximum.
 	CreateTemporary(ctx context.Context, spec policy.TempPolicySpec) (policy.Policy, error)
+	// ProposeContainment [read] [scope: read] derives the containment a create would
+	// make for a finding and previews its impact, including the client coverage the
+	// default scope actually governs and the widened preview an explicit "all" scope
+	// would get. Writes nothing.
+	ProposeContainment(ctx context.Context, findingID, scope string) (ContainmentProposal, error)
+	// ContainFinding [mutate] [scope: respond] creates the finding's containment as a
+	// temporary policy scoped to the finding's client by default, linked back to the
+	// finding. Idempotent on the finding: while a containment is active, a repeat
+	// returns the policy already holding it.
+	ContainFinding(ctx context.Context, findingID string, d ContainmentCreate) (ContainmentResult, error)
+	// FindingContainments [read] [scope: read] returns every policy linked to the
+	// finding, active or expired or revoked, newest first: the finding's half of the
+	// both-way link.
+	FindingContainments(ctx context.Context, findingID string) ([]policy.Policy, error)
 	// UpdatePolicy [mutate] [scope: admin] supersedes a policy, producing a new version.
 	UpdatePolicy(ctx context.Context, id string, spec policy.PolicySpec) (policy.Policy, error)
 	// RevertPolicy [mutate] [scope: admin] restores a prior version as a new version.
@@ -143,6 +157,15 @@ func (s *policyService) PreviewPolicy(ctx context.Context, spec policy.PolicySpe
 	if _, err := s.authorize(ctx, op{action: "policy.preview", objectType: "policy", need: ScopeRead}); err != nil {
 		return policy.ImpactPreview{}, err
 	}
+	return s.previewSpec(ctx, spec)
+}
+
+// previewSpec computes a candidate's impact preview: the shared body of every preview
+// face. The policy preview authorizes as itself; the containment proposal authorizes
+// as a finding read and then derives its candidate here, so the derivation and the
+// operator's own hand-written spec are previewed by one pass and cannot disagree
+// about what a preview means.
+func (s *policyService) previewSpec(ctx context.Context, spec policy.PolicySpec) (policy.ImpactPreview, error) {
 	scope, err := s.clientScope(spec.ClientIDs)
 	if err != nil {
 		return policy.ImpactPreview{}, err
@@ -470,6 +493,16 @@ func (s *policyService) CreateTemporary(ctx context.Context, spec policy.TempPol
 	if err != nil {
 		return policy.Policy{}, err
 	}
+	return s.createTemporary(ctx, p, o, spec)
+}
+
+// createTemporary is the one temporary-policy write path: everything after the
+// authorization. The authoring route authorizes as policy.create_temporary; the
+// containment service authorizes as finding.contain and then runs this same body, so
+// a containment is stored, compiled, published, swept and audited exactly like any
+// other temporary policy — the finding link is provenance it carries, not a second
+// enforcement path.
+func (s *policyService) createTemporary(ctx context.Context, p Principal, o op, spec policy.TempPolicySpec) (policy.Policy, error) {
 	if err := spec.Validate(); err != nil {
 		_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, err.Error())
 		return policy.Policy{}, fromPolicyError(err)
@@ -495,6 +528,24 @@ func (s *policyService) CreateTemporary(ctx context.Context, spec policy.TempPol
 	if strings.TrimSpace(spec.IncidentID) == "" {
 		_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, "incident_id is required")
 		return policy.Policy{}, Invalid("incident_id", "a temporary policy must name the incident it responds to")
+	}
+	// A finding link, when one is carried, must name a finding that exists: the link
+	// is provenance a reader follows, so it cannot point at an id nobody read. The
+	// authoring routes never set the field — only the containment service does, and it
+	// has the finding in hand — but this is the write path, so it holds the invariant
+	// regardless of who calls it.
+	if spec.FindingID != "" {
+		if s.deps.Findings == nil {
+			_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, "findings are not configured")
+			return policy.Policy{}, Internal("findings are not configured")
+		}
+		if _, err := s.deps.Findings.GetFinding(ctx, spec.FindingID); err != nil {
+			if errors.Is(err, storage.ErrNoFinding) {
+				_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, "finding_id names no finding")
+				return policy.Policy{}, Invalid("finding_id", "a containment must name a finding that exists")
+			}
+			return policy.Policy{}, Internal(err.Error())
+		}
 	}
 	// The active-name rule holds here too: a temporary policy is active, so it must not create a second
 	// active holder of the name. Same predicate, same 409, same audit.
@@ -529,6 +580,7 @@ func (s *policyService) CreateTemporary(ctx context.Context, spec policy.TempPol
 		ExpiresAt:   &expires,
 		IncidentID:  spec.IncidentID,
 		Reason:      spec.Reason,
+		FindingID:   spec.FindingID,
 		Enforcement: policy.EnforcementAccepted.String(),
 	}
 	created, err := s.deps.Policies.CreatePolicy(ctx, row)
@@ -1379,6 +1431,7 @@ func toPolicy(row storage.PolicyRow, now time.Time) (policy.Policy, error) {
 		CreatedBy:   row.CreatedBy,
 		IncidentID:  row.IncidentID,
 		Reason:      row.Reason,
+		FindingID:   row.FindingID,
 		Enforcement: policy.EnforcementStatus{State: enf, Generation: row.EnfGeneration, Detail: row.EnfDetail},
 	}
 	if row.ExpiresAt != nil {

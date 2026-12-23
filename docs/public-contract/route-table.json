@@ -1,5 +1,5 @@
 {
-"contract_version": "1.0.87",
+  "contract_version": "1.0.89",
   "routes": [
     {
       "method": "GET",
@@ -314,6 +314,33 @@
       ],
       "public": false,
       "destructive": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/findings/{id}/containment/preview",
+      "scopes": [
+        "read"
+      ],
+      "public": false,
+      "destructive": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/findings/{id}/containment",
+      "scopes": [
+        "respond"
+      ],
+      "public": false,
+      "destructive": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/findings/{id}/containment",
+      "scopes": [
+        "read"
+      ],
+      "public": false,
+      "destructive": false
     },
     {
       "method": "GET",

@@ -26,19 +26,38 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.87` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
-| store schema | head `15` | `ls internal/storage/migrations \| tail -1` prints `00015_findings.sql`; a running instance reports `"store_migrated":"ok: schema 15"` |
+| REST and MCP contract | `1.0.89` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| store schema | head `16` | `ls internal/storage/migrations \| tail -1` prints `00016_policy_finding.sql`; a running instance reports `"store_migrated":"ok: schema 16"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.87
+1.0.89
 $ ls internal/storage/migrations | tail -1
-00015_findings.sql
+00016_policy_finding.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
     ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
+
+## 2026-12-22 — contain a finding with one call (this tree; in no published image)
+
+**Before:** an operator who read a finding and wanted to act on it wrote the temporary policy by
+hand — name the domain, scope the client, set the ttl, name the incident — and kept the connection
+between the finding and the policy in their notes, because the system held no such link.
+
+**Now:** `POST /api/v1/findings/{id}/containment` derives that policy from the finding: a
+temporary, enforced subdomains block on the finding's domain for the finding's client, ttl and
+reason required, expiring on its own like every temporary policy. The link is both ways — the
+policy carries `finding_id`, and `GET /api/v1/findings/{id}/containment` returns every containment
+the finding has had, active or expired, newest first. `POST /api/v1/findings/{id}/containment/preview`
+is the same proposal at read scope with the impact preview a hand-written spec gets; the widened
+scope (every client, not just the finding's) must be named in the request and is previewed as
+itself. A repeat while a containment is active returns the existing policy rather than stacking a
+second one, and a finding that cannot be scoped — no client, an unknown client, a deployment with
+no client vocabulary — is refused rather than widened to everyone. MCP mirrors the three:
+`findings.propose_containment`, `findings.contain`, `findings.list_containment`. Contract `1.0.89`;
+the store schema head is `16`.
 
 ## 2026-12-22 — the beaconing detector follows a schedule over several names (this tree; in no published image)
 

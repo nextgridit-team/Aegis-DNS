@@ -75,7 +75,12 @@ func newFixtureFull(t *testing.T, publish, seed bool, capacity int) *fixture {
 		t.Fatalf("migrate: %v", err)
 	}
 	now := func() time.Time { return time.Now().UTC() }
-	comp := ingest.NewCompiler(store, t.TempDir(), "0.1.0", config.ClientIdentity{}, now)
+	// The fixture's client vocabulary declares c1, the client its bootstrap query and
+	// finding belong to. Containment is client-scoped by design, so its fixtures need
+	// the vocabulary the same fixture already gives scoped policies: without it the
+	// finding's client cannot be resolved and containment is refused.
+	clients := config.NewClientIdentity([]config.ClientBinding{{ID: "c1", Tag: "desk-1"}})
+	comp := ingest.NewCompiler(store, t.TempDir(), "0.1.0", clients, now)
 	manager := auth.NewManager(store, "", now)
 	adapters := func(feed storage.Feed, body io.Reader) (intelligence.Adapter, error) {
 		return intelligence.NewHosts(body, intelligence.Source{ID: feed.Name}), nil
@@ -89,6 +94,7 @@ func newFixtureFull(t *testing.T, publish, seed bool, capacity int) *fixture {
 		Findings:    store,
 		Webhooks:    store,
 		ApprovalTTL: time.Hour,
+		Clients:     clients,
 		Syncer:      ingest.NewSyncer(store, ingest.NewFetcher("0.1.0"), adapters, now),
 		Bus:         bus,
 		Now:         now, CompilerVersion: "0.1.0",
@@ -485,6 +491,27 @@ func (f *fixture) fixtureFor(t *testing.T, pattern, method string) routeFixture 
 		// credential, 404 for an unknown id) do not consume the transition.
 		return routeFixture{path: "/api/v1/findings/" + f.finding + "/status",
 			body: map[string]any{"status": "acknowledged"}, status: 200}
+	case "/api/v1/findings/{id}/containment/preview":
+		// The preview writes nothing, so every scope row sees the same answer; the
+		// seeded containment below makes the proposal's existing field observable too.
+		return routeFixture{path: "/api/v1/findings/" + f.finding + "/containment/preview",
+			body: map[string]any{}, status: 200}
+	case "/api/v1/findings/{id}/containment":
+		if method == "POST" {
+			// Containing the fixture finding is repeatable: the first call here creates
+			// the containment and every matrix row after it — respond, admin, and the
+			// ones a weaker credential never reaches — observes the idempotent repeat
+			// (200, created false), so the matrix holds one status for the route. The
+			// first-create 201 is proved in internal/app.
+			if _, err := f.app.Policies.ContainFinding(f.adminCtx(), f.finding, app.ContainmentCreate{
+				TTL: time.Hour, Reason: "scope matrix fixture", Scope: app.ContainmentScopeClient,
+			}); err != nil {
+				t.Fatalf("containment fixture: %v", err)
+			}
+			return routeFixture{path: "/api/v1/findings/" + f.finding + "/containment",
+				body: map[string]any{"ttl": "1h", "reason": "scope matrix fixture"}, status: 200}
+		}
+		return routeFixture{path: "/api/v1/findings/" + f.finding + "/containment", status: 200}
 	case "/api/v1/events":
 		// follow=0 answers the retained backlog and closes: a test must not hold a stream
 		// open, and the live path is covered by the MCP/REST delivery tests.
