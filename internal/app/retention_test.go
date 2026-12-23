@@ -156,10 +156,11 @@ func TestStatusDurationAgreesWithThePruneEvent(t *testing.T) {
 		Store: h.store,
 		Bus:   bus,
 		Policy: retention.Policy{
-			QueryWindow:   time.Hour,
-			FindingWindow: 30 * 24 * time.Hour,
-			SweepInterval: time.Minute,
-			BatchSize:     100,
+			QueryWindow:    time.Hour,
+			FindingWindow:  30 * 24 * time.Hour,
+			EvidenceWindow: 30 * 24 * time.Hour,
+			SweepInterval:  time.Minute,
+			BatchSize:      100,
 		},
 		Now: func() time.Time { return time.Now().UTC() },
 	}

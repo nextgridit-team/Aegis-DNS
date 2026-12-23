@@ -61,11 +61,15 @@ func TestCapabilitiesManifestMatchesRouter(t *testing.T) {
 		t.Errorf("api_prefix = %q", m.APIPrefix)
 	}
 
-	// The scope lattice is read ⊂ respond ⊂ admin (D69(b)).
+	// The authority ladder is read ⊂ respond ⊂ admin (D69(b)); evidence sits outside it:
+	// the intake scope implies nothing, not even read, because a submitter must be able to
+	// feed without learning what anyone queried. Admin implies it like every mutating
+	// surface; that implication is the row the manifest shows, not a fifth rung.
 	wantLattice := map[string][]string{
-		"read":    {"read"},
-		"respond": {"read", "respond"},
-		"admin":   {"read", "respond", "admin"},
+		"read":     {"read"},
+		"respond":  {"read", "respond"},
+		"admin":    {"read", "respond", "admin", "evidence"},
+		"evidence": {"evidence"},
 	}
 	for scope, want := range wantLattice {
 		got := m.ScopeLattice[scope]
@@ -73,8 +77,8 @@ func TestCapabilitiesManifestMatchesRouter(t *testing.T) {
 			t.Errorf("scope_lattice[%s] = %v, want %v", scope, got, want)
 		}
 	}
-	if len(m.Scopes) != 3 {
-		t.Errorf("scopes = %v, want the three declared scopes", m.Scopes)
+	if len(m.Scopes) != 4 {
+		t.Errorf("scopes = %v, want the four declared scopes", m.Scopes)
 	}
 
 	// The manifest and the router are the same surface, in both directions.

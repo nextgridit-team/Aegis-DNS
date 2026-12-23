@@ -1,5 +1,5 @@
 {
-"contract_version": "1.0.87",
+  "contract_version": "1.0.88",
   "routes": [
     {
       "method": "GET",
@@ -252,6 +252,12 @@
       "path": "/api/v1/webhooks/{id}/deliveries",
       "scope": "admin",
       "tool": "webhooks.deliveries"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/evidence",
+      "scope": "evidence",
+      "tool": "evidence.submit"
     }
   ],
   "tools": [
@@ -290,6 +296,10 @@
     {
       "name": "events.list",
       "route": "GET /api/v1/events"
+    },
+    {
+      "name": "evidence.submit",
+      "route": "POST /api/v1/evidence"
     },
     {
       "name": "feeds.create",
@@ -421,19 +431,19 @@
       "id": "3.1",
       "kind": "route",
       "subject": "GET /api/v1/status",
-      "title": "Route orphan: `GET /api/v1/status` — no tool. Do not add one."
+      "title": "Route orphan: `GET /api/v1/status` \u2014 no tool. Do not add one."
     },
     {
       "id": "3.2",
       "kind": "route",
       "subject": "GET /api/v1/capabilities",
-      "title": "Route orphan: `GET /api/v1/capabilities` — no tool, probably correctly."
+      "title": "Route orphan: `GET /api/v1/capabilities` \u2014 no tool, probably correctly."
     },
     {
       "id": "3.3",
       "kind": "tool",
       "subject": "events.list",
-      "title": "Tool orphan: `events.list` — no Appendix R route. The tool stays; the table is missing the row."
+      "title": "Tool orphan: `events.list` \u2014 no Appendix R route. The tool stays; the table is missing the row."
     }
   ]
 }

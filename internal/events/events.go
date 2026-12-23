@@ -70,6 +70,13 @@ const (
 	// A finding that opens, repeats or is merely acknowledged emits nothing on this type.
 	TypeFindingClosed = "finding.closed"
 
+	// TypeEvidenceReceived is emitted once per external record the intake stores. Payload
+	// is app.EvidenceReceivedEvent: the record's id, its source and shape, the client it
+	// was stamped against, its entities and the correlation tolerance. A record refused at
+	// the boundary, or a resend that stored nothing, emits nothing — this event means a
+	// row exists.
+	TypeEvidenceReceived = "evidence.received"
+
 	// TypeRetentionPruned is emitted once per pass that removed rows, per table. The payload
 	// is internal/retention's Payload: the table, the cutoff applied, what it removed, the
 	// oldest row that survived and whether more of the table is due. A pass that found
@@ -98,6 +105,7 @@ func KnownTypes() []string {
 		TypePolicyPublished,
 		TypePolicyReverted,
 		TypePolicyDeleted,
+		TypeEvidenceReceived,
 		TypeRetentionPruned,
 		TypeRetentionPruneFailed,
 		TypeRetentionDisabled,

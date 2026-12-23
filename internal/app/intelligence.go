@@ -145,6 +145,10 @@ type PublishStatus struct {
 	// behind the present the pass's cursor is, what the last pass did, and each
 	// detector's bounded state and faults. Absent when this process runs no detection.
 	Detection *detection.Status `json:"detection,omitempty"`
+	// Evidence is the intake's picture: the policy in effect and the rate refusals this
+	// process has counted. It is always present - the intake is a required component -
+	// so a reader can tell "no refusals" from "no intake".
+	Evidence *EvidenceStatus `json:"evidence"`
 }
 
 // PolicyEnforcement is one policy's derived enforcement state.
@@ -452,6 +456,7 @@ func (s *intelligenceService) PublishStatus(ctx context.Context) (PublishStatus,
 	out.Enforcement, out.EnforcementStates = s.enforcementView(ctx)
 	out.Retention = s.retentionStatus(ctx)
 	out.Detection = s.detectionStatus()
+	out.Evidence = s.evidenceStatus()
 	return out, nil
 }
 

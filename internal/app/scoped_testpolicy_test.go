@@ -85,6 +85,7 @@ func TestADisjointRuleScopeIsRefusedBeforeTheWrite(t *testing.T) {
 		Feeds:     store, Policies: store, Audit: store, Queries: store, Tokens: store,
 		System: store, Auth: auth.NewManager(store, "", now), Approvals: store,
 		Webhooks:    store,
+		Evidence:    store,
 		ApprovalTTL: time.Hour, Now: now, CompilerVersion: "0.1.0", Engine: &scopedEngine{},
 		Clients: clients,
 	})
@@ -155,6 +156,7 @@ func TestAnUnknownRuleTagIsRefusedBeforeTheWrite(t *testing.T) {
 		Feeds:     store, Policies: store, Audit: store, Queries: store, Tokens: store,
 		System: store, Auth: auth.NewManager(store, "", now), Approvals: store,
 		Webhooks:    store,
+		Evidence:    store,
 		ApprovalTTL: time.Hour, Now: now, CompilerVersion: "0.1.0", Engine: &scopedEngine{},
 		Clients: clients,
 	})
@@ -220,6 +222,7 @@ func TestScopedPolicyTestProbesWithItsBoundTag(t *testing.T) {
 		Feeds:     store, Policies: store, Audit: store, Queries: store, Tokens: store,
 		System: store, Auth: auth.NewManager(store, "", now), Approvals: store,
 		Webhooks:    store,
+		Evidence:    store,
 		ApprovalTTL: time.Hour, Now: now, CompilerVersion: "0.1.0", Engine: engine,
 		Clients: clients,
 	})
@@ -322,6 +325,7 @@ func newScopedProbeFixture(t *testing.T) (*app.Services, *scopedEngine, context.
 		Feeds:     store, Policies: store, Audit: store, Queries: store, Tokens: store,
 		System: store, Auth: auth.NewManager(store, "", now), Approvals: store,
 		Webhooks:    store,
+		Evidence:    store,
 		ApprovalTTL: time.Hour, Now: now, CompilerVersion: "0.1.0", Engine: engine,
 		Clients: clients,
 	})

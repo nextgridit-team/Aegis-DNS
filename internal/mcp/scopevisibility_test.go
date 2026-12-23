@@ -52,7 +52,7 @@ func newFixtureWithClients(t *testing.T, bindings []config.ClientBinding) *fixtu
 		Feeds: store, Policies: store, Audit: store, Queries: store,
 		Tokens: store, System: store, Publisher: comp, Auth: manager,
 		Syncer:    ingest.NewSyncer(store, ingest.NewFetcher("0.1.0"), adapters, now),
-		Approvals: store, Webhooks: store,
+		Approvals: store, Webhooks: store, Evidence: store,
 		Clients: clients,
 		Bus:     bus, Now: now, CompilerVersion: "0.1.0",
 	})
