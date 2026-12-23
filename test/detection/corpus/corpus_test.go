@@ -391,3 +391,22 @@ func TestSplitHelpers(t *testing.T) {
 		t.Fatal("a named split returned no records")
 	}
 }
+
+// TestRecordsAtTheSameMomentKeepTheirOrder pins the order generated times do not reach, because
+// they never meet: by client, and within a client as recorded.
+func TestRecordsAtTheSameMomentKeepTheirOrder(t *testing.T) {
+	at := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+	c := &Corpus{}
+	for _, id := range []string{"b", "a"} {
+		c.Tuning = append(c.Tuning, Client{ID: id, Records: records([]query{
+			{name: id + "1", at: at}, {name: id + "2", at: at}, {name: id + "0", at: at.Add(-time.Second)},
+		})})
+	}
+	var got []string
+	for _, r := range c.Records(Tuning) {
+		got = append(got, r.Name)
+	}
+	if want := "b0 a0 b1 b2 a1 a2"; strings.Join(got, " ") != want {
+		t.Fatalf("order %v, want %s", got, want)
+	}
+}
