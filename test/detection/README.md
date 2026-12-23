@@ -166,6 +166,8 @@ windows of a few hours are scored here too, and what they name among these clien
 | `history-rate-beside` | attack: a server with a nightly job is as busy on one afternoon |
 | `history-rate-above` | attack: a program adds twenty lookups a minute while the nightly job runs |
 | `history-rate-nights` | attack: a person's machine is busy at three in the morning, from the fifteenth night on |
+| `history-job-long` | a server copies its data for forty minutes every third night |
+| `history-rate-after` | attack: a server with a nightly job is as busy again three hours after it |
 
 The rules of the challenge split apply. The clients ask for about sixteen names a working day, far
 less than real ones, so that two weeks fit into the size limit. The split therefore cannot say what

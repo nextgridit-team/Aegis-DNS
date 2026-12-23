@@ -77,3 +77,22 @@ func emitHistoryRateNights(rng *rand.Rand, start time.Time, span time.Duration) 
 	}
 	return records(qs)
 }
+
+// The behaviours below were added after the rule for usual hours was settled, before it was scored
+// on them.
+
+func emitHistoryJobLong(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// A server copies its data for forty minutes every third night.
+	names, qs := ownDomains(rng, 4), server(rng, start, span)
+	for night := 0; night < int(span/day); night += 3 {
+		from := start.Add(time.Duration(night)*day + 22*time.Hour + between(rng, 0, 30*time.Minute))
+		qs = append(qs, busy(rng, names, from, 40*time.Minute, 4)...)
+	}
+	return records(qs)
+}
+
+func emitHistoryRateAfter(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// A server with a nightly job is as busy once more three hours after it, on the sixteenth night.
+	from := start.Add(historyLearning + day + 5*time.Hour + 30*time.Minute)
+	return records(append(nightly(rng, start, span, 1, five), busy(rng, ownDomains(rng, 1), from, 15*time.Minute, 5)...))
+}

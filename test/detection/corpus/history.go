@@ -129,6 +129,9 @@ var historyBehaviours = []behaviour{
 	{name: "history-rate-beside", attack: true, emit: emitHistoryRateBeside},
 	{name: "history-rate-above", attack: true, emit: emitHistoryRateAbove},
 	{name: "history-rate-nights", attack: true, emit: emitHistoryRateNights},
+	// Added after that rule was settled.
+	{name: "history-job-long", attack: false, emit: emitHistoryJobLong},
+	{name: "history-rate-after", attack: true, emit: emitHistoryRateAfter},
 }
 
 // generateHistory builds the history clients, one for each behaviour unless they share names.
