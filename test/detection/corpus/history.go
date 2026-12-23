@@ -111,6 +111,13 @@ var historyBehaviours = []behaviour{
 	// Added after that measurement, against the two signals that looked useful in it.
 	{name: "history-server-timer", attack: true, emit: emitHistoryServerTimer},
 	{name: "history-camera-replaced", attack: true, emit: emitHistoryCameraReplaced},
+	// Added before the breadth detector knew the names of earlier sweeps; see history_sweeps.go.
+	{name: "history-inventory", attack: false, emit: emitHistoryInventory},
+	{name: "history-inventory-large", attack: false, emit: emitHistoryInventoryLarge},
+	{name: "history-inventory-grows", attack: false, emit: emitHistoryInventoryGrows},
+	{name: "history-audit-weekly", attack: false, emit: emitHistoryAuditWeekly},
+	{name: "history-walk-office", attack: true, emit: emitHistoryWalkOffice},
+	{name: "history-walk-inventory", attack: true, emit: emitHistoryWalkInventory},
 }
 
 // generateHistory builds the history clients, one for each behaviour unless they share names.
