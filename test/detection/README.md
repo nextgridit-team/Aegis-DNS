@@ -11,7 +11,7 @@ go run ./test/detection/cmd/eval --seeds 60   # totals over 60 corpora, a few se
 ```
 
 It needs no network, reads no clock beyond the corpus's own timestamps, and
-finishes in well under a minute (the default corpus is about 25,000 records; the
+finishes in well under a minute (the default corpus is about 35,000 records; the
 whole run is a few hundred milliseconds of compute).
 
 ## The corpus
@@ -193,7 +193,7 @@ the registry once per split.
 ## Reading the result
 
 ```
-corpus seed=7 clients=42+28+122+17 records=24277 behaviours=14+59+15
+corpus seed=7 clients=48+32+133+59 records=35127 behaviours=16+69+57
 
 tuning split
   fixture.txt_shape          v1    window=0s     TP=3   FP=3   FN=15  candidates=153  precision=0.50 recall=0.17
