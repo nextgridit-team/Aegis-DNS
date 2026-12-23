@@ -245,18 +245,22 @@ client, how their text reads, how many did not exist, and three examples. Severi
 `medium` when at least half of the names do not exist; it is never `high`.
 
 A name does not count when another client asks for it too, when the client comes back to it twice, or
-when local policy refused it. Names that differ only in their numbers are one name. Service-discovery
-labels, internationalized names, labels over 20 letters and private suffixes are left out.
+when local policy refused it. Names that differ only in their numbers are one name while the numbers
+exist, as in a server farm. When at least a quarter of them do not, each missing one counts, and one
+existing one with it: that is how `srv01`, `srv02`, `srv03` reads when somebody is guessing. The evidence
+then has `numbered_hosts`. Numbers from 1000 up are taken for identifiers. Service-discovery labels, internationalized names, labels over 20 letters and private suffixes are left out.
 
 Expect it to name these ordinary clients, and check the examples before acting:
 
 - **A monitor or inventory tool**, on its first sweeps of a set of hosts.
 - **An audit tool** calling every service of a cloud region once.
 - **A person opening many customer workspaces** that each have their own subdomain.
+- **A tool going through numbered machines** of which many are switched off or gone, and a client of a
+  very large farm with retired hosts: about 100 hosts with one in five missing, or 200 with one in ten.
 
-It does not see a walk over numbered hosts, one slower than its threshold per window, one that asks
+It does not see a walk over numbered hosts that nearly all exist, one slower than its threshold per window, one that asks
 for every name three times with pauses, or two clients walking the same list. Its state is two maps
-capped by `-detection-max-domains`; completely full at the defaults they hold about 135 MB.
+capped by `-detection-max-domains`; completely full at the defaults they hold about 210 MB.
 
 ## Restart: state is replayed, findings are not
 
