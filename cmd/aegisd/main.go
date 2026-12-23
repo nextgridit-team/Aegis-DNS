@@ -138,6 +138,9 @@ func run() error {
 		detectionMaxDomains = flag.Int("detection-max-domains",
 			env.integer("AEGIS_DETECTION_MAX_DOMAINS", detection.DefaultConfig().MaxDomains),
 			"per-domain state entries the detectors keep (env AEGIS_DETECTION_MAX_DOMAINS)")
+		detectionQuiet = flag.Duration("detection-quiet-close",
+			env.duration("AEGIS_DETECTION_QUIET_CLOSE", detection.DefaultConfig().QuietClose),
+			"how long a finding's behaviour must stay away before the finding closes itself (env AEGIS_DETECTION_QUIET_CLOSE)")
 		detectorSettings = registerDetectorFlags(env)
 
 		// The resolver's own configuration file, read here for one reason: its clients[]
@@ -198,9 +201,14 @@ func run() error {
 		WarmupRows: *detectionWarmup,
 		MaxClients: *detectionMaxClients,
 		MaxDomains: *detectionMaxDomains,
+		QuietClose: *detectionQuiet,
 	}
 	if err := detectionCfg.Validate(); err != nil {
 		return err
+	}
+	if policy.FindingWindow < detectionCfg.QuietClose {
+		return fmt.Errorf("-detection-finding-window %s must be at least -detection-quiet-close %s: "+
+			"a finding that needs that long to close cannot be kept for less", policy.FindingWindow, detectionCfg.QuietClose)
 	}
 	registeredDetectors, err := detectorSettings.build(detectionCfg)
 	if err != nil {
@@ -297,11 +305,12 @@ func run() error {
 
 	// The detector runtime. It reads rows the drain already committed, through the
 	// storage seam only, in its own goroutine; nothing in the answer or ingest path waits
-	// on it. No collector is wired yet, so candidates are counted in the status read and
-	// not stored.
+	// on it. What a pass finds is stored for an operator to read; nothing here acts on it.
 	detectors := &detection.Runtime{
 		Rows:      store,
 		Cursor:    store,
+		Findings:  store,
+		Dropped:   queryLogDropped,
 		Detectors: registeredDetectors,
 		Config:    detectionCfg,
 		Now:       now,

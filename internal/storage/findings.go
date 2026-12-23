@@ -2,9 +2,8 @@ package storage
 
 // Findings as storage sees them: the rows a detection pass merges and an operator triages.
 // The file holds the reads the route table names, the status change the lifecycle allows,
-// and the write a pass lands when it opens a finding. The merge that advances an existing
-// row (last_seen, occurrences, severity) belongs to the pass, not to the store: it is a
-// decision about behaviour, and it arrives with the detectors.
+// and the write of one new finding. What a detection pass writes, the merge into a live
+// finding and the close of a quiet one, is in findings_pass.go.
 //
 // Two rules from docs/design/detection.md shape the reads:
 //
@@ -24,6 +23,13 @@ import (
 	"fmt"
 	"strings"
 	"time"
+)
+
+// Coverage values. Partial is a finding measured over a period in which records were dropped,
+// so its numbers are lower bounds.
+const (
+	CoverageComplete = "complete"
+	CoveragePartial  = "partial"
 )
 
 // Finding statuses. Open is the state a finding is born in; acknowledged is an operator's
@@ -57,6 +63,9 @@ type FindingEvidence struct {
 	Value      float64 `json:"value"`
 	Threshold  float64 `json:"threshold"`
 	Comparator string  `json:"comparator"`
+	// Examples quotes at most a few of the values measured, for a measurement a number alone
+	// does not let an operator judge. They are parts of query names: outside data.
+	Examples []string `json:"examples,omitempty"`
 }
 
 // FindingRow is one finding as the store holds it. Evidence is the JSON array the row
@@ -268,19 +277,22 @@ func (s *Store) CreateFinding(ctx context.Context, r FindingRow) (FindingRow, er
 	if err := s.checkReady(); err != nil {
 		return FindingRow{}, err
 	}
-	ev := []byte("[]")
-	if len(r.Evidence) > 0 {
-		b, err := json.Marshal(r.Evidence)
-		if err != nil {
-			return FindingRow{}, fmt.Errorf("storage: create finding: %w", err)
-		}
-		ev = b
+	if err := insertFinding(ctx, s.db, r); err != nil {
+		return FindingRow{}, err
+	}
+	return s.GetFinding(ctx, r.ID)
+}
+
+func insertFinding(ctx context.Context, db execer, r FindingRow) error {
+	evidence, err := encodeEvidence(r.Evidence)
+	if err != nil {
+		return err
 	}
 	var closedAt any
 	if r.ClosedAt != nil {
 		closedAt = formatTime(*r.ClosedAt)
 	}
-	_, err := s.db.ExecContext(ctx, `
+	if _, err := db.ExecContext(ctx, `
 		INSERT INTO findings (id, detector, detector_version, client_id, client_tag, domain,
 		                      window_seconds, first_seen, last_seen, occurrences, severity,
 		                      confidence, status, evidence, coverage, opened_at, closed_at,
@@ -288,12 +300,11 @@ func (s *Store) CreateFinding(ctx context.Context, r FindingRow) (FindingRow, er
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.Detector, r.DetectorVersion, r.ClientID, r.ClientTag, r.Domain,
 		r.WindowSeconds, formatTime(r.FirstSeen), formatTime(r.LastSeen), r.Occurrences,
-		r.Severity, r.Confidence, r.Status, string(ev), r.Coverage, formatTime(r.OpenedAt),
-		closedAt, r.CloseReason)
-	if err != nil {
-		return FindingRow{}, fmt.Errorf("storage: create finding: %w", err)
+		r.Severity, r.Confidence, r.Status, evidence, r.Coverage, formatTime(r.OpenedAt),
+		closedAt, r.CloseReason); err != nil {
+		return fmt.Errorf("storage: create finding: %w", err)
 	}
-	return s.GetFinding(ctx, r.ID)
+	return nil
 }
 
 // scanFinding decodes one row. It takes the QueryRow subset so single-row reads and listing

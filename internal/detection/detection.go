@@ -85,7 +85,10 @@ type Detector interface {
 // The lifecycle fields of a stored finding — id, occurrences, status, coverage — belong
 // to the merge that stores findings, not to the detector that proposes one.
 type Candidate struct {
-	Detector      string    `json:"detector"`
+	Detector string `json:"detector"`
+	// DetectorVersion is stamped with the name, so a finding names the code that judged it.
+	DetectorVersion string `json:"detector_version"`
+
 	ClientID      string    `json:"client_id"`
 	ClientTag     string    `json:"client_tag"`
 	Domain        string    `json:"domain"`
@@ -139,16 +142,12 @@ type CursorStore interface {
 	// DetectionCursor returns the newest row id a committed pass processed; zero when
 	// no pass has committed.
 	DetectionCursor(ctx context.Context) (int64, error)
-	// AdvanceDetectionCursor commits the pass's position. Called only after the pass's
-	// other writes succeeded, so a restart resumes after the last committed row.
+	// AdvanceDetectionCursor commits the position of a pass that stores no findings.
 	AdvanceDetectionCursor(ctx context.Context, to int64) error
 }
 
-// Collector is what a pass does with the candidates its detectors raised from rows past
-// the cursor. It is the seam the findings merge occupies: when findings are stored, the
-// merge collects here and the cursor advance joins the same transaction so a candidate
-// is never persisted twice. A nil collector counts the candidates and drops them,
-// because this runtime stores no findings.
-type Collector interface {
-	Collect(ctx context.Context, candidates []Candidate) error
+// FindingStore commits what a pass raised together with its read position, in one transaction.
+// *storage.Store satisfies it.
+type FindingStore interface {
+	CommitFindingPass(ctx context.Context, p storage.FindingPass) error
 }

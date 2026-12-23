@@ -26,13 +26,13 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.87` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| REST and MCP contract | `1.0.88` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
 | store schema | head `15` | `ls internal/storage/migrations \| tail -1` prints `00015_findings.sql`; a running instance reports `"store_migrated":"ok: schema 15"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.87
+1.0.88
 $ ls internal/storage/migrations | tail -1
 00015_findings.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
@@ -44,7 +44,22 @@ $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.imag
 
 **Before:** a client sending at ten times its usual query rate, or several a minute around the clock, raised nothing.
 
-**Now:** `frequency.client_rate` is registered and on by default. It raises when a client's recent per-minute rate is far from its own baseline — the baseline is that client's previous hour, reduced to a median and a median deviation, so one burst neither poisons it nor hides in it — or, at medium severity, when the rate is high enough on its own, which is how a client busy since before the detector started watching is found. A wake burst — a hundred queries in the first minute after login — does not raise, because it is wide, not deep. Eight `-detection-frequency-*` flags tune it or switch it off. It blocks nothing, and its candidates are counted but not stored yet. `docs/runbooks/detection.md` says what ordinary traffic it can still name, and what it cannot see: a tunnel throttled below the floor, or a rate that rises slowly enough that each window is only a little above the fifty before it.
+**Now:** `frequency.client_rate` is registered and on by default. It raises when a client's recent per-minute rate is far from its own baseline — the baseline is that client's previous hour, reduced to a median and a median deviation, so one burst neither poisons it nor hides in it — or, at medium severity, when the rate is high enough on its own, which is how a client busy since before the detector started watching is found. A wake burst — a hundred queries in the first minute after login — does not raise, because it is wide, not deep. Eight `-detection-frequency-*` flags tune it or switch it off. It blocks nothing; its candidates are stored as findings like every other detector's. `docs/runbooks/detection.md` says what ordinary traffic it can still name, and what it cannot see: a tunnel throttled below the floor, or a rate that rises slowly enough that each window is only a little above the fifty before it.
+## 2026-12-22 — detectors store what they find (this tree; in no published image)
+
+**Before:** the status read counted what the detectors raised, and nothing said about whom. The findings
+table and its routes existed but nothing wrote to them.
+
+**Now:** each pass stores its findings, readable with `GET /api/v1/findings` and MCP `findings.list`. There is
+one per detector, client and domain; repeats update it, and it closes itself after 24 hours without a repeat
+(`-detection-quiet-close`). An evidence entry may quote up to three `examples`, and `coverage` is `partial`
+when recorded queries were lost inside the window. A finding blocks nothing. Expect findings about ordinary
+traffic too, mostly at low severity; `docs/runbooks/detection.md` says which. The contract is `1.0.88`: it adds
+`examples` to a finding's evidence and `quiet_close` to the detection settings in the status read. No migration.
+
+**What you must do:** nothing, unless you set `-detection-finding-window` below 24 hours. The process now refuses
+to start with a finding window shorter than the quiet-close interval; lower both.
+
 ## 2026-12-22 — a detector for DNS tunneling (this tree; in no published image)
 
 **Before:** a client moving data through DNS — many distinct, long, generated-looking subdomains
