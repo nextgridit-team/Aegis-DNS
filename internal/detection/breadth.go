@@ -8,7 +8,8 @@ package detection
 // under one parent that nobody else asks for and that it does not come back to.
 //
 // A name therefore stops counting when another client asks for it too, or when the client
-// returns to it twice, which is how hosts in use behave. The client is also compared with the
+// returns to it twice, which is how hosts in use behave, or when the client met it in an earlier
+// sweep that raised (see breadth_sweeps.go). The client is also compared with the
 // broadest other client under the same parent: on a platform where everyone meets many names,
 // many names say nothing.
 //
@@ -39,7 +40,7 @@ import (
 
 const (
 	breadthName    = "breadth.parent_labels"
-	breadthVersion = "2"
+	breadthVersion = "3"
 
 	// breadthHistory is how many times MinLabels of names are kept per client and parent.
 	breadthHistory = 4
@@ -99,6 +100,11 @@ type Breadth struct {
 	// absent is scratch space for tally: by family, the missing numbers of names that read as
 	// guessed.
 	absent map[uint64]int
+
+	swept     *Bounded[sweptParent] // by client and parent: what an earlier sweep met
+	forgotten int64                 // names a full sweptParent overwrote
+	unsaved   map[string]bool       // memory keys changed since the last commit
+	today     int32
 }
 
 // hostSet is the recent names one client asked for under one parent, oldest overwritten.
@@ -111,12 +117,14 @@ type hostSet struct {
 // seenHost is one name. The text is not kept, only a hash of it.
 type seenHost struct {
 	hash        uint64
-	first, last int64 // Unix nanoseconds
+	name        uint32 // a hash that is the same in every process
+	first, last int64  // Unix nanoseconds
 	bits        float32
 	stemBits    float32 // the same without the number
 	returns     uint8
 	missing     bool
 	shared      bool
+	known       bool // met in an earlier sweep
 	// family is set on a numbered name kept by itself because it did not exist: the hash of the
 	// name without its number.
 	family uint64
@@ -160,13 +168,17 @@ type clientBreadth struct {
 // NewBreadth builds the detector with its state bounded by the factory's domain cap. The
 // configuration must have passed Validate.
 func NewBreadth(f StateFactory, cfg BreadthConfig) *Breadth {
-	return &Breadth{
+	d := &Breadth{
 		cfg:     cfg,
 		seed:    maphash.MakeSeed(),
 		pairs:   f.Domains[hostSet]("client_parent_hosts"),
 		parents: f.Domains[parentNorm]("parent_hosts"),
 		absent:  map[uint64]int{},
+		swept:   f.Clients[sweptParent]("swept_parents"),
+		unsaved: map[string]bool{},
 	}
+	d.swept.onEvict = func(key string, _ sweptParent) { d.unsaved[sweptKey+key] = true }
+	return d
 }
 
 // Describe names the detector and its window.
@@ -174,12 +186,14 @@ func (d *Breadth) Describe() Descriptor {
 	return Descriptor{Name: breadthName, Version: breadthVersion, Window: d.cfg.Window}
 }
 
-// Structures reports both bounded maps. Drops counts names overwritten in a full set while they
+// Structures reports the bounded maps. Drops counts names overwritten in a full set while they
 // still counted: the measured total is then a floor.
 func (d *Breadth) Structures() []Structure {
 	pairs := d.pairs.report()
 	pairs.Drops = d.drops
-	return []Structure{pairs, d.parents.report()}
+	swept := d.swept.report()
+	swept.Drops = d.forgotten
+	return []Structure{pairs, d.parents.report(), swept}
 }
 
 // Observe counts this batch's host names and returns at most one candidate per client and
@@ -199,6 +213,7 @@ func (d *Breadth) Observe(batch []Record, _ time.Time) []Candidate {
 		if stem == "" {
 			continue
 		}
+		d.forgetOld(r.At.Unix())
 		cand, crossed := d.host(r, label, stem, parent)
 		if !crossed {
 			continue
@@ -291,12 +306,19 @@ type place struct {
 func (d *Breadth) record(r Record, label string, p place, host seenHost) *seenHost {
 	set, shared := p.set, d.sharedHost(p.norm, r.ClientID, p.parent, host.hash)
 	if known := set.find(host.hash); known != nil {
+		if !d.fresh(r.At, *known) {
+			known.known = d.metBefore(r, p.parent, known.name)
+		}
 		known.seen(r, shared)
 		return known
 	}
 	host.first, host.last, host.shared = r.At.UnixNano(), r.At.UnixNano(), shared
 	host.bits, host.stemBits = float32(scoreSubdomain(label).bits), float32(scoreSubdomain(hostStem(label)).bits)
 	host.missing = r.Rcode == rcodeNXDomain
+	if host.name = nameHash(label); host.family == 0 {
+		host.name = nameHash(hostStem(label))
+	}
+	host.known = d.metBefore(r, p.parent, host.name)
 	if !shared {
 		set.examples = keepExample(set.examples, label)
 	}
@@ -339,7 +361,7 @@ func (h *seenHost) seen(r Record, shared bool) {
 
 // counts reports whether a name still says something about the client.
 func (d *Breadth) counts(at time.Time, h seenHost) bool {
-	return !h.shared && h.returns < breadthReturns && d.fresh(at, h) && (h.family == 0 || h.missing)
+	return !h.shared && !h.known && h.returns < breadthReturns && d.fresh(at, h) && (h.family == 0 || h.missing)
 }
 
 func (d *Breadth) fresh(at time.Time, h seenHost) bool { return since(at, h.last) <= d.cfg.Window }
@@ -389,6 +411,7 @@ func (n *parentNorm) broadest(client string, hosts int, at int64, window time.Du
 // hostTally adds up the names that still count.
 type hostTally struct {
 	hosts, missing, numbered int
+	known                    int // names left out because an earlier sweep met them
 	unvouched                int // existing numbers left out of hosts
 	bits                     float64
 	first                    int64
@@ -398,6 +421,9 @@ func (d *Breadth) tally(at time.Time, set *hostSet) hostTally {
 	d.findGuessed(at, set)
 	t := hostTally{first: at.UnixNano()}
 	for _, h := range set.hosts {
+		if h.known && d.fresh(at, h) {
+			t.known++
+		}
 		n, numbered := d.weigh(at, h)
 		if n == 0 {
 			continue
@@ -466,6 +492,7 @@ func (d *Breadth) measure(r Record, parent string, norm *parentNorm, set *hostSe
 	if hosts < d.cfg.MinLabels || hosts < breadthNorm*other || t.bits > 0 {
 		return Candidate{}, false
 	}
+	d.firstSweep(r, parent, set)
 	percent := 100 * float64(t.missing) / float64(hosts+t.unvouched)
 	c := Candidate{
 		ClientID:      r.ClientID,
@@ -485,6 +512,9 @@ func (d *Breadth) measure(r Record, parent string, norm *parentNorm, set *hostSe
 	}
 	if t.numbered > 0 {
 		c.Evidence = append(c.Evidence, Evidence{Metric: "numbered_hosts", Value: float64(t.numbered), Threshold: 0, Comparator: ">"})
+	}
+	if t.known > 0 {
+		c.Evidence = append(c.Evidence, Evidence{Metric: "hosts_of_earlier_sweeps", Value: float64(t.known), Threshold: 0, Comparator: ">"})
 	}
 	if percent >= breadthFailedPercent {
 		c.Severity, c.Confidence = "medium", "medium"
