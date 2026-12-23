@@ -143,6 +143,11 @@ windows of a few hours are scored here too, and what they name among these clien
 | `history-burst-rounds` | attack: a program on a camera tries four new domains every fifteen minutes, five times |
 | `history-server-patch-day` | three applications on a server are updated within an hour, each from three new domains |
 | `history-server-digests` | a server checks three new links every half an hour through one afternoon |
+| `history-server-suite` | a server begins to use a service of six domains, all within ten minutes |
+| `history-server-two-services` | a server begins to use two services of three domains, five hours apart |
+| `history-server-beside` | attack: a program begins to call home forty minutes after a service of four domains began |
+| `history-server-within` | attack: the same, four minutes after the service began |
+| `history-camera-pair` | attack: a program on a camera calls two new domains, each about every hour and a half |
 
 The rules of the challenge split apply. The clients ask for about sixteen names a working day, far
 less than real ones, so that two weeks fit into the size limit. The split therefore cannot say what
@@ -219,10 +224,11 @@ held-out split
 
 `--json` prints the same rows as one object: `{"seed":…, "seeds":…, "corpus":"…",
 "detectors":[{detector, version, window_seconds, split, true_positives,
-false_positives, false_negatives, candidates, precision, recall,
+false_positives, false_negatives, candidates, subjects, precision, recall,
 true_positive_clients, false_positive_clients, behaviours}, …]}`. CI or a benchmark
 harness can diff that object across changes; the seed regenerates the corpus
-exactly.
+exactly. `subjects` is how many client and domain pairs were named: repeats about one pair merge
+into one finding, so it is close to the number of findings an operator has to answer.
 
 ## What a synthetic score does not prove
 

@@ -100,6 +100,12 @@ var historyBehaviours = []behaviour{
 	{name: "history-burst-rounds", attack: true, emit: emitHistoryBurstRounds},
 	{name: "history-server-patch-day", attack: false, emit: emitHistoryServerPatchDay},
 	{name: "history-server-digests", attack: false, emit: emitHistoryServerDigests},
+	// Added before a service with several domains became one finding; see history_groups.go.
+	{name: "history-server-suite", attack: false, emit: emitHistoryServerSuite},
+	{name: "history-server-two-services", attack: false, emit: emitHistoryServerTwoServices},
+	{name: "history-server-beside", attack: true, emit: emitHistoryServerBeside},
+	{name: "history-server-within", attack: true, emit: emitHistoryServerWithin},
+	{name: "history-camera-pair", attack: true, emit: emitHistoryCameraPair},
 }
 
 // generateHistory builds the history clients, one for each behaviour unless they share names.

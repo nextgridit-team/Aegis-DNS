@@ -42,6 +42,9 @@ type Score struct {
 	FalseNegatives int `json:"false_negatives"`
 	// Candidates is the raw candidate count, before per-client collapsing.
 	Candidates int `json:"candidates"`
+	// Subjects is how many client and domain pairs the candidates name. Repeats about one pair
+	// merge into one live finding, so this is close to what an operator has to answer.
+	Subjects int `json:"subjects"`
 	// Precision is TruePositives / (TruePositives + FalsePositives), or 1
 	// when the detector fired on nobody: a detector that keeps quiet is not
 	// imprecise, it is silent, and recall says so.
@@ -65,6 +68,8 @@ type BehaviourScore struct {
 	Attack  bool   `json:"attack"`
 	Named   int    `json:"named"`
 	Clients int    `json:"clients"`
+	// Subjects is how many client and domain pairs were named.
+	Subjects int `json:"subjects"`
 }
 
 // Run scores one detector over one split. batchSize is how many records each
@@ -86,7 +91,9 @@ func score(c *corpus.Corpus, split corpus.Split, recs []detection.Record, d dete
 		WindowSeconds: int(desc.Window / time.Second),
 		Split:         string(split),
 	}
-	s.TruePositiveClients, s.FalsePositiveClients, s.Candidates = feed(d, recs, batchSize, attack, benign)
+	counted := &subjects{Detector: d, byClient: map[string]int{}, seen: map[[2]string]bool{}}
+	s.TruePositiveClients, s.FalsePositiveClients, s.Candidates = feed(counted, recs, batchSize, attack, benign)
+	s.Subjects = len(counted.seen)
 	s.TruePositives = len(s.TruePositiveClients)
 	s.FalsePositives = len(s.FalsePositiveClients)
 	for id := range attack {
@@ -96,12 +103,30 @@ func score(c *corpus.Corpus, split corpus.Split, recs []detection.Record, d dete
 	}
 	s.Precision = ratio(s.TruePositives, s.TruePositives+s.FalsePositives)
 	s.Recall = ratio(s.TruePositives, s.TruePositives+s.FalseNegatives)
-	s.Behaviours = byBehaviour(c.Split(split), append(append([]string{}, s.TruePositiveClients...), s.FalsePositiveClients...))
+	s.Behaviours = byBehaviour(c.Split(split), append(append([]string{}, s.TruePositiveClients...), s.FalsePositiveClients...), counted.byClient)
 	return s
 }
 
+// subjects passes a detector's candidates on and counts the client and domain pairs they name.
+type subjects struct {
+	detection.Detector
+	byClient map[string]int
+	seen     map[[2]string]bool
+}
+
+func (s *subjects) Observe(batch []detection.Record, now time.Time) []detection.Candidate {
+	out := s.Detector.Observe(batch, now)
+	for _, c := range out {
+		if pair := [2]string{c.ClientID, c.Domain}; !s.seen[pair] {
+			s.seen[pair] = true
+			s.byClient[c.ClientID]++
+		}
+	}
+	return out
+}
+
 // byBehaviour counts the named clients of each behaviour in one split.
-func byBehaviour(clients []corpus.Client, named []string) []BehaviourScore {
+func byBehaviour(clients []corpus.Client, named []string, subjects map[string]int) []BehaviourScore {
 	index := map[string]int{}
 	out := []BehaviourScore{}
 	for _, cl := range clients {
@@ -112,6 +137,7 @@ func byBehaviour(clients []corpus.Client, named []string) []BehaviourScore {
 			out = append(out, BehaviourScore{Name: cl.Behaviour, Attack: cl.Attack})
 		}
 		out[i].Clients++
+		out[i].Subjects += subjects[cl.ID]
 		if contains(named, cl.ID) {
 			out[i].Named++
 		}
@@ -226,11 +252,13 @@ func (s *Score) add(o Score) {
 	s.FalsePositives += o.FalsePositives
 	s.FalseNegatives += o.FalseNegatives
 	s.Candidates += o.Candidates
+	s.Subjects += o.Subjects
 	s.Precision = ratio(s.TruePositives, s.TruePositives+s.FalsePositives)
 	s.Recall = ratio(s.TruePositives, s.TruePositives+s.FalseNegatives)
 	for i, b := range o.Behaviours {
 		s.Behaviours[i].Named += b.Named
 		s.Behaviours[i].Clients += b.Clients
+		s.Behaviours[i].Subjects += b.Subjects
 	}
 }
 
