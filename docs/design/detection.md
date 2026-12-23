@@ -562,7 +562,8 @@ and confidence, because a beacon to a never-before-seen name is the compound cas
   that is new itself.
 - *Many new domains in a short time* are judged for the client as a whole, against its own earlier days. Periods
   are counted and not domains, because one page loads content from dozens. A period with a lookup for a domain in
-  normal use does not count, because a person returns to a search page and a program does not.
+  normal use does not count, because a person returns to a search page and a program does not. A machine that runs around the clock and hardly
+  ever takes up a new domain needs half as many periods, but also a dozen new domains in the same two hours.
 
 ### Shared handling
 

@@ -40,6 +40,17 @@ $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.imag
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
 
+## 2026-12-22 — new destinations: a short run of new domains from a server (this tree; in no published image)
+
+**Before:** a server that went through a list of new domains in half an hour was not named, because the rule for
+many new domains asked the same of every client.
+
+**Now:** a client that runs around the clock and hardly ever takes up new domains is named after four five-minute
+periods instead of eight, when it brings in at least twelve new domains within two hours. Nothing changes for other
+clients. `docs/runbooks/detection.md` says what this names wrongly.
+
+**What you must do:** nothing.
+
 ## 2026-12-22 — new destinations: many new domains in a short time (this tree; in no published image)
 
 **Before:** `destination.new_for_client` looked at one new domain at a time. A client that went through a list of
