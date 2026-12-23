@@ -241,6 +241,21 @@ func TestRunAllOrdersRowsBySplitThenDetector(t *testing.T) {
 	}
 }
 
+// TestRunAllScoresLikeRun pins that sharing one split's records between the detectors changes no
+// score: each row is what the detector gets when it is run alone.
+func TestRunAllScoresLikeRun(t *testing.T) {
+	c := corpus.Generate(7)
+	rows := RunAll(c, Detectors, 500)
+	for _, split := range Splits() {
+		for _, d := range Detectors() {
+			if alone := Run(c, split, d, 500); !reflect.DeepEqual(rows[0], alone) {
+				t.Errorf("%s on %s: %+v together, %+v alone", alone.Detector, split, rows[0], alone)
+			}
+			rows = rows[1:]
+		}
+	}
+}
+
 // TestRunAllBuildsFreshDetectorsPerSplit pins split isolation for detectors
 // that keep state: each split is fed to instances no other split has touched.
 func TestRunAllBuildsFreshDetectorsPerSplit(t *testing.T) {
