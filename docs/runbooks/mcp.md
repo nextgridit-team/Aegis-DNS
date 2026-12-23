@@ -24,7 +24,7 @@ each on the address you choose. A shape that keeps both on this machine:
 
 On start-up the log names the listener and the tool count:
 
-    aegisd MCP over streamable HTTP addr=127.0.0.1:8090 tools=37
+    aegisd MCP over streamable HTTP addr=127.0.0.1:8090 tools=44
 
 ## Connecting over the network
 
@@ -48,7 +48,8 @@ body's `code`. Mint the credential first, as [Credentials](credential-lifecycle.
 ### The scopes a session needs
 
 A session can call only the tools its credential's scopes allow, and the scopes are the same
-three the REST API uses, with the same ladder: `admin` implies `respond` implies `read`.
+ones the REST API uses: `admin` implies `respond` implies `read`, and `admin` widens into
+`evidence`, which implies nothing on its own.
 
 - `read` lists and reads: `queries.list`, `findings.list`, `findings.get`, `findings.list_expected`, `audit.verify`,
   `events.list`, `policies.preview` and their neighbours;
