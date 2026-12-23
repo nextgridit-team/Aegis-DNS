@@ -362,6 +362,14 @@ After an update from a build without this rule, the counting starts then and the
 later. The status does not show that wait. An older build cannot read the rows of a newer one and learns for a
 week again.
 
+**A service with several domains is one finding.** When new domains of one client begin within 15 minutes, the
+earliest one that raises speaks for the others. Its evidence then has `new_domains_together`, the number of new domains
+that began within 15 minutes of it and were asked for in the last day, with up to ten of the others. A domain that
+begins later raises a finding of its own. Read the names before you mark such a finding as expected: a program that
+began to call home in the same quarter of an hour is one of them, and the mark covers it too. When nobody asks for the
+first domain for a day, the next one raises for itself. A client keeps its last 32 new domains; when it asks for more,
+`drops` of `client_periods` in the status rises, and the service can raise more than one finding.
+
 **It learns for a week before it raises anything.** The status shows it as `warming` until then. It also
 judges no client it has known for less than that. What it learned is stored in the database with the read
 position, so a restart does not start the week again. It does start again after four days without any lookup,
@@ -372,16 +380,15 @@ setting: what nobody asked for during 35 days is removed.
 
 **It supports the other detectors.** A finding of another detector about a client and a domain that is new in
 this sense gets `domain_age_hours` in its evidence and one step more confidence. When another detector names
-the same client and domain in the same pass, this detector's finding gets `agreeing_detectors` and one step
-more. Severity does not change.
+the same client and domain in the same pass, or a domain that began together with it, this detector's finding gets
+`agreeing_detectors` and one step more. Severity does not change.
 
 **Expect it to name a server or an appliance that takes up a new service**: a monitoring agent, a nightly backup,
 public lists it begins to fetch, a camera whose maker moved to another domain. The query log cannot tell these from
 a program that calls home. Regular lookups are no sign of a harmless service, because such a program can run from a
 timer. Several domains that begin together are none either, and neither is a usual domain that is no longer asked
 for, because a program can end the software that asked for it. So the detector makes no exception for them. Ask who
-maintains the machine what changed at `first_seen`, and mark the finding as expected if that explains it. A service
-with several domains raises one finding for each.
+maintains the machine what changed at `first_seen`, and mark the finding as expected if that explains it.
 
 Expect it to name a program that begins to work at night on a machine that was never on at night, too. It does not
 see a new domain used only in the client's working hours, a few single lookups, or a client whose machine was always

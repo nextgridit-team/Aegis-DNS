@@ -40,6 +40,18 @@ $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.imag
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
 
+## 2026-12-22 — new destinations: one finding for a service with several domains (this tree; in no published image)
+
+**Before:** a client that began to use a service with several new domains raised one finding for each of them, and an
+operator had to answer or mark each.
+
+**Now:** new domains of a client that begin within 15 minutes raise one finding, for the earliest that raises. Its
+evidence has `new_domains_together` with the number and up to ten of the others. A domain that begins later still raises
+its own finding.
+
+**What you must do:** nothing. Open findings for the other domains of such a service get no more repeats and close by
+themselves.
+
 ## 2026-12-22 — subdomain breadth: a routine sweep is reported once (this tree; in no published image)
 
 **Before:** an inventory or audit tool that asks for the same hosts every night or week was named again and again: always

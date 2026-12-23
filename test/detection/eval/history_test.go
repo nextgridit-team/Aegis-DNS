@@ -77,6 +77,8 @@ func TestTheHistorySplitOutlastsALearningPeriod(t *testing.T) {
 				"history-server-rotation": 1, "history-camera-loader": 1, "history-server-shadow": 1,
 				"history-server-agent": 1, "history-server-backup": 1, "history-server-timer": 1,
 				"history-camera-replaced": 1, "history-walk-office": 1,
+				"history-server-suite": 1, "history-server-two-services": 1, "history-server-beside": 1,
+				"history-server-within": 1, "history-camera-pair": 1,
 			}
 			if !reflect.DeepEqual(named, want) {
 				t.Errorf("learning for %s named %v, want %v", learn, named, want)
@@ -138,6 +140,10 @@ func TestNewDestinationsAreFound(t *testing.T) {
 				t.Errorf("named %d of %d machines with many new domains at once", b.Named, b.Clients)
 			case slices.Contains(likeAService, b.Name) && b.Named != b.Clients:
 				t.Errorf("%s: named %d of %d machines with a program that calls home", b.Name, b.Named, b.Clients)
+			case b.Name == "history-server-blocklists" && b.Subjects != b.Clients:
+				t.Errorf("%d findings for %d services with twenty domains", b.Subjects, b.Clients)
+			case b.Name == "history-server-beside" && b.Subjects < 2*b.Clients:
+				t.Errorf("%d findings for %d machines with a new service and a program that calls home", b.Subjects, b.Clients)
 			case b.Name == "history-research" && b.Named != 0:
 				t.Errorf("named %d of %d people who read on many new sites", b.Named, b.Clients)
 			case b.Name == "history-office" && b.Named != 0:

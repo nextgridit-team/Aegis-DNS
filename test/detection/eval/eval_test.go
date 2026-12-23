@@ -90,6 +90,13 @@ func TestAScorerCountsHitsPerClient(t *testing.T) {
 	if v.Candidates <= v.TruePositives+v.FalsePositives {
 		t.Fatalf("verbose detector raised %d candidates for %d hits; the fixture is wrong", v.Candidates, v.TruePositives+v.FalsePositives)
 	}
+	pairs := 0
+	for _, b := range q.Behaviours {
+		pairs += b.Subjects
+	}
+	if q.Subjects != pairs || pairs < q.TruePositives+q.FalsePositives || pairs >= q.Candidates {
+		t.Fatalf("%d pairs, %d over the behaviours, of %d candidates", q.Subjects, pairs, q.Candidates)
+	}
 	// Precision is the attack share of all clients, because this detector
 	// names everyone; recall is 1 because it misses no attack client.
 	if want := float64(attack) / float64(attack+benign); q.Precision != want {

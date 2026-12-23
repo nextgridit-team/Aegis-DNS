@@ -121,6 +121,12 @@ var historyBehaviours = []behaviour{
 	// Added after that rule was settled.
 	{name: "history-inventory-parts", attack: false, emit: emitHistoryInventoryParts},
 	{name: "history-walk-within", attack: true, emit: emitHistoryWalkWithin},
+	// Added before a service with several domains became one finding; see history_groups.go.
+	{name: "history-server-suite", attack: false, emit: emitHistoryServerSuite},
+	{name: "history-server-two-services", attack: false, emit: emitHistoryServerTwoServices},
+	{name: "history-server-beside", attack: true, emit: emitHistoryServerBeside},
+	{name: "history-server-within", attack: true, emit: emitHistoryServerWithin},
+	{name: "history-camera-pair", attack: true, emit: emitHistoryCameraPair},
 }
 
 // generateHistory builds the history clients, one for each behaviour unless they share names.
