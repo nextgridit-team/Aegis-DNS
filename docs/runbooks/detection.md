@@ -66,6 +66,10 @@ Each detector adds an enable switch and its thresholds:
 | `-detection-destination-learning` | `AEGIS_DETECTION_DESTINATION_LEARNING` | `168h` | how long it learns which domains are in use, for the deployment and for each client, before it raises (96h to 336h) |
 | `-detection-destination-min-hours` | `AEGIS_DETECTION_DESTINATION_MIN_HOURS` | `4` | separate hours of one day in which a client must ask for a new domain (2 to 24) |
 | `-detection-destination-min-periods` | `AEGIS_DETECTION_DESTINATION_MIN_PERIODS` | `8` | separate five-minute periods of two hours in which a client must bring in new domains (3 to 24) |
+| `-detection-block-retries-enabled` | `AEGIS_DETECTION_BLOCK_RETRIES_ENABLED` | `true` | run the repeated-blocked-attempt detector |
+| `-detection-block-retries-window` | `AEGIS_DETECTION_BLOCK_RETRIES_WINDOW` | `24h` | how far back blocked attempts count (1h to 7d) |
+| `-detection-block-retries-min-attempts` | `AEGIS_DETECTION_BLOCK_RETRIES_MIN_ATTEMPTS` | `6` | counted attempts, in separate minutes, that raise a finding (2 to 1440) |
+| `-detection-block-retries-min-span` | `AEGIS_DETECTION_BLOCK_RETRIES_MIN_SPAN` | `30m` | span from the first to the last counted attempt that raises a finding (1m to the window) |
 
 They are `aegisd` settings rather than resolver settings because `aegisd` is the process
 that reads the query log: the resolver neither records nor detects, and a bound it cannot
@@ -325,6 +329,34 @@ with several domains raises one finding for each.
 Expect it to name a program that begins to work at night on a machine that was never on at night, too. It does not
 see a new domain used only in the client's working hours, a few single lookups, or a client whose machine was always
 busy at night.
+
+## The repeated-blocked-attempt detector
+
+`block.repeated_attempts` raises when one client asks for one registered domain the policy blocks
+six times or more, with the first and last of those attempts half an hour apart or more, inside a
+day. One finding is held per client and domain: repeats merge into it, and the count, the first
+and last seen, and the rule ids of everything that blocked the name are carried as evidence. A
+CNAME rule that blocks a name is attributed to the name that was asked for, not the target the
+policy refused to serve.
+
+A count is an attempt, not a query. An A and an AAAA for the same name, and the retransmissions
+behind them, arrive within seconds of each other and count once: a counted attempt is a new
+minute, at least a quiet spell after the last one counted. So a stub resolver's retry cycle stays
+one attempt, whatever minute boundary its burst crosses, and an advertising page behind a block
+list, refreshing a few times an hour, stays under the threshold. A loop that retries every minute
+for hours counts every time, whatever wrote it.
+
+**Expect it to name malware retrying a blocked channel, and a contained client that keeps asking
+for the domain it always used.** The second is the point: containment that takes everything away
+still leaves the asking, and this finding is how you see it. Expect it to name anything that
+keeps asking a blocked name on a schedule slower than a minute: a misconfigured client hammering
+a name the resolver refuses for hours is named too, and that is a judgement you make, not a bug —
+check what the blocking rule is for before you answer it. It does not name a blocked name asked
+for a few times and then dropped, however loud each asking is inside its minute.
+
+State is one bounded entry per client-and-domain pair, capped like every other detector's, and
+evicted by the window when the client stops asking. Nothing is written to the database for this
+detector; a restart replays it from the query log like the rest.
 
 ## Restart: state is replayed, findings are not
 

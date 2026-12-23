@@ -40,6 +40,26 @@ $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.imag
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
 
+## 2026-12-23 — blocked names that keep being asked for (this tree; in no published image)
+
+**Before:** a query the policy blocked was recorded, but no detector read it: every one of them
+watched allowed traffic only. A client that kept asking for a blocked name, minutes apart, for
+hours — malware retrying its dead channel, or a contained machine that never gave up its mail
+domain — raised nothing.
+
+**Now:** `block.repeated_attempts` raises one finding per client and registered domain when six
+counted attempts span half an hour or more inside a day. A count is an attempt, not a query: an
+A and an AAAA and the retransmissions behind them, inside one quiet spell, count once, so a stub
+resolver's retry cycle and an ad page behind a block list stay under the threshold. The finding
+carries the count, the first and last seen, and the rule ids of everything that blocked the name
+as evidence. A CNAME block is attributed to the name that was asked for. Over the 40-seed
+corpus it names every attack client of its behaviour on the tuning and held-out splits with no
+false positives; on the challenge split it also names the client that retries a refused name
+every two minutes, which is that split's judgement of the look-alike, not a tuning failure.
+`docs/runbooks/detection.md` says what this names wrongly.
+
+**What you must do:** nothing.
+
 ## 2026-12-22 — findings can be marked as expected (this tree; in no published image)
 
 **Before:** a finding about a client that is known to be harmless had no lasting answer. Closed, it came back with the
