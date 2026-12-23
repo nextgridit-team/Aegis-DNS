@@ -71,7 +71,7 @@ func TestTheHistorySplitOutlastsALearningPeriod(t *testing.T) {
 			}
 			want := map[string]int{
 				"history-new-beacon": 1, "history-new-at-night": 1, "history-server-new": 1,
-				"history-new-by-day": 1, "history-appliance-new": 1,
+				"history-new-by-day": 1, "history-appliance-new": 1, "history-till-new": 1,
 				"history-team-tool": 3, "history-vendor-moved": 1, "history-server-upgrade": 1,
 			}
 			if !reflect.DeepEqual(named, want) {
@@ -109,5 +109,23 @@ func TestAPassDoesNotSpanANight(t *testing.T) {
 	feed(count, c.Records(corpus.History), 500, nil, nil)
 	if want := len(c.Records(corpus.History)); seen != want {
 		t.Fatalf("the passes held %d records, want %d", seen, want)
+	}
+}
+
+// TestNewDestinationsAreFound is the regression floor for the new-destination detector, on the
+// clearest attack and the plainest ordinary client.
+func TestNewDestinationsAreFound(t *testing.T) {
+	for _, s := range RunSeeds(7, 5, Detectors, 500) {
+		if s.Detector != "destination.new_for_client" {
+			continue
+		}
+		for _, b := range s.Behaviours {
+			switch {
+			case b.Name == "history-server-new" && b.Named != b.Clients:
+				t.Errorf("named %d of %d servers with a new destination", b.Named, b.Clients)
+			case b.Name == "history-office" && b.Named != 0:
+				t.Errorf("named %d of %d ordinary office machines", b.Named, b.Clients)
+			}
+		}
 	}
 }

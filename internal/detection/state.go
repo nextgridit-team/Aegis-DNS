@@ -58,6 +58,8 @@ type Bounded[V any] struct {
 	head      *entry[V] // least recently active
 	tail      *entry[V] // most recently active
 	evictions int64
+	// onEvict, when set, sees each entry a full structure removes.
+	onEvict func(key string, value V)
 }
 
 func newBounded[V any](name string, cap int) *Bounded[V] {
@@ -122,6 +124,9 @@ func (b *Bounded[V]) Entry(key string, build func() V) *V {
 			b.unlink(oldest)
 			delete(b.entries, oldest.key)
 			b.evictions++
+			if b.onEvict != nil {
+				b.onEvict(oldest.key, oldest.value)
+			}
 		}
 	}
 	e := &entry[V]{key: key, value: build()}
@@ -144,6 +149,14 @@ func (b *Bounded[V]) peek(key string) (V, bool) {
 func (b *Bounded[V]) Has(key string) bool {
 	_, ok := b.entries[key]
 	return ok
+}
+
+// oldest returns the least recently active entry without touching it.
+func (b *Bounded[V]) oldest() (key string, value V, ok bool) {
+	if b.head == nil {
+		return "", value, false
+	}
+	return b.head.key, b.head.value, true
 }
 
 // Remove drops key if present, uncounted: removal is the caller's own doing, not a
