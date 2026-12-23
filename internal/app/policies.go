@@ -99,27 +99,82 @@ func (s *policyService) ListPolicies(ctx context.Context, f PolicyFilter) (Polic
 	if f.State != 0 {
 		state = f.State.String()
 	}
-	rows, err := s.deps.Policies.ListPolicies(ctx, state, f.Cursor, s.limit(f.Limit)+1)
-	if err != nil {
-		return PolicyPage{}, Internal(err.Error())
-	}
+	limit := s.limit(f.Limit)
 	page := PolicyPage{Policies: []policy.Policy{}}
-	for i, row := range rows {
-		if i == s.limit(f.Limit) {
-			prev := rows[i-1]
-			page.Next = storage.Cursor(prev.Name, prev.ID)
-			break
-		}
-		pol, err := toPolicy(row, s.now())
+	cursor := f.Cursor
+	// client_id, source and enforcement are decided from the policy the row becomes, not from
+	// columns the statement can narrow on, so the scan pages the store until the page is full
+	// or the table ends: a match beyond the first fetch window is reachable, and the page holds
+	// only matching policies rather than the first rows that happened to sit in the window.
+	// Each window is one cursor step; the rows a window examined and refused are never
+	// re-fetched, because the next window continues from the last row this one returned.
+	for {
+		rows, err := s.deps.Policies.ListPolicies(ctx, state, cursor, limit+1)
 		if err != nil {
 			return PolicyPage{}, Internal(err.Error())
 		}
-		if f.Enforcement != 0 && pol.Enforcement.State != f.Enforcement {
-			continue
+		for _, row := range rows {
+			pol, err := toPolicy(row, s.now())
+			if err != nil {
+				return PolicyPage{}, Internal(err.Error())
+			}
+			if !policyMatches(pol, f) {
+				continue
+			}
+			if len(page.Policies) == limit {
+				page.Next = storage.Cursor(page.Policies[len(page.Policies)-1].Spec.Name,
+					page.Policies[len(page.Policies)-1].ID)
+				return page, nil
+			}
+			page.Policies = append(page.Policies, pol)
 		}
-		page.Policies = append(page.Policies, pol)
+		if len(rows) < limit+1 {
+			return page, nil
+		}
+		cursor = storage.Cursor(rows[len(rows)-1].Name, rows[len(rows)-1].ID)
 	}
-	return page, nil
+}
+
+// policyMatches applies the filters the storage statement cannot narrow on. An empty field
+// means "every policy", the same convention the wire's omitted-parameter rule gives the
+// caller.
+func policyMatches(pol policy.Policy, f PolicyFilter) bool {
+	if f.ClientID != "" && !policyScopedTo(pol, f.ClientID) {
+		return false
+	}
+	if f.Source != 0 && policySource(pol) != f.Source {
+		return false
+	}
+	if f.Enforcement != 0 && pol.Enforcement.State != f.Enforcement {
+		return false
+	}
+	return true
+}
+
+// policyScopedTo reads the policy the way the compiler does: an empty client_ids is scoped to
+// every client, so it answers for the asked-for one too.
+func policyScopedTo(pol policy.Policy, id string) bool {
+	if len(pol.Spec.ClientIDs) == 0 {
+		return true
+	}
+	for _, c := range pol.Spec.ClientIDs {
+		if c == id {
+			return true
+		}
+	}
+	return false
+}
+
+// policySource reads the provenance the row itself carries: a policy with an expiry is the
+// responder's temporary one, and without it the policy is the one an operator authored. No
+// policy comes from a feed - feeds compile straight into the data plane ruleset rather than
+// the policies table - so the feed kind matches nothing, which is the truthful answer to
+// "which policies came from feeds": none, because that is where feed rules are not.
+func policySource(pol policy.Policy) policy.SourceKind {
+	if !pol.ExpiresAt.IsZero() {
+		return policy.SourceTemporary
+	}
+	return policy.SourceManual
 }
 
 func (s *policyService) GetPolicy(ctx context.Context, id string) (policy.Policy, error) {

@@ -5,7 +5,7 @@ read, what they keep, and what a finding is. It is the shared shape several plan
 detectors are written against; the issues that follow it implement one detector at a time.
 The runtime this document designs — bounded passes over the query log behind a durable
 cursor, with the bounded state and the restart replay — has shipped; the
-subdomain entropy, DGA-like name, beaconing, DNS tunneling and subdomain breadth detectors, the finding
+subdomain entropy, DGA-like name, beaconing, DNS tunneling, subdomain breadth and new-destination detectors, the finding
 model with its merge, and the findings routes and tools have shipped too. The other detectors, the
 detector list, and the `finding.raised` and `finding.updated` events have not, and a finding that closes
 itself emits no event yet.
@@ -67,7 +67,7 @@ crossed thresholds it can name. Its fields:
 | `detector_version` | Version string of the detector logic and threshold set that produced it, so a finding names the code that judged it |
 | `client_id` | The binding id recorded with the query; empty for an unbound source — a case no planned detector produces (see below) |
 | `client_tag` | The client tag recorded with the query; empty for an unbound source, likewise not produced by the planned detectors |
-| `domain` | The registered name the finding is about: the parent domain for a domain-level detector (`tunnel.label_shape`, `breadth.parent_labels`), the exact name for a name-level detector (`beacon.fixed_interval`, `destination.new_for_client`), and **empty** for a detector that measures the client as a whole (`dga.nxdomain_run`, `frequency.client_rate`). Empty is one finding per client, never one per name — a run of distinct random names must not become one finding per name |
+| `domain` | The registered name the finding is about: the parent domain for a domain-level detector (`tunnel.label_shape`, `breadth.parent_labels`, `destination.new_for_client`), the exact name for a name-level detector (`beacon.fixed_interval`), and **empty** for a detector that measures the client as a whole (`dga.nxdomain_run`, `frequency.client_rate`). Empty is one finding per client, never one per name — a run of distinct random names must not become one finding per name |
 | `window_seconds` | Length of the evaluation window the measurements cover |
 | `first_seen`, `last_seen` | When the behaviour was first and last observed, taken from the records |
 | `occurrences` | How many passes merged into this finding (see below) |
@@ -207,6 +207,10 @@ A detector whose baseline needs more history than the replay could supply — be
 the row cap hit, or because retention already pruned the rows — enters **warm-up**:
 it records state, reports `warming` in the status read, and raises no findings until
 its minimum baseline age is present.
+**One baseline is stored.** The new-destination detector learns for a week or more, which no replay can
+cover. What it learned is written to `detection_memory` in the transaction that moves the cursor, so the
+two always match, and read back before the replay. The rows are bounded by the detector's caps, and an entry
+is rewritten about once a day for a domain and once an hour for an active client.
 A detector that cannot yet see its baseline is a detector that would fire on
 ordinary traffic, so warm-up is a safety property, not an inconvenience.
 
@@ -538,30 +542,25 @@ ring per client, bounded by the client cap, not by query volume.
 
 ### New destinations (`destination.new_for_client`)
 
-Measures, per client: the first appearance of a domain outside the client's
-historical set. The finding's `domain` is the domain that was new. State: a capped
-per-client domain set, evicted least-recently-active.
+Measures, per client: in how many separate hours of a day it asked for a registrable domain that nobody in the
+deployment asked for before. The finding's `domain` is that domain. State: two capped sets of domains, one
+capped set of clients with their daily rhythm, and the hours of each client's new domains, all evicted
+least-recently-active.
 
-First-seen is also the one signal whose findings are rows, one per new domain, so
-the standalone form is capped like any other structure: a client raises at most a
-configured number of standalone first-seen findings per window — the ones with the
-most queries behind them — and every further new domain enriches only. A client
-querying thousands of never-seen names is exactly the case the merge rules exist
-for; without the cap, one finding per name would be the row explosion the rest of
-this model is built to prevent.
+First-seen is the cheapest signal to collect and the easiest to be wrong about — new software, an update
+server, a meeting link — so it raises nothing by itself. The hours count only when the client's past makes them
+unusual: it is normally idle then and uses none of its usual domains, or it is a machine that runs around the
+clock and hardly ever takes up a new domain. A standalone finding is always of low severity. The detector's
+other use is to **enrich**: a finding of another detector about a client and a domain that is new gains evidence
+and confidence, because a beacon to a never-before-seen name is the compound case.
 
-This one never stands alone. First-seen is the cheapest signal to collect and the
-easiest to be wrong about — new software, an update server, a meeting link — so
-the detector exists to **enrich** other findings (a beacon to a never-before-seen
-name is the compound case that raises severity) and to answer "what else was new
-around this client" when an operator reads a finding. It raises a standalone
-finding only at low severity, and:
-
-- *Deployment-wide popularity* overrides per-client novelty: a domain that a
-  threshold number of clients already query is not unusual because one more
-  client started.
-- *Warm-up* applies: in the first window after start-up everything is new, and
-  nothing is reported.
+- *Deployment-wide popularity* overrides per-client novelty: a domain that more than two clients ask for is not
+  unusual because one more client started, and one that anybody used before is not new.
+- *Names asked for once* cannot push out the domains in use: a domain moves to the second set on its second day.
+  When a domain in use is evicted all the same, the detector learns again instead of calling it new later.
+- *Warm-up* applies: for the first week everything is new, and nothing is reported. The same holds for a client
+  that is new itself.
+- *A burst of many new domains* is not found. It needs a comparison with how many the client usually opens.
 
 ### Shared handling
 

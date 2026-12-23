@@ -42,6 +42,10 @@ type detectorFlags struct {
 	breadthEnabled     *bool
 	breadthWindow      *time.Duration
 	breadthLabels      *int
+
+	destinationEnabled  *bool
+	destinationLearning *time.Duration
+	destinationHours    *int
 }
 
 // registerDetectorFlags declares the flags. Call it before flag.Parse.
@@ -52,6 +56,7 @@ func registerDetectorFlags(env *envReader) detectorFlags {
 	f.registerBeacon(env)
 	f.registerTunnel(env)
 	f.registerBreadth(env)
+	f.registerDestination(env)
 	return f
 }
 
@@ -156,6 +161,19 @@ func (f *detectorFlags) registerBreadth(env *envReader) {
 		"distinct host names under one parent that raise a finding (env AEGIS_DETECTION_BREADTH_MIN_LABELS)")
 }
 
+func (f *detectorFlags) registerDestination(env *envReader) {
+	def := detection.DefaultDestinationConfig()
+	f.destinationEnabled = flag.Bool("detection-destination-enabled",
+		env.bool("AEGIS_DETECTION_DESTINATION_ENABLED", def.Enabled),
+		"run the new-destination detector (env AEGIS_DETECTION_DESTINATION_ENABLED)")
+	f.destinationLearning = flag.Duration("detection-destination-learning",
+		env.duration("AEGIS_DETECTION_DESTINATION_LEARNING", def.Learning),
+		"how long it learns which domains are in use before it raises (env AEGIS_DETECTION_DESTINATION_LEARNING)")
+	f.destinationHours = flag.Int("detection-destination-min-hours",
+		env.integer("AEGIS_DETECTION_DESTINATION_MIN_HOURS", def.MinHours),
+		"separate hours of a day in which a client must ask for a new domain (env AEGIS_DETECTION_DESTINATION_MIN_HOURS)")
+}
+
 // build validates the parsed thresholds and constructs the enabled detectors. A disabled
 // detector's thresholds are validated too: a value that would be refused when it is switched
 // on is refused now.
@@ -208,6 +226,10 @@ func (f detectorFlags) build(cfg detection.Config) ([]detection.Detector, error)
 	if err := breadth.Validate(); err != nil {
 		return nil, err
 	}
+	destination := detection.DestinationConfig{Enabled: *f.destinationEnabled, Learning: *f.destinationLearning, MinHours: *f.destinationHours}
+	if err := destination.Validate(); err != nil {
+		return nil, err
+	}
 	state := detection.StateFactory{MaxClients: cfg.MaxClients, MaxDomains: cfg.MaxDomains}
 	var detectors []detection.Detector
 	if entropy.Enabled {
@@ -224,6 +246,9 @@ func (f detectorFlags) build(cfg detection.Config) ([]detection.Detector, error)
 	}
 	if breadth.Enabled {
 		detectors = append(detectors, detection.NewBreadth(state, breadth))
+	}
+	if destination.Enabled {
+		detectors = append(detectors, detection.NewDestination(state, destination))
 	}
 	return detectors, nil
 }

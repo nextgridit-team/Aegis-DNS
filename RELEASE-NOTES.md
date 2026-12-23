@@ -26,15 +26,15 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.89` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
-| store schema | head `16` | `ls internal/storage/migrations \| tail -1` prints `00016_evidence.sql`; a running instance reports `"store_migrated":"ok: schema 16"` |
+| REST and MCP contract | `1.0.90` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| store schema | head `17` | `ls internal/storage/migrations \| tail -1` prints `00017_evidence.sql`; a running instance reports `"store_migrated":"ok: schema 17"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.88
+1.0.90
 $ ls internal/storage/migrations | tail -1
-00016_evidence.sql
+00017_evidence.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
     ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
@@ -62,8 +62,51 @@ clock-skew bound on record times, and every refusal counter surfaces in `GET /ap
 Stored rows are kept for the retention window (720h by default, counted from when this product
 stored them) and then pruned in bounded batches like every other table that names clients. A
 `evidence.received` event fires for each stored row - a duplicate stores nothing and announces
-nothing. The contract is `1.0.89`: it adds the route, the tool and the scope. The store schema is
-`16` (`00016_evidence.sql`). `docs/runbooks/evidence.md` says how to point a source at it.
+nothing. The contract is `1.0.90`: it adds the route, the tool and the scope. The store schema is
+`17` (`00017_evidence.sql`). `docs/runbooks/evidence.md` says how to point a source at it.
+## 2026-12-22 — a detector for new destinations (this tree; in no published image)
+
+**Before:** nothing said that a client had begun to use a domain nobody on the network used before.
+
+**Now:** `destination.new_for_client` is registered and on by default. It learns for a week, and then raises when a
+client asks for such a domain in at least four separate hours of a day while it is normally idle, or at any hour
+when it is a machine that runs around the clock and hardly ever takes up new domains. Severity is always `low`. A finding of
+another detector about the same client and new domain gains a step of confidence. Three `-detection-destination-*`
+flags tune it or switch it off. `docs/runbooks/detection.md` says what it names wrongly and what it misses.
+
+**What you must do:** nothing. Migration 16 adds the table `detection_memory`, where the detector keeps what it
+learned across restarts. It holds hashes of client ids and domain names, for up to 35 days after their last use.
+
+## 2026-12-22 — the list reads return every record their filters match (this tree; in no published image)
+
+**Before:** all three list reads filtered in memory after fetching a fixed window of rows, and
+some accepted filters were never applied at all. `queries.list` fetched `limit*4+1` rows and
+applied its filters to those only, so a matching query older than four pages of noise was
+invisible; `audit.list` did the same with `limit+1` rows and only three of its seven filters —
+`object_type`, `object_id`, `from` and `to` were accepted and never read; `policies.list` passed
+only `state` to the store and answered `client_id`, `source` and `enforcement` questions with
+the whole table. A reader could be told a page was empty, or a filter matched nothing, while
+matching records existed: 201 queries matching a name returned none, a denied `policy.delete`
+entry appeared and disappeared with the limit, and a client_id that matched no policy returned
+all four policies.
+
+**Now:** the filters moved to where the rows are. `queries.list` and `audit.list` push every
+accepted filter into the storage statement — one WHERE, with the cursor paging between
+matches, so a match is reachable however deep it sits and a page that does not fill is the end
+of the log, not the end of a window. `policies.list` pages the store until the page is full or
+the table ends and applies `client_id`, `source` and `enforcement` to each policy the row
+becomes — source read the way the wire enum spells it: a policy with an expiry is the
+responder's temporary one, and nothing in the policies table comes from a feed, so that kind
+matches nothing. REST gains the `source` parameter so both faces accept the same filters, and
+the declared surface now says what both faces accept: `rcode` on queries, `object_type` and
+`object_id` on audit, `client_id` and `source` on policies — contract `1.0.89`.
+
+```
+$ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
+1.0.89
+$ python3 -c 'import json;print([x["name"] for x in json.load(open("docs/openapi.json"))["paths"]["/api/v1/policies"]["get"]["parameters"]])'
+['state', 'source', 'client_id', 'enforcement', 'cursor', 'limit']
+```
 
 ## 2026-12-22 — subdomain breadth notices a walk over numbered hosts (this tree; in no published image)
 

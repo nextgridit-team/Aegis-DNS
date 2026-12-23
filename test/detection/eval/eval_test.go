@@ -225,6 +225,7 @@ func TestRunAllOrdersRowsBySplitThenDetector(t *testing.T) {
 		"tuning|fixture.a", "tuning|fixture.b",
 		"held-out|fixture.a", "held-out|fixture.b",
 		"challenge|fixture.a", "challenge|fixture.b",
+		"history|fixture.a", "history|fixture.b",
 	}
 	got := make([]string, len(rows))
 	for i, r := range rows {
@@ -313,15 +314,17 @@ func TestRunSeedsAddsCorporaUp(t *testing.T) {
 
 // TestShippedDetectorsKeepTheirMeasuredBehaviour is the regression floor for the shipped
 // defaults: what each detector was built to find stays found, and the main corpus's
-// look-alikes stay unnamed. The challenge split is reported by the command, not pinned.
+// look-alikes stay unnamed. The other splits are reported by the command, not pinned.
 func TestShippedDetectorsKeepTheirMeasuredBehaviour(t *testing.T) {
 	built := map[string]string{"entropy.subdomain_labels": "tunnel", "dga.nxdomain_run": "dga", "beacon.fixed_interval": "beacon", "tunnel.label_shape": "tunnel", "breadth.parent_labels": "breadth"}
+	// Its learning time is longer than the splits pinned here; see TestNewDestinationsAreFound.
+	built["destination.new_for_client"] = ""
 	for _, s := range RunSeeds(7, 10, Detectors, 500) {
 		target, known := built[s.Detector]
 		if !known {
 			t.Errorf("%s is registered but this test does not say what it finds", s.Detector)
 		}
-		if s.Split == string(corpus.Challenge) {
+		if s.Split != string(corpus.Tuning) && s.Split != string(corpus.HeldOut) {
 			continue
 		}
 		if s.FalsePositives != 0 {

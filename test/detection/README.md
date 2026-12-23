@@ -11,7 +11,7 @@ go run ./test/detection/cmd/eval --seeds 60   # totals over 60 corpora, a few se
 ```
 
 It needs no network, reads no clock beyond the corpus's own timestamps, and
-finishes in well under a minute (the default corpus is about 20,000 records; the
+finishes in well under a minute (the default corpus is about 25,000 records; the
 whole run is a few hundred milliseconds of compute).
 
 ## The corpus
@@ -22,7 +22,8 @@ a threshold change that moves a score is the change, not the corpus.
 
 The corpus's unit is the **client**. Each client is one instance of one
 behaviour, with a binding (`desk-NN`, a client tag) and a label — `attack` or
-`benign` — and the queries that behaviour produced over a three-hour window.
+`benign` — and the queries that behaviour produced over a three-hour window, or over
+seventeen days in the history split.
 A score labels a candidate by the client it is about: a candidate naming an
 attack client is a true positive, one naming a benign client is a false
 positive, and an attack client no candidate names is a false negative.
@@ -79,6 +80,51 @@ to improve a score. Do not tune against it. When a result there leads to a chang
 behaviour has become tuning data for it, and the change needs new, unseen behaviours to confirm
 it. Some behaviours are expected to fail and stay for that reason.
 
+### The history split
+
+A detector that learns what is usual for a day or more is still learning when three hours end, and
+scores zero whatever it is worth. The clients of the `history` split (`corpus/history.go`) have
+seventeen days: working hours, idle nights, weekends, a few domains of their own, the domains
+everyone uses, and one or two new domains on most working days. What tells an attack from its
+look-alikes begins on the fifteenth day.
+
+**Judge a detector here when it learns, or compares with the past, for longer than three hours.**
+New destinations is one, and so is any detector with a baseline of a day or a week. Such a detector
+says nothing on the other splits, so a zero there is no evidence for or against it. Detectors with
+windows of a few hours are scored here too, and what they name among these clients counts.
+
+| Behaviour | Shape |
+| --- | --- |
+| `history-new-beacon` | attack: from day 15 on, one new domain about every forty minutes, day and night |
+| `history-new-burst` | attack: forty new domains in one hour |
+| `history-new-few` | attack: three new domains, two lookups each; expected to be missed |
+| `history-new-at-night` | attack: one new domain, thirty times, from a machine that is idle at night |
+| `history-server-new` | attack: a server that only ever used three domains uses a fourth |
+| `history-night-rate` | attack: only known domains, but four lookups a minute in the middle of the night |
+| `history-office` | nothing begins; the control group |
+| `history-new-software` | four new domains at once, two of them every few hours from then on |
+| `history-news-site` | a first visit to a site that loads content from thirty-five domains |
+| `history-newcomer` | a machine first seen on day 15 |
+| `history-returning` | used on day 1, then away for two weeks |
+| `history-team-tool` | three clients start to use the same new service |
+| `history-rare-job` | a server's job that runs every two weeks and has a domain of its own |
+| `history-vendor-moved` | an agent whose schedule moves to a new domain |
+| `history-monday-rush` | four lookups a minute every Monday at nine, after an idle weekend |
+| `history-new-by-day` | attack: one new domain about every forty minutes, but only in working hours |
+| `history-appliance-new` | attack: an appliance that asks for two names every four hours takes up a third |
+| `history-late-night` | one night of work until one, with two new sites |
+| `history-server-upgrade` | a server fetches packages from a new domain twice, in twenty minutes each |
+| `history-time-zone` | a traveller whose working hours move by eight hours, with one new site |
+| `history-till-new` | attack: a shop's till, silent after closing, asks for a new domain through two nights |
+| `history-tablet-holiday` | a tablet used in the evening is used all morning in the holidays, with a new game |
+
+The rules of the challenge split apply. The clients ask for about sixteen names a working day, far
+less than real ones, so that two weeks fit into the size limit. The split therefore cannot say what
+a normal rate is, or how much state a detector needs.
+
+A pass never covers more than an hour of records, because the runtime reads new rows every minute and
+never has a night and the next morning in one pass.
+
 ### How large the corpus may be
 
 The limit comes from time: 60 corpora, the measurement a detector change quotes, must finish in
@@ -110,7 +156,7 @@ the registry once per split.
 ## Reading the result
 
 ```
-corpus seed=7 clients=42+28+39 records=13599 behaviours=14+13
+corpus seed=7 clients=42+28+122+17 records=24277 behaviours=14+59+15
 
 tuning split
   fixture.txt_shape          v1    window=0s     TP=3   FP=3   FN=15  candidates=153  precision=0.50 recall=0.17
@@ -136,8 +182,8 @@ held-out split
   attack in the split, so a detector built for one behaviour reads low there and
   should be judged on its own line.
 - **One seed is one draw.** A behaviour close to a threshold can pass on the
-  default seed by luck. `--seeds 60` adds up 60 corpora, which is at least 120 clients
-  for each challenge behaviour; quote that when a result matters.
+  default seed by luck. `--seeds 60` adds up 60 corpora, which is at least 60 clients
+  for each challenge and history behaviour; quote that when a result matters.
 - The false-positive client ids are listed under each row, so a report can
   say *which* benign look-alike fooled the detector — that is the
   actionable half of a false positive.
