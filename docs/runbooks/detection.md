@@ -66,6 +66,7 @@ Each detector adds an enable switch and its thresholds:
 | `-detection-destination-enabled` | `AEGIS_DETECTION_DESTINATION_ENABLED` | `true` | run the new-destination detector |
 | `-detection-destination-learning` | `AEGIS_DETECTION_DESTINATION_LEARNING` | `168h` | how long it learns which domains are in use, for the deployment and for each client, before it raises (96h to 336h) |
 | `-detection-destination-min-hours` | `AEGIS_DETECTION_DESTINATION_MIN_HOURS` | `4` | separate hours of one day in which a client must ask for a new domain (2 to 24) |
+| `-detection-destination-min-periods` | `AEGIS_DETECTION_DESTINATION_MIN_PERIODS` | `8` | separate five-minute periods of two hours in which a client must bring in new domains (3 to 24) |
 
 They are `aegisd` settings rather than resolver settings because `aegisd` is the process
 that reads the query log: the resolver neither records nor detects, and a bound it cannot
@@ -280,6 +281,20 @@ every day. The hours count only when the client's own past says they are unusual
 A domain is new for seven days after its first lookup, and only while at most two clients ask for it. Lookups
 that found nothing or that policy refused do not count. Severity is always `low`.
 
+**Many new domains in a short time** raise one finding for the client, with an empty `domain`. What counts is
+in how many separate five-minute periods of two hours the client asked for a domain nobody used before: at
+least 8, and at least three times as many as on its second busiest day of the last two weeks. A period in which it
+also asked for a domain in normal use does not count. The evidence has `new_domain_periods`, with the last three
+domains, and `times_usual`. Severity and confidence are `low`.
+
+Expect this to name a person who opens many new sites straight from a list, such as a conference programme, and a
+weekly job that goes through new domains, the second time it runs. It misses a program that works while the user is
+browsing, and one that is done within half an hour.
+
+After an update from a build without this rule, the counting starts then and the first such finding can come a week
+later. The status does not show that wait. An older build cannot read the rows of a newer one and learns for a
+week again.
+
 **It learns for a week before it raises anything.** The status shows it as `warming` until then. It also
 judges no client it has known for less than that. What it learned is stored in the database with the read
 position, so a restart does not start the week again. It does start again after four days without any lookup,
@@ -295,7 +310,7 @@ more. Severity does not change.
 
 Expect it to name a server that takes up a new service for hours at a time, and a program that begins to work at
 night on a machine that was never on at night. It does not see a new domain used only in the client's working hours, a
-burst of many new domains, a few single lookups, or a client whose machine was always busy at night.
+few single lookups, or a client whose machine was always busy at night.
 
 ## Restart: state is replayed, findings are not
 

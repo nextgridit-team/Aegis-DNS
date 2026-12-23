@@ -46,6 +46,7 @@ type detectorFlags struct {
 	destinationEnabled  *bool
 	destinationLearning *time.Duration
 	destinationHours    *int
+	destinationPeriods  *int
 }
 
 // registerDetectorFlags declares the flags. Call it before flag.Parse.
@@ -172,6 +173,9 @@ func (f *detectorFlags) registerDestination(env *envReader) {
 	f.destinationHours = flag.Int("detection-destination-min-hours",
 		env.integer("AEGIS_DETECTION_DESTINATION_MIN_HOURS", def.MinHours),
 		"separate hours of a day in which a client must ask for a new domain (env AEGIS_DETECTION_DESTINATION_MIN_HOURS)")
+	f.destinationPeriods = flag.Int("detection-destination-min-periods",
+		env.integer("AEGIS_DETECTION_DESTINATION_MIN_PERIODS", def.MinPeriods),
+		"separate five-minute periods of two hours in which a client must bring in new domains (env AEGIS_DETECTION_DESTINATION_MIN_PERIODS)")
 }
 
 // build validates the parsed thresholds and constructs the enabled detectors. A disabled
@@ -226,7 +230,7 @@ func (f detectorFlags) build(cfg detection.Config) ([]detection.Detector, error)
 	if err := breadth.Validate(); err != nil {
 		return nil, err
 	}
-	destination := detection.DestinationConfig{Enabled: *f.destinationEnabled, Learning: *f.destinationLearning, MinHours: *f.destinationHours}
+	destination := detection.DestinationConfig{Enabled: *f.destinationEnabled, Learning: *f.destinationLearning, MinHours: *f.destinationHours, MinPeriods: *f.destinationPeriods}
 	if err := destination.Validate(); err != nil {
 		return nil, err
 	}

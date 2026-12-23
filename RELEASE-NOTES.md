@@ -26,13 +26,13 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.90` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| REST and MCP contract | `1.0.91` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
 | store schema | head `16` | `ls internal/storage/migrations \| tail -1` prints `00016_detection_memory.sql`; a running instance reports `"store_migrated":"ok: schema 16"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.90
+1.0.91
 $ ls internal/storage/migrations | tail -1
 00016_detection_memory.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
@@ -59,8 +59,21 @@ the evidence that crossed with the examples quoted, occurrences and the span, on
 service layer, with the same escaping every other table gets.
 
 **What you must do:** nothing. A subscriber that never wanted the new events simply sees them in the stream it
-already reads; the payloads are documented in the SSE route's description. Contract 1.0.90: the publish-status
+already reads; the payloads are documented in the SSE route's description. Contract 1.0.91: the publish-status
 response gains the pass's findings counts and the update gate's state.
+
+## 2026-12-22 — new destinations: many new domains in a short time (this tree; in no published image)
+
+**Before:** `destination.new_for_client` looked at one new domain at a time. A client that went through a list of
+domains nobody on the network used before was named by nothing.
+
+**Now:** it also raises one finding for the client, without a domain, when new domains arrive in at least eight
+separate five-minute periods of two hours and that is far above what the client usually does. Severity and confidence
+are `low`. `-detection-destination-min-periods` tunes it. `docs/runbooks/detection.md` says what it names wrongly
+and what it misses.
+
+**What you must do:** nothing. What the detector learned is kept, but this rule counts for a week before it raises.
+Going back to an older build makes the detector learn for a week again.
 
 ## 2026-12-22 — a detector for new destinations (this tree; in no published image)
 

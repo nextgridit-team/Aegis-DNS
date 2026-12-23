@@ -50,30 +50,40 @@ type clientPast struct {
 	Active  uint16
 	Hours   [24]uint16
 	Brought [pastDays]uint8 // domains nobody used before, by days before LastDay
-	Usual   hourMask        // the hours with a lookup for a domain that was not new
+	Usual   recentMask      // the hours with a lookup for a domain that was not new
+
+	// What follows was added in version 2 of the stored rows; see decode.
+
+	Counted int64           // when the counts below began, in Unix seconds
+	Fresh   recentMask      // the five-minute periods with a domain nobody used before
+	Busiest [pastDays]uint8 // the most such periods in two hours, by days before LastDay
 }
 
-// hourMask marks hours of the last day. Bit i stands for i hours before Hour.
-type hourMask struct {
-	Hour int64 // since 1970
+// maskBits is how many intervals a recentMask covers.
+const maskBits = 24
+
+// recentMask marks the latest intervals of a fixed length: the hours of a day, for one. Bit i
+// stands for i intervals before Last.
+type recentMask struct {
+	Last int64 // counted from 1970
 	Bits uint32
 }
 
-// until returns the marks of the 24 hours that end with a moment's hour, which is bit 0.
-func (m hourMask) until(at int64) uint32 {
-	const window = 1<<24 - 1
-	if ahead := at/hourSeconds - m.Hour; ahead >= 0 {
+// until returns the marks of the 24 intervals that end with one, which is bit 0.
+func (m recentMask) until(interval int64) uint32 {
+	const window = 1<<maskBits - 1
+	if ahead := interval - m.Last; ahead >= 0 {
 		return m.Bits << min(ahead, 32) & window
 	}
-	return m.Bits >> min(m.Hour-at/hourSeconds, 32) & window
+	return m.Bits >> min(m.Last-interval, 32) & window
 }
 
-// mark sets a moment's hour.
-func (m *hourMask) mark(at int64) {
-	if hour := at / hourSeconds; hour > m.Hour {
-		m.Bits, m.Hour = m.until(at), hour
+// mark sets an interval.
+func (m *recentMask) mark(interval int64) {
+	if interval > m.Last {
+		m.Bits, m.Last = m.until(interval), interval
 	}
-	if behind := m.Hour - at/hourSeconds; behind < 24 {
+	if behind := m.Last - interval; behind < maskBits {
 		m.Bits |= 1 << behind
 	}
 }
@@ -137,6 +147,9 @@ func (d *Destination) client(id string, at int64) *clientPast {
 		c.Hours[hourOfDay(at)] |= 1 << back
 	}
 	c.First = min(c.First, at)
+	if c.Counted == 0 {
+		c.Counted = at
+	}
 	if *c != before {
 		d.unsaved[clientKey+id] = true
 	}
@@ -154,11 +167,15 @@ func (c *clientPast) advance(to int32) {
 	for h := range c.Hours {
 		c.Hours[h] <<= min(n, pastDays)
 	}
-	var brought [pastDays]uint8
-	if n < pastDays {
-		copy(brought[n:], c.Brought[:])
-	}
-	c.Brought = brought
+	shiftDays(&c.Brought, n)
+	shiftDays(&c.Busiest, n)
+}
+
+// shiftDays moves the counts of each day n days back.
+func shiftDays(counts *[pastDays]uint8, n int32) {
+	n = min(n, pastDays)
+	copy(counts[n:], counts[:pastDays-n])
+	clear(counts[:n])
 }
 
 // brought counts a domain nobody asked for before this client did. The client's first day does
@@ -261,8 +278,11 @@ const (
 	clockKey      = "t"
 	clientKey     = "c"
 	domainKey     = "d"
-	memoryVersion = 1
+	memoryVersion = 2
 )
+
+// clientSizeV1 is the size of a clientPast in rows of version 1, which end before Counted.
+const clientSizeV1 = 8 + 4 + 2 + 2*24 + pastDays + 8 + 4
 
 // Unsaved returns every change since the last Saved, for the store.
 func (d *Destination) Unsaved() []storage.MemoryRow {
@@ -362,11 +382,19 @@ func appendDecoded[V any](list []remembered[V], key string, value []byte) ([]rem
 	return append(list, r), true
 }
 
-// decode reads a stored value of the current version and exact size.
+// decode reads a stored value of exactly the right size. Version 1 differs only in clients,
+// whose later fields are then zero: their counting begins with the next lookup.
 func decode(value []byte, into any) bool {
-	if len(value) != 1+binary.Size(into) || value[0] != memoryVersion {
+	if len(value) == 0 {
 		return false
 	}
-	_, err := binary.Decode(value[1:], binary.BigEndian, into)
+	version, fields := value[0], value[1:]
+	if _, client := into.(*clientPast); client && version == 1 {
+		fields = append(slices.Clone(fields), make([]byte, binary.Size(into)-clientSizeV1)...)
+	}
+	if version < 1 || version > memoryVersion || len(fields) != binary.Size(into) {
+		return false
+	}
+	_, err := binary.Decode(fields, binary.BigEndian, into)
 	return err == nil
 }

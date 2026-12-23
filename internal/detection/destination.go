@@ -15,6 +15,9 @@ package detection
 // Popularity overrides both. A domain more than a few clients ask for is not unusual because
 // they started this week, and one that anybody asked for before is not new.
 //
+// Many new domains in a short time are a second question, asked of the client as a whole; see
+// destination_burst.go.
+//
 // The detector learns first and is silent meanwhile. What it learned is stored with the read
 // position (see destination_past.go), because learning takes longer than the replay after a restart
 // reaches back. Its findings are of low severity. Its other use is to support the findings of
@@ -29,7 +32,7 @@ import (
 
 const (
 	destinationName    = "destination.new_for_client"
-	destinationVersion = "1"
+	destinationVersion = "2"
 
 	// destinationWindow is the time over which hours are counted.
 	destinationWindow = 24 * time.Hour
@@ -58,12 +61,15 @@ type DestinationConfig struct {
 	Learning time.Duration
 	// MinHours is in how many separate hours of one day the client must ask for the domain.
 	MinHours int
+	// MinPeriods is in how many separate five-minute periods of two hours a client must bring
+	// in domains nobody used before, for all of them together to raise.
+	MinPeriods int
 }
 
 // DefaultDestinationConfig is the shipped threshold set. Four separate hours are more than most
-// people spend on a site they just found.
+// people spend on a site they just found. Eight periods are forty minutes with something new in each.
 func DefaultDestinationConfig() DestinationConfig {
-	return DestinationConfig{Enabled: true, Learning: 7 * 24 * time.Hour, MinHours: 4}
+	return DestinationConfig{Enabled: true, Learning: 7 * 24 * time.Hour, MinHours: 4, MinPeriods: 8}
 }
 
 // Validate rejects a learning time that shows no daily rhythm or is longer than the detector
@@ -74,6 +80,8 @@ func (c DestinationConfig) Validate() error {
 		return errors.New("detection: the destination learning time must be between 96h and 336h")
 	case c.MinHours < 2 || c.MinHours > 24:
 		return errors.New("detection: destination hours must be between 2 and 24")
+	case c.MinPeriods < 3 || c.MinPeriods > maskBits:
+		return errors.New("detection: destination periods must be between 3 and 24")
 	}
 	return nil
 }
@@ -86,6 +94,7 @@ type Destination struct {
 	once    *Bounded[domainPast] // by domain: asked for on one day only
 	kept    *Bounded[domainPast] // by domain: asked for on two days or more
 	uses    *Bounded[newUse]     // by client and new domain
+	recent  *Bounded[lastHours]  // by client
 
 	clock   learnClock
 	unsaved map[string]bool // memory keys changed since the last commit
@@ -94,7 +103,7 @@ type Destination struct {
 // newUse is the hours in which one client asked for one new domain.
 type newUse struct {
 	first, last int64 // Unix seconds
-	asked, idle hourMask
+	asked, idle recentMask
 }
 
 // NewDestination builds the detector. Its maps come from the runtime's factory.
@@ -105,6 +114,7 @@ func NewDestination(state StateFactory, cfg DestinationConfig) *Destination {
 		once:    state.Domains[domainPast]("domains_seen_once"),
 		kept:    state.Domains[domainPast]("domains"),
 		uses:    state.Domains[newUse]("new_domains"),
+		recent:  state.Clients[lastHours]("client_periods"),
 		unsaved: map[string]bool{},
 	}
 	d.clients.onEvict = func(key string, _ clientPast) { d.unsaved[clientKey+key] = true }
@@ -128,7 +138,7 @@ func (d *Destination) Describe() Descriptor {
 
 // Structures reports the bounded state.
 func (d *Destination) Structures() []Structure {
-	return []Structure{d.clients.report(), d.once.report(), d.kept.report(), d.uses.report()}
+	return []Structure{d.clients.report(), d.once.report(), d.kept.report(), d.uses.report(), d.recent.report()}
 }
 
 // Learning reports whether the detector is still learning what is usual.
@@ -143,6 +153,15 @@ func (d *Destination) learned(at int64) bool {
 func (d *Destination) Observe(batch []Record, _ time.Time) []Candidate {
 	var out []Candidate
 	raised := map[string]int{}
+	add := func(c Candidate) {
+		key := c.ClientID + "\x00" + c.Domain
+		if i, again := raised[key]; again {
+			out[i] = c
+			return
+		}
+		raised[key] = len(out)
+		out = append(out, c)
+	}
 	for _, r := range batch {
 		if r.ClientID == "" || r.Action != actionAllow || r.Rcode != rcodeSuccess {
 			continue
@@ -151,46 +170,49 @@ func (d *Destination) Observe(batch []Record, _ time.Time) []Candidate {
 		if !ok {
 			continue
 		}
-		c, ok := d.lookup(r, domain)
-		if !ok {
-			continue
-		}
-		key := r.ClientID + "\x00" + domain
-		if i, again := raised[key]; again {
-			out[i] = c
-			continue
-		}
-		raised[key] = len(out)
-		out = append(out, c)
+		d.lookup(r, domain, add)
 	}
 	return out
 }
 
-// lookup records one answered lookup and judges the client and the domain by it.
-func (d *Destination) lookup(r Record, domain string) (Candidate, bool) {
+// lookup records one answered lookup and raises what the client's lookups add up to: a finding
+// about this domain, or one about the client, without a domain, for many new ones.
+func (d *Destination) lookup(r Record, domain string, raise func(Candidate)) {
 	at := r.At.Unix()
 	d.tick(at)
 	id := stableHash(r.ClientID)
 	client := d.client(id, at)
 	past, created := d.domain(stableHash(domain), at)
+	recent := d.recent.Entry(id, func() lastHours { return lastHours{} })
 	if created {
 		client.brought(at)
 		d.unsaved[clientKey+id] = true
+		if c, ok := d.burst(r, domain, recent, client); ok {
+			raise(c)
+		}
 	}
 	if past.addUser(id) {
 		d.unsaved[domainKey+stableHash(domain)] = true
 	}
 	if !d.isNew(past, at) {
-		client.Usual.mark(at)
-		return Candidate{}, false
+		client.Usual.mark(at / hourSeconds)
+		recent.usual.mark(at / periodSeconds)
+		return
 	}
 	use := d.uses.Entry(id+stableHash(domain), func() newUse { return newUse{first: at, last: at} })
 	use.first, use.last = min(use.first, at), max(use.last, at)
-	use.asked.mark(at)
+	use.asked.mark(at / hourSeconds)
 	if client.idleAt(hourOfDay(at), past.First) {
-		use.idle.mark(at)
+		use.idle.mark(at / hourSeconds)
 	}
-	return d.judge(r, domain, *client, *past, *use)
+	if c, ok := d.judge(r, domain, *client, *past, *use); ok {
+		raise(c)
+	}
+}
+
+// knows reports whether a client's past before a moment is long enough to judge it.
+func (d *Destination) knows(c *clientPast, at int64) bool {
+	return at-c.First >= int64(d.cfg.Learning/time.Second) && c.daysBefore(at) >= destinationDays
 }
 
 // isNew reports whether nobody asked for a domain while the detector learned, and few do now.
@@ -200,11 +222,11 @@ func (d *Destination) isNew(p *domainPast, at int64) bool {
 
 // judge decides whether the hours of one new domain are out of the ordinary for this client.
 func (d *Destination) judge(r Record, domain string, client clientPast, past domainPast, use newUse) (Candidate, bool) {
-	if past.First-client.First < int64(d.cfg.Learning/time.Second) || client.daysBefore(past.First) < destinationDays {
+	if !d.knows(&client, past.First) {
 		return Candidate{}, false
 	}
-	asked := bits.OnesCount32(use.asked.until(use.last))
-	idle := bits.OnesCount32(use.idle.until(use.last) &^ client.Usual.until(use.last))
+	asked := bits.OnesCount32(use.asked.until(use.last / hourSeconds))
+	idle := bits.OnesCount32(use.idle.until(use.last/hourSeconds) &^ client.Usual.until(use.last/hourSeconds))
 	brought := client.broughtBefore(past.First)
 	quiet, steady := idle >= d.cfg.MinHours, brought <= destinationSteady && client.longestPause(past.First) < destinationPause
 	if asked < d.cfg.MinHours || !quiet && !steady {
