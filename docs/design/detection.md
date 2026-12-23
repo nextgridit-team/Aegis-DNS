@@ -507,8 +507,10 @@ broadest few clients.
 - *Shared platforms and company hosts*: a name another client asks for does not count, and
   neither does one the client returns to twice. A client must be twice as broad as any other,
   so a platform where everyone meets many names does not raise.
-- *Numbered hosts* (tile servers, shards, farms) are one name once the number is removed. A
-  walk over numbers is missed for the same reason.
+- *Numbered hosts* (tile servers, shards, farms) are one name once the number is removed, as long as
+  the numbers exist. When at least a quarter do not, the missing ones count by themselves and each
+  vouches for one that exists. A walk over numbers that nearly all exist is missed: it looks like a
+  farm.
 - *Generated labels* belong to subdomain entropy: a set whose text reads as generated on
   average does not raise here.
 - *Monitoring, inventory and audit tooling* that sweeps readable names once, and a person who

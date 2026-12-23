@@ -116,6 +116,171 @@ func TestOrdinaryHostNamesDoNotCount(t *testing.T) {
 	}
 }
 
+// TestTheMissingShareCoversEveryNumber pins that existing numbers beyond those vouched for still
+// lower the share, and with it the severity.
+func TestTheMissingShareCoversEveryNumber(t *testing.T) {
+	for n, want := range map[int]string{2: "medium", 3: "low"} {
+		got := newBreadth().Observe(numberedHosts("c1", "srv%d", 36, oneIn(n)), time.Time{})
+		if len(got) != 1 || got[0].Severity != want {
+			t.Errorf("one in %d missing: %+v, want severity %s", n, got, want)
+		}
+	}
+}
+
+// numberedHosts builds one client's queries for name1 to nameN, a second apart. missing says which
+// numbers do not exist.
+func numberedHosts(client, name string, n int, missing func(i int) bool) []Record {
+	hosts := make([]string, n)
+	for i := range hosts {
+		hosts[i] = fmt.Sprintf(name, i+1)
+	}
+	out := asks(client, hosts, entropyStart, time.Second)
+	for i := range out {
+		out[i].Action = actionAllow
+		if missing(i + 1) {
+			out[i].Rcode = rcodeNXDomain
+		}
+	}
+	return out
+}
+
+func oneIn(n int) func(int) bool { return func(i int) bool { return i%n == 0 } }
+
+func TestAWalkOverNumbersRaisesAndExplainsItself(t *testing.T) {
+	d, batch := newBreadth(), numberedHosts("c1", "srv%02d", 20, oneIn(2))
+	if got := d.Observe(batch[:19], time.Time{}); len(got) != 0 {
+		t.Fatalf("19 numbers raised %+v", got)
+	}
+	got := d.Observe(batch[19:], time.Time{})
+	if len(got) != 1 {
+		t.Fatalf("20 numbers, half of them missing, raised %d candidates, want 1", len(got))
+	}
+	e := evidenceOf(got[0])
+	if e["distinct_hosts"].Value != 20 || e["numbered_hosts"].Value != 20 || e["missing_hosts"].Value != 10 || got[0].Severity != "medium" || !got[0].FirstSeen.Equal(entropyStart) {
+		t.Errorf("candidate %+v, want 20 numbered names, 10 missing", got[0])
+	}
+}
+
+// TestNumbersThatRaise and TestNumbersThatDoNot give each rule a case that would go the other way
+// without it.
+func TestNumbersThatRaise(t *testing.T) {
+	pairs := numberedHosts("c1", "srv%d", 20, oneIn(2))
+	pairs = append(pairs, pairs...)
+	for name, batch := range map[string][]Record{
+		"none exist":             numberedHosts("c1", "srv%d", 20, oneIn(1)),
+		"a quarter missing":      numberedHosts("c1", "srv%d", 40, oneIn(4)),
+		"a number in the middle": numberedHosts("c1", "node%d-prod", 20, oneIn(2)),
+		"asked twice at once":    pairs,
+		"a slow walk":            spaced(numberedHosts("c1", "srv%d", 20, oneIn(2)), 5*time.Minute),
+		"several names": append(numberedHosts("c1", "db%d", 10, oneIn(2)),
+			numberedHosts("c1", "web%d", 10, oneIn(2))...),
+	} {
+		if got := newBreadth().Observe(batch, time.Time{}); len(got) != 1 {
+			t.Errorf("%s: raised %+v, want one", name, got)
+		}
+	}
+}
+
+// TestAHostCreatedDuringAWalkIsNotMissing pins that a name counts as it last answered.
+func TestAHostCreatedDuringAWalkIsNotMissing(t *testing.T) {
+	batch := numberedHosts("c1", "srv%d", 22, oneIn(2))
+	again := batch[1]
+	again.At, again.Rcode = batch[21].At, rcodeSuccess
+	got := newBreadth().Observe(append(batch, again), time.Time{})
+	if len(got) != 1 {
+		t.Fatalf("raised %d candidates, want 1", len(got))
+	}
+	if e := evidenceOf(got[0]); e["distinct_hosts"].Value != 20 || e["missing_hosts"].Value != 10 {
+		t.Errorf("evidence %+v, want 10 missing names and as many that exist", got[0].Evidence)
+	}
+}
+
+func TestNumbersThatDoNot(t *testing.T) {
+	shared := newBreadth()
+	shared.Observe(numberedHosts("c2", "srv%d", 40, oneIn(2)), time.Time{})
+	usedByAnother := newBreadth()
+	usedByAnother.Observe(numberedHosts("c2", "srv9%02d", 1, oneIn(2)), time.Time{})
+	longAgo := numberedHosts("c1", "srv%d", 30, func(i int) bool { return i > 20 })
+	for i := range longAgo[20:] {
+		longAgo[20+i].At = entropyStart.Add(5 * time.Hour)
+	}
+	// Three sweeps make the nine missing hosts of a monitor's list known; new names follow.
+	var monitored []Record
+	for i := range 3 {
+		sweep := numberedHosts("c1", "srv%d", 18, oneIn(2))
+		for j := range sweep {
+			sweep[j].At = sweep[j].At.Add(time.Duration(i) * time.Hour)
+		}
+		monitored = append(monitored, sweep...)
+	}
+	monitored = append(monitored, walk("c1", hostWalk(12), entropyStart.Add(150*time.Minute))...)
+	random := numberedHosts("c1", "%d", 30, oneIn(1))
+	rng := rand.New(rand.NewSource(1))
+	for i := range random {
+		random[i].Name = randomText(rng, "bcdfghjklmnpqrstvwxz", 2) + fmt.Sprint(i%10) + randomText(rng, "bcdfghjklmnpqrstvwxz", 1) + ".example.com."
+	}
+	sweeps := numberedHosts("c1", "srv%d", 19, oneIn(1))
+	for i := range 2 {
+		again := numberedHosts("c1", "srv%d", 19, oneIn(1))
+		for j := range again {
+			again[j].At = again[j].At.Add(time.Duration(i+1) * time.Hour)
+		}
+		sweeps = append(sweeps, again...)
+	}
+	sweeps = append(sweeps, numberedHosts("c1", "web%d", 1, oneIn(1))...)
+	sweeps[len(sweeps)-1].At = entropyStart.Add(3 * time.Hour)
+	for name, tc := range map[string]struct {
+		d     *Breadth
+		batch []Record
+	}{
+		"all exist":                {newBreadth(), numberedHosts("c1", "srv%d", 200, oneIn(1000))},
+		"under a quarter missing":  {newBreadth(), numberedHosts("c1", "worker%d", 120, oneIn(6))},
+		"identifiers, not hosts":   {newBreadth(), numberedHosts("c1", "probe1%03d", 60, oneIn(1))},
+		"two numbers in a name":    {newBreadth(), numberedHosts("c1", "rack2-srv%d", 60, oneIn(1))},
+		"another client's as well": {shared, numberedHosts("c1", "srv%d", 40, oneIn(2))},
+		"generated labels":         {newBreadth(), random},
+		"nine missing of 36":       {newBreadth(), numberedHosts("c1", "srv%d", 36, oneIn(4))},
+		"a farm others use":        {usedByAnother, numberedHosts("c1", "srv%d", 20, oneIn(2))},
+		"existing ones long ago":   {newBreadth(), longAgo},
+		"known to be missing":      {newBreadth(), monitored},
+		"numbers returned to":      {newBreadth(), sweeps},
+		"over two windows":         {newBreadth(), spaced(numberedHosts("c1", "srv%d", 30, oneIn(2)), 13*time.Minute)},
+	} {
+		if got := tc.d.Observe(tc.batch, time.Time{}); len(got) != 0 {
+			t.Errorf("%s: raised %+v, want none", name, got)
+		}
+	}
+}
+
+// TestExistingNumbersAreForgotten looks at the set directly, because a walk that is too slow raises
+// nothing either way.
+func TestExistingNumbersAreForgotten(t *testing.T) {
+	window, start := 4*time.Hour, entropyStart.Truncate(2*time.Hour)
+	s := numberSet{}.at(start, window)
+	s.now |= 0b11
+	for after, want := range map[time.Duration]int{0: 2, 2 * time.Hour: 2, 4*time.Hour - 1: 2, 4 * time.Hour: 0, 40 * time.Hour: 0} {
+		if got := s.at(start.Add(after), window).count(); got != want {
+			t.Errorf("after %s the set holds %d numbers, want %d", after, got, want)
+		}
+	}
+	later := s.at(start.Add(2*time.Hour), window)
+	later.now |= 0b110
+	if got := later.count(); got != 3 {
+		t.Errorf("both halves together hold %d numbers, want 3", got)
+	}
+	if got := later.at(start, window).count(); got != 3 {
+		t.Errorf("a record out of order left %d numbers, want 3", got)
+	}
+}
+
+// spaced gives records a new distance in time.
+func spaced(batch []Record, step time.Duration) []Record {
+	for i := range batch {
+		batch[i].At = entropyStart.Add(time.Duration(i) * step)
+	}
+	return batch
+}
+
 // TestWalkingAListTwiceStillRaises pins that one return does not make a name a host in use.
 // The list is exactly the threshold long, so losing one name would silence the second walk.
 func TestWalkingAListTwiceStillRaises(t *testing.T) {
@@ -210,11 +375,18 @@ func BenchmarkBreadthPerName(b *testing.B) {
 	for i := range names {
 		names[i] = syllable(rng) + syllable(rng) + syllable(rng) + syllable(rng)
 	}
-	for name, hosts := range map[string][]string{"known": hostWalk(10), "new": names} {
+	numbered := make([]string, 900)
+	for i := range numbered {
+		numbered[i] = fmt.Sprintf("srv%d", i)
+	}
+	for name, hosts := range map[string][]string{"known": hostWalk(10), "new": names, "numbered": numbered} {
 		b.Run(name, func(b *testing.B) {
 			d, batch := newBreadth(), walk("c1", hosts, entropyStart)
 			for i := range batch {
 				batch[i].At = entropyStart
+				if name == "numbered" {
+					batch[i].Rcode = rcodeNXDomain * (i % 2)
+				}
 			}
 			d.Observe(batch, time.Time{})
 			b.ReportAllocs()
