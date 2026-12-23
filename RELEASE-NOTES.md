@@ -26,7 +26,7 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.88` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| REST and MCP contract | `1.0.89` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
 | store schema | head `16` | `ls internal/storage/migrations \| tail -1` prints `00016_evidence.sql`; a running instance reports `"store_migrated":"ok: schema 16"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
@@ -62,7 +62,33 @@ clock-skew bound on record times, and every refusal counter surfaces in `GET /ap
 Stored rows are kept for the retention window (720h by default, counted from when this product
 stored them) and then pruned in bounded batches like every other table that names clients. A
 `evidence.received` event fires for each stored row - a duplicate stores nothing and announces
-nothing. `docs/runbooks/evidence.md` says how to point a source at it.
+nothing. The contract is `1.0.89`: it adds the route, the tool and the scope. The store schema is
+`16` (`00016_evidence.sql`). `docs/runbooks/evidence.md` says how to point a source at it.
+
+## 2026-12-22 — subdomain breadth notices a walk over numbered hosts (this tree; in no published image)
+
+**Before:** `breadth.parent_labels` took `srv01`, `srv02`, `srv03` for one server farm, so a client guessing
+numbered names raised nothing.
+
+**Now:** when at least a quarter of the numbers of one name do not exist, they count. A farm whose numbers
+resolve is still one name. The evidence says how many names were numbered, and the severity is `medium` when
+at least half of all names do not exist, as before. An inventory tool going through numbered machines that are
+often switched off can now be named. The detector's version is `2`; no flag changed.
+
+## 2026-12-22 — detectors store what they find (this tree; in no published image)
+
+**Before:** the status read counted what the detectors raised, and nothing said about whom. The findings
+table and its routes existed but nothing wrote to them.
+
+**Now:** each pass stores its findings, readable with `GET /api/v1/findings` and MCP `findings.list`. There is
+one per detector, client and domain; repeats update it, and it closes itself after 24 hours without a repeat
+(`-detection-quiet-close`). An evidence entry may quote up to three `examples`, and `coverage` is `partial`
+when recorded queries were lost inside the window. A finding blocks nothing. Expect findings about ordinary
+traffic too, mostly at low severity; `docs/runbooks/detection.md` says which. The contract is `1.0.88`: it adds
+`examples` to a finding's evidence and `quiet_close` to the detection settings in the status read. No migration.
+
+**What you must do:** nothing, unless you set `-detection-finding-window` below 24 hours. The process now refuses
+to start with a finding window shorter than the quiet-close interval; lower both.
 
 ## 2026-12-22 — a detector for DNS tunneling (this tree; in no published image)
 

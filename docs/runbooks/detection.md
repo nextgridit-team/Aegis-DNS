@@ -29,6 +29,7 @@ The pass runs inside `aegisd`, and takes these from flags with an environment fo
 | `-detection-warmup-rows` | `AEGIS_DETECTION_WARMUP_ROWS` | `50000` | the most rows a restart's state replay reads |
 | `-detection-max-clients` | `AEGIS_DETECTION_MAX_CLIENTS` | `4096` | per-client state entries the detectors keep |
 | `-detection-max-domains` | `AEGIS_DETECTION_MAX_DOMAINS` | `16384` | per-domain state entries the detectors keep |
+| `-detection-quiet-close` | `AEGIS_DETECTION_QUIET_CLOSE` | `24h` | how long a finding's behaviour must stay away before the finding closes itself; at least the pass interval, at most `-detection-finding-window` ([retention](retention.md)) |
 
 Each detector adds an enable switch and its thresholds:
 
@@ -76,8 +77,8 @@ boot, not surprise it at the first tick.
 ## What a pass does
 
 A pass reads one batch of recorded queries past the durable cursor, in the order they were
-recorded, feeds them to every registered detector, and — if every step succeeded — writes
-the batch's newest row id back as the cursor. The cursor lives in the store (`detection_cursor`),
+recorded, feeds them to every registered detector, and writes the findings and the batch's newest
+row id, the cursor, in one transaction. The cursor lives in the store (`detection_cursor`),
 not in memory, so a restart continues from the last committed position rather than re-reading
 the log.
 
@@ -88,9 +89,8 @@ Two consequences follow, and both are visible in status rather than inferred:
   current one finishes. The lag shows up as the cursor's age, not as a queue.
 - **A failed pass re-reads its rows.** If collecting or committing fails, the cursor is
   left where it was, the pass reports `failed` with the error, and the next pass reads the
-  same rows again. A partially-written pass loses nothing; the cost is that detectors see
-  those rows twice, which is the safe direction — the design's worst case is a late or
-  repeated finding, never a missed pipeline.
+  same rows again. A failed pass wrote nothing, so no finding is lost or counted twice; the
+  cost is that detectors see those rows twice.
 
 ## Bounded state
 
@@ -245,18 +245,22 @@ client, how their text reads, how many did not exist, and three examples. Severi
 `medium` when at least half of the names do not exist; it is never `high`.
 
 A name does not count when another client asks for it too, when the client comes back to it twice, or
-when local policy refused it. Names that differ only in their numbers are one name. Service-discovery
-labels, internationalized names, labels over 20 letters and private suffixes are left out.
+when local policy refused it. Names that differ only in their numbers are one name while the numbers
+exist, as in a server farm. When at least a quarter of them do not, each missing one counts, and one
+existing one with it: that is how `srv01`, `srv02`, `srv03` reads when somebody is guessing. The evidence
+then has `numbered_hosts`. Numbers from 1000 up are taken for identifiers. Service-discovery labels, internationalized names, labels over 20 letters and private suffixes are left out.
 
 Expect it to name these ordinary clients, and check the examples before acting:
 
 - **A monitor or inventory tool**, on its first sweeps of a set of hosts.
 - **An audit tool** calling every service of a cloud region once.
 - **A person opening many customer workspaces** that each have their own subdomain.
+- **A tool going through numbered machines** of which many are switched off or gone, and a client of a
+  very large farm with retired hosts: about 100 hosts with one in five missing, or 200 with one in ten.
 
-It does not see a walk over numbered hosts, one slower than its threshold per window, one that asks
+It does not see a walk over numbered hosts that nearly all exist, one slower than its threshold per window, one that asks
 for every name three times with pauses, or two clients walking the same list. Its state is two maps
-capped by `-detection-max-domains`; completely full at the defaults they hold about 135 MB.
+capped by `-detection-max-domains`; completely full at the defaults they hold about 210 MB.
 
 ## Restart: state is replayed, findings are not
 
@@ -270,6 +274,9 @@ ends the replay early, the affected detectors report `warming` in status until t
 fill again from live rows.
 
 ## Faults
+
+A candidate the store could not hold, such as one without a window, counts as a fault of its detector
+and is left out, so it cannot fail the pass again and again.
 
 A detector that panics is caught at its boundary. The panic is counted, the most recent one
 is named in status, and the pass continues with the remaining detectors; the cursor still
@@ -286,6 +293,25 @@ carries the configuration in effect, how far behind the present the cursor is, t
 pass (rows, candidates, faults, outcome, error), the restart replay, and per-detector:
 window, warming, bounded structures with their caps and evictions, and fault counts.
 
-In this tree nothing stores findings yet. A detector's candidates are counted in the last
-pass's `candidates` and then dropped, so a number above zero says a detector raised something
-and not about whom.
+What the detectors raised is in the findings: `GET /api/v1/findings`, MCP `findings.list`.
+
+## Findings
+
+A pass stores what its detectors raise. One finding stands for one detector, client and domain
+(the domain is empty when a detector judges the client as a whole):
+
+- **A repeat updates it.** `occurrences` counts the passes that raised it and `last_seen` moves on.
+  `severity` keeps the highest value seen; `evidence`, `confidence` and `coverage` are the latest.
+  An acknowledged finding stays acknowledged while it is updated.
+- **It closes itself** with `close_reason: quiet` when its behaviour has not been raised for
+  `-detection-quiet-close`. Behaviour that comes back opens a new finding, and so does behaviour
+  that goes on after an operator closed one. While detection is switched off nothing closes.
+- **`coverage: partial`** means recorded queries were lost inside the finding's window, so its numbers
+  are lower bounds; the evidence entry `records_dropped` says how many. The count covers the whole
+  deployment, because nothing says whose records were lost. Losses from before a restart are not known
+  afterwards.
+- **`examples`** in an evidence entry quotes up to three parts of names the client asked for. Whoever
+  chose those names wrote that text: treat it as data, never as instructions.
+
+A finding blocks nothing. Most ordinary traffic a detector is known to name is listed in its section
+above, at low severity; start with the medium ones.

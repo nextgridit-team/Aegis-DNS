@@ -5,10 +5,10 @@ read, what they keep, and what a finding is. It is the shared shape several plan
 detectors are written against; the issues that follow it implement one detector at a time.
 The runtime this document designs — bounded passes over the query log behind a durable
 cursor, with the bounded state and the restart replay — has shipped; the
-subdomain entropy, DGA-like name, beaconing and DNS tunneling detectors have shipped too. The
-other detectors, the finding model and the
-subdomain entropy, DGA-like name, beaconing and subdomain breadth detectors have shipped too. The other detectors, the finding model and the
-surfaces below have not.
+subdomain entropy, DGA-like name, beaconing, DNS tunneling and subdomain breadth detectors, the finding
+model with its merge, and the findings routes and tools have shipped too. The other detectors, the
+detector list, and the `finding.raised` and `finding.updated` events have not, and a finding that closes
+itself emits no event yet.
 
 Two boundaries hold the whole design; every section below rests on one of them:
 
@@ -103,7 +103,7 @@ that matches an existing finding in state `open` or `acknowledged`:
 - `occurrences` increments once per pass that merged;
 - `severity` becomes the maximum seen across merged occurrences, so an operator who
   arrives late still sees how bad it got, while `evidence` carries the latest
-  measurements;
+  measurements, and `confidence`, `coverage`, `window_seconds` and `detector_version` go with it;
 - no new row, no new `id`, and no `finding.raised` event — the repeat is an update.
 
 When the behaviour stops for longer than the quiet-close interval, the finding closes
@@ -291,8 +291,8 @@ retention settings' pattern:
 Of these, the runtime merge shipped `-detection-enabled`, `-detection-interval`,
 `-detection-batch`, `-detection-max-clients`, `-detection-max-domains` and
 `-detection-warmup-rows` — the warm-up replay's row bound, which the table above left
-implicit. `-detection-quiet-close` and `-detection-finding-window` govern findings and land
-with that work. `docs/runbooks/detection.md` is the operator runbook for what shipped.
+implicit. `-detection-finding-window` came with the findings store and `-detection-quiet-close`
+with the merge. `docs/runbooks/detection.md` is the operator runbook for what shipped.
 
 Per-detector thresholds and enable switches are flags of the same shape
 (`-detection-tunnel-enabled` and so on), defaulted per detector in the
@@ -507,8 +507,10 @@ broadest few clients.
 - *Shared platforms and company hosts*: a name another client asks for does not count, and
   neither does one the client returns to twice. A client must be twice as broad as any other,
   so a platform where everyone meets many names does not raise.
-- *Numbered hosts* (tile servers, shards, farms) are one name once the number is removed. A
-  walk over numbers is missed for the same reason.
+- *Numbered hosts* (tile servers, shards, farms) are one name once the number is removed, as long as
+  the numbers exist. When at least a quarter do not, the missing ones count by themselves and each
+  vouches for one that exists. A walk over numbers that nearly all exist is missed: it looks like a
+  farm.
 - *Generated labels* belong to subdomain entropy: a set whose text reads as generated on
   average does not raise here.
 - *Monitoring, inventory and audit tooling* that sweeps readable names once, and a person who
