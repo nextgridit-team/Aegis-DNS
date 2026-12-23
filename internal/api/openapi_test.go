@@ -508,6 +508,24 @@ func TestOpenAPIStatusesAreReal(t *testing.T) {
 		t.Fatalf("close without a note = %d (%s), want 422", codeF, truncate(bodyF))
 	}
 
+	// A mark needs a note as well, and is refused for a finding that names no client.
+	for _, probe := range []struct {
+		client string
+		body   map[string]any
+		want   int
+	}{
+		{"c-probe", map[string]any{}, http.StatusUnprocessableEntity},
+		{"c-probe", map[string]any{"note": "known", "ttl": "a month"}, http.StatusUnprocessableEntity},
+		{"", map[string]any{"note": "known"}, http.StatusConflict},
+	} {
+		code, body, _ := f.do(t, http.MethodPost, "/api/v1/findings/"+f.createDisposableFinding(t, probe.client)+"/expected",
+			f.tokens["admin"], probe.body)
+		note("POST", "/api/v1/findings/{id}/expected", code)
+		if code != probe.want {
+			t.Fatalf("mark of client %q with %v = %d (%s), want %d", probe.client, probe.body, code, truncate(body), probe.want)
+		}
+	}
+
 	for path, ops := range doc.Paths {
 		for method, op := range ops {
 			m := strings.ToUpper(method)

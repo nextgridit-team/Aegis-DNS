@@ -26,19 +26,32 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.89` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
-| store schema | head `15` | `ls internal/storage/migrations \| tail -1` prints `00015_findings.sql`; a running instance reports `"store_migrated":"ok: schema 15"` |
+| REST and MCP contract | `1.0.90` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| store schema | head `17` | `ls internal/storage/migrations \| tail -1` prints `00017_finding_marks.sql`; a running instance reports `"store_migrated":"ok: schema 17"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.89
+1.0.90
 $ ls internal/storage/migrations | tail -1
-00015_findings.sql
+00017_finding_marks.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
     ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
+
+## 2026-12-22 — findings can be marked as expected (this tree; in no published image)
+
+**Before:** a finding about a client that is known to be harmless had no lasting answer. Closed, it came back with the
+next repeat; acknowledged, it came back after a pause.
+
+**Now:** `POST /api/v1/findings/{id}/expected` (MCP `findings.mark_expected`) closes it and opens no new one for the
+same detector, client and domain until the mark expires, after 30 days by default and 90 at most. Repeats are counted on
+the mark, and one at a higher severity opens a finding again. `GET /api/v1/expected-findings` lists the marks and
+`DELETE /api/v1/expected-findings/{id}` ends one. Setting a mark needs `admin`, removing one `respond`. The contract
+version is `1.0.90`. `docs/runbooks/detection.md` says when to use it.
+
+**What you must do:** nothing. Migration 17 adds the table `finding_marks`.
 
 ## 2026-12-22 — a detector for new destinations (this tree; in no published image)
 

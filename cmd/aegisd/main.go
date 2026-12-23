@@ -388,6 +388,7 @@ func run() error {
 		Log:         logger,
 	}
 	go sweeper.Run(ctx)
+	go app.NewMarkExpirer(deps, logger).Run(ctx, *expiryEvery)
 
 	// Retention. The policy is validated before the first pass, not on it: a window that would
 	// prune the audit log before the queries it records, or a window of zero on the query log,

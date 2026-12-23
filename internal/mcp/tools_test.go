@@ -234,10 +234,11 @@ func TestToolScopeMatchesServiceContract(t *testing.T) {
 		case "", app.ScopeRead, app.ScopeAdmin:
 		case app.ScopeRespond:
 			// respond is incident response on evidence the store already holds. A tool at
-			// that scope may acknowledge or close a finding; it still cannot touch
-			// permanent policy or configuration, which is the line the scope draws.
-			if tl.Name != "findings.set_status" {
-				t.Errorf("%s declares the respond scope; acknowledging or closing a finding is the only tool action it carries", tl.Name)
+			// that scope may acknowledge or close a finding, or bring behaviour back into
+			// view by removing a mark; it still cannot touch permanent policy or
+			// configuration, which is the line the scope draws.
+			if tl.Name != "findings.set_status" && tl.Name != "findings.remove_expected" {
+				t.Errorf("%s declares the respond scope; triage of a finding and removing a mark are the only tool actions it carries", tl.Name)
 			}
 		default:
 			t.Errorf("%s declares unknown scope %q", tl.Name, tl.Scope)
@@ -382,6 +383,10 @@ func minimalArgs(t *testing.T, name string) json.RawMessage {
 		return json.RawMessage(`{"id":"pol-000000","name":"x","mode":"enforce","rules":[{"pattern":"a.example","match":"exact","action":"nxdomain"}]}`)
 	case "policies.create":
 		return json.RawMessage(`{"name":"x","mode":"enforce","rules":[{"pattern":"a.example","match":"exact","action":"nxdomain"}]}`)
+	case "findings.mark_expected":
+		return json.RawMessage(`{"id":"fnd-000000","note":"known"}`)
+	case "findings.remove_expected":
+		return json.RawMessage(`{"id":"exp-000000"}`)
 	case "findings.set_status":
 		return json.RawMessage(`{"id":"fnd-000000","status":"acknowledged"}`)
 	default:
