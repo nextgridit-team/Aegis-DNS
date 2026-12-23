@@ -24,8 +24,14 @@ func (s *Store) DetectionCursor(ctx context.Context) (int64, error) {
 	if err := s.checkReady(); err != nil {
 		return 0, err
 	}
+	return detectionCursor(ctx, s.db)
+}
+
+func detectionCursor(ctx context.Context, db interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}) (int64, error) {
 	var last int64
-	err := s.db.QueryRowContext(ctx, `SELECT last_row_id FROM detection_cursor WHERE id = 1`).
+	err := db.QueryRowContext(ctx, `SELECT last_row_id FROM detection_cursor WHERE id = 1`).
 		Scan(&last)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
@@ -36,10 +42,9 @@ func (s *Store) DetectionCursor(ctx context.Context) (int64, error) {
 	return last, nil
 }
 
-// AdvanceDetectionCursor records the newest row id a pass processed. It is the pass's
-// own commit point: called only after the pass's other writes succeeded, so a restart
-// resumes after the last fully committed pass and no committed row is reprocessed as a
-// finding.
+// AdvanceDetectionCursor records the newest row id a pass processed, for a runtime that
+// stores no findings. One that does moves the position in CommitFindingPass, together with
+// what it found.
 func (s *Store) AdvanceDetectionCursor(ctx context.Context, to int64) error {
 	if err := s.checkReady(); err != nil {
 		return err
@@ -47,11 +52,15 @@ func (s *Store) AdvanceDetectionCursor(ctx context.Context, to int64) error {
 	if to < 0 {
 		return fmt.Errorf("storage: advance detection cursor: id %d is negative", to)
 	}
-	if _, err := s.db.ExecContext(ctx, `
+	return advanceDetectionCursor(ctx, s.db, to, s.nowUTC())
+}
+
+func advanceDetectionCursor(ctx context.Context, db execer, to int64, at time.Time) error {
+	if _, err := db.ExecContext(ctx, `
 		INSERT INTO detection_cursor (id, last_row_id, advanced_at) VALUES (1, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET last_row_id = excluded.last_row_id,
 		                              advanced_at = excluded.advanced_at`,
-		to, formatTime(s.nowUTC())); err != nil {
+		to, formatTime(at)); err != nil {
 		return fmt.Errorf("storage: advance detection cursor: %w", err)
 	}
 	return nil

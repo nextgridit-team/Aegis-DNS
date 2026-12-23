@@ -54,6 +54,9 @@ type Config struct {
 	MaxClients int `json:"max_clients"`
 	// MaxDomains caps every per-domain structure the detectors keep.
 	MaxDomains int `json:"max_domains"`
+	// QuietClose is how long a finding's behaviour must stay away before the finding
+	// closes itself.
+	QuietClose time.Duration `json:"quiet_close"`
 }
 
 // DefaultConfig is the shipped runtime: a pass a minute, five thousand rows at a time,
@@ -67,6 +70,7 @@ func DefaultConfig() Config {
 		WarmupRows: 50000,
 		MaxClients: 4096,
 		MaxDomains: 16384,
+		QuietClose: 24 * time.Hour,
 	}
 }
 
@@ -87,12 +91,15 @@ func (c Config) Validate() error {
 	if c.MaxDomains < 1 {
 		return errors.New("detection: max domains must be at least 1")
 	}
+	if c.QuietClose < c.Interval {
+		return errors.New("detection: the quiet-close interval must be at least the pass interval")
+	}
 	return nil
 }
 
 // Runtime is the detector runtime. Construct it, then run it in its own goroutine:
 //
-//	r := &detection.Runtime{Rows: store, Cursor: store, Config: cfg, Now: now, Log: log}
+//	r := &detection.Runtime{Rows: store, Cursor: store, Findings: store, Config: cfg, Now: now, Log: log}
 //	go r.Run(ctx)
 //
 // Rows and Cursor are satisfied by *storage.Store. Detectors is the registered set.
@@ -100,10 +107,13 @@ type Runtime struct {
 	Rows      Rows
 	Cursor    CursorStore
 	Detectors []Detector
-	// Collector receives the candidates one pass raised. Nil counts and drops them;
-	// this runtime stores no findings. See Collector for the seam's contract.
-	Collector Collector
-	Config    Config
+	// Findings stores what a pass raised and moves the cursor with it. Nil counts the
+	// candidates and drops them, and only the cursor is written.
+	Findings FindingStore
+	// Dropped is the running count of recorded queries lost before they reached the query
+	// log. Nil means nobody counts, and every finding then reads as complete.
+	Dropped func() int64
+	Config  Config
 	// Now is the clock. The pass and every window computation read it here; tests
 	// inject a deterministic one. Nil means time.Now.
 	Now func() time.Time
@@ -129,6 +139,9 @@ type Runtime struct {
 	// structures is each detector's bounded state as of the last time the pass fed it. A
 	// detector takes no lock, so the status read never calls into one.
 	structures [][]Structure
+
+	// losses belongs to the pass goroutine alone.
+	losses lossLog
 }
 
 // detectorFaults is one detector's panic record, for the status read.
@@ -295,23 +308,17 @@ func (r *Runtime) Run(ctx context.Context) {
 func (r *Runtime) Tick(ctx context.Context) error {
 	r.prepare()
 	started := r.now()
+	r.noteLosses(started)
 	rows, err := r.Rows.RowsAfterID(ctx, r.cursor, r.Config.Batch)
 	if err != nil {
 		r.recordPass(started, passCounts{}, "failed", err)
 		return err
 	}
 	if len(rows) == 0 {
-		r.recordPass(started, passCounts{}, "idle", nil)
-		return nil
+		return r.idle(ctx, started)
 	}
 	counts, candidates := r.runDetectors(rows, started)
-	if r.Collector != nil {
-		if err := r.Collector.Collect(ctx, candidates); err != nil {
-			r.recordPass(started, counts, "failed", err)
-			return err
-		}
-	}
-	return r.commit(ctx, rows, counts, started)
+	return r.commit(ctx, rows, candidates, counts, started)
 }
 
 // passCounts is what one pass did, in numbers.
@@ -342,11 +349,20 @@ func (r *Runtime) feedDetectors(records []Record, now time.Time) (raised []Candi
 			faults++
 			continue
 		}
-		name := d.Describe().Name
-		for j := range found {
-			found[j].Detector = name
+		desc := d.Describe()
+		malformed := 0
+		for _, c := range found {
+			if !c.storable() {
+				malformed++
+				continue
+			}
+			c.Detector, c.DetectorVersion = desc.Name, desc.Version
+			raised = append(raised, c)
 		}
-		raised = append(raised, found...)
+		if malformed > 0 {
+			r.recordFault(i, d, fmt.Errorf("%d candidates were malformed and left out", malformed), now)
+			faults++
+		}
 	}
 	r.snapshotStructures()
 	return raised, faults
@@ -364,12 +380,12 @@ func (r *Runtime) snapshotStructures() {
 	r.mu.Unlock()
 }
 
-// commit advances the durable cursor and the runtime's own position past a processed
-// batch. The cursor moves only after the pass's other writes succeeded: a failed pass
-// re-reads the same rows, so a partial write loses nothing.
-func (r *Runtime) commit(ctx context.Context, rows []storage.QueryRow, counts passCounts, started time.Time) error {
+// commit writes the pass's findings and the durable cursor in one transaction, then moves the
+// runtime's own position past the batch. A failed pass wrote nothing and re-reads the same
+// rows.
+func (r *Runtime) commit(ctx context.Context, rows []storage.QueryRow, raised []Candidate, counts passCounts, started time.Time) error {
 	last := rows[len(rows)-1]
-	if err := r.Cursor.AdvanceDetectionCursor(ctx, last.ID); err != nil {
+	if err := r.store(ctx, rows, raised, started); err != nil {
 		r.recordPass(started, counts, "failed", err)
 		return err
 	}
