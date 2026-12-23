@@ -322,8 +322,9 @@ for, because a program can end the software that asked for it. So the detector m
 maintains the machine what changed at `first_seen`, and mark the finding as expected if that explains it. A service
 with several domains raises one finding for each.
 
-Expect it to name a program that begins to work at night on a machine that was never on at night, too. It does not see a new domain used only in the client's working hours, a
-few single lookups, or a client whose machine was always busy at night.
+Expect it to name a program that begins to work at night on a machine that was never on at night, too. It does not
+see a new domain used only in the client's working hours, a few single lookups, or a client whose machine was always
+busy at night.
 
 ## Restart: state is replayed, findings are not
 
