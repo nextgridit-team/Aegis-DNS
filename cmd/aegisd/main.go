@@ -631,6 +631,20 @@ func (e *envReader) integer(name string, def int) int {
 	return n
 }
 
+// floating reads a float64 setting, like integer reads a whole one.
+func (e *envReader) floating(name string, def float64) float64 {
+	raw := os.Getenv(name)
+	if raw == "" {
+		return def
+	}
+	f, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		e.errs = append(e.errs, fmt.Errorf("%s %q: %w", name, raw, err))
+		return def
+	}
+	return f
+}
+
 func (e *envReader) bool(name string, def bool) bool {
 	raw := os.Getenv(name)
 	if raw == "" {
