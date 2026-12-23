@@ -19,6 +19,10 @@
 // to the other. The split is the point of the harness: tuning a detector on
 // the tuning split and confirming on the held-out split is the whole
 // discipline.
+//
+// Two more splits have their own behaviours: the challenge split (challenge.go)
+// holds unseen shapes, and the history split (history.go) holds clients with more
+// than two weeks of records.
 package corpus
 
 import (
@@ -67,8 +71,8 @@ var behaviours = []behaviour{
 // clients and two held-out clients.
 const instancesPerBehaviour = 5
 
-// window is the wall-clock span the corpus covers. Detectors see `now`
-// values inside it; a detector whose window is longer reads as warming.
+// window is the wall-clock span every split but history covers. Detectors see
+// `now` values inside it; a detector whose window is longer reads as warming.
 const window = 3 * time.Hour
 
 // Client is one behaviour instance: a synthetic source with a binding, a
@@ -97,6 +101,8 @@ type Corpus struct {
 	HeldOut []Client
 	// Challenge is the set of unseen shapes, disjoint from both. See challenge.go.
 	Challenge []Client
+	// History is the set of clients with more than two weeks of records. See history.go.
+	History []Client
 }
 
 // Split returns one split's clients.
@@ -108,6 +114,8 @@ func (c *Corpus) Split(s Split) []Client {
 		return c.HeldOut
 	case Challenge:
 		return c.Challenge
+	case History:
+		return c.History
 	default:
 		return nil
 	}
@@ -141,6 +149,7 @@ func Generate(seed int64) *Corpus {
 		}
 	}
 	c.Challenge = generateChallenge(seed, 41+len(c.Tuning)+len(c.HeldOut))
+	c.History = generateHistory(seed)
 	// Interleave the two splits' client numbering by regenerating nothing:
 	// ids were assigned in generation order, so both splits carry a stable,
 	// disjoint set of ids. Order each split's clients the same way for stable
@@ -224,7 +233,7 @@ type behaviour struct {
 	name   string
 	attack bool
 	emit   emitFn
-	// shared marks a challenge behaviour whose clients ask for the same names. How many
+	// shared marks a challenge or history behaviour whose clients ask for the same names. How many
 	// clients do is part of the case, so it always gets sharedInstances of them.
 	shared bool
 	// single gives a challenge behaviour one client a corpus, to save room.
@@ -594,20 +603,17 @@ func (c *Corpus) Behaviour(name string) (attack bool, ok bool) {
 // Total returns the record count across every split.
 func (c *Corpus) Total() int {
 	n := 0
-	for _, cl := range c.Tuning {
-		n += len(cl.Records)
-	}
-	for _, cl := range c.HeldOut {
-		n += len(cl.Records)
-	}
-	for _, cl := range c.Challenge {
-		n += len(cl.Records)
+	for _, split := range [][]Client{c.Tuning, c.HeldOut, c.Challenge, c.History} {
+		for _, cl := range split {
+			n += len(cl.Records)
+		}
 	}
 	return n
 }
 
 // String renders a one-line summary for command output.
 func (c *Corpus) String() string {
-	return fmt.Sprintf("seed=%d clients=%d+%d+%d records=%d behaviours=%d+%d",
-		c.Seed, len(c.Tuning), len(c.HeldOut), len(c.Challenge), c.Total(), len(behaviours), len(challengeBehaviours))
+	return fmt.Sprintf("seed=%d clients=%d+%d+%d+%d records=%d behaviours=%d+%d+%d",
+		c.Seed, len(c.Tuning), len(c.HeldOut), len(c.Challenge), len(c.History), c.Total(),
+		len(behaviours), len(challengeBehaviours), len(historyBehaviours))
 }
