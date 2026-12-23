@@ -337,9 +337,16 @@ least 8, and at least three times as many as on its second busiest day of the la
 also asked for a domain in normal use does not count. The evidence has `new_domain_periods`, with the last three
 domains, and `times_usual`. Severity and confidence are `low`.
 
+**For a server or an appliance half as many periods are enough**, when it also brings in at least 12 new domains
+within the two hours. That is a client which runs around the clock and took up at most two new domains in the two
+weeks before. The evidence then has `new_domains` and `new_domains_before` as well.
+
 Expect this to name a person who opens many new sites straight from a list, such as a conference programme, and a
-weekly job that goes through new domains, the second time it runs. It misses a program that works while the user is
-browsing, and one that is done within half an hour.
+weekly job that goes through new domains, the second time it runs. On a server, expect it when somebody enters
+many new addresses one after another, or when the server begins to check links that others send. An upgrade, an
+installation or a few container images stay below the limits. It misses a program that works while the user is
+browsing, one that is done within half an hour on a desktop or within a quarter of an hour on a server, and one that tries
+only a few domains.
 
 After an update from a build without this rule, the counting starts then and the first such finding can come a week
 later. The status does not show that wait. An older build cannot read the rows of a newer one and learns for a

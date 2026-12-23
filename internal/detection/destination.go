@@ -32,7 +32,7 @@ import (
 
 const (
 	destinationName    = "destination.new_for_client"
-	destinationVersion = "2"
+	destinationVersion = "3"
 
 	// destinationWindow is the time over which hours are counted.
 	destinationWindow = 24 * time.Hour
@@ -184,10 +184,13 @@ func (d *Destination) lookup(r Record, domain string, raise func(Candidate)) {
 	client := d.client(id, at)
 	past, created := d.domain(stableHash(domain), at)
 	recent := d.recent.Entry(id, func() lastHours { return lastHours{} })
+	if past.First == at {
+		recent.arrived(domain, at)
+	}
 	if created {
 		client.brought(at)
 		d.unsaved[clientKey+id] = true
-		if c, ok := d.burst(r, domain, recent, client); ok {
+		if c, ok := d.burst(r, recent, client); ok {
 			raise(c)
 		}
 	}
@@ -227,8 +230,7 @@ func (d *Destination) judge(r Record, domain string, client clientPast, past dom
 	}
 	asked := bits.OnesCount32(use.asked.until(use.last / hourSeconds))
 	idle := bits.OnesCount32(use.idle.until(use.last/hourSeconds) &^ client.Usual.until(use.last/hourSeconds))
-	brought := client.broughtBefore(past.First)
-	quiet, steady := idle >= d.cfg.MinHours, brought <= destinationSteady && client.longestPause(past.First) < destinationPause
+	quiet, steady := idle >= d.cfg.MinHours, client.steady(past.First)
 	if asked < d.cfg.MinHours || !quiet && !steady {
 		return Candidate{}, false
 	}
@@ -247,7 +249,7 @@ func (d *Destination) judge(r Record, domain string, client clientPast, past dom
 		c.Evidence = append(c.Evidence, Evidence{Metric: "usually_idle_hours", Value: float64(idle), Threshold: float64(d.cfg.MinHours), Comparator: ">="})
 	}
 	if steady {
-		c.Evidence = append(c.Evidence, Evidence{Metric: "new_domains_before", Value: float64(brought), Threshold: destinationSteady, Comparator: "<="})
+		c.Evidence = append(c.Evidence, client.before(past.First))
 	}
 	return c, true
 }

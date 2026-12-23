@@ -129,6 +129,20 @@ windows of a few hours are scored here too, and what they name among these clien
 | `history-feed-import` | a reader with twenty-five new feeds fetches them all in a minute, every hour |
 | `history-shopping` | ten new shops compared in seventy minutes, with a search now and then |
 | `history-link-check` | a server checks the new links of a site once a week |
+| `history-burst-camera` | attack: a camera goes through fourteen new domains in twenty-five minutes |
+| `history-burst-server-few` | attack: a program on a server tries six new domains in half an hour |
+| `history-burst-server-fast` | attack: forty new domains from a server in six minutes |
+| `history-server-mirrors` | after an upgrade a server tries six new package mirrors in twenty-five minutes |
+| `history-camera-firmware` | after new firmware a camera contacts five new names in a quarter of an hour, and keeps two |
+| `history-server-install` | an application is built on a server from fourteen new domains in three minutes, three times |
+| `history-server-images` | a server pulls four container images from eight new domains in half an hour |
+| `history-burst-midnight` | attack: twenty new domains from a server in the half hour around midnight |
+| `history-server-blocklists` | a server begins to fetch twenty new lists within a minute, every six hours |
+| `history-server-previews` | a chat server begins to open the links people post, about one new site every twenty-five minutes |
+| `history-server-partners` | an administrator enters fifteen new partner addresses on a server in half an hour |
+| `history-burst-rounds` | attack: a program on a camera tries four new domains every fifteen minutes, five times |
+| `history-server-patch-day` | three applications on a server are updated within an hour, each from three new domains |
+| `history-server-digests` | a server checks three new links every half an hour through one afternoon |
 
 The rules of the challenge split apply. The clients ask for about sixteen names a working day, far
 less than real ones, so that two weeks fit into the size limit. The split therefore cannot say what
