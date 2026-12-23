@@ -157,6 +157,8 @@ windows of a few hours are scored here too, and what they name among these clien
 | `history-audit-weekly` | an audit of sixty hosts every Monday |
 | `history-walk-office` | attack: a person's machine goes through forty names of a network it never asked about |
 | `history-walk-inventory` | attack: a server with a nightly inventory tries forty other names of the same network |
+| `history-inventory-parts` | a server checks a hundred and eighty hosts, a third of them each night |
+| `history-walk-within` | attack: a server with a nightly inventory tries thirty other names during the sweep |
 
 The rules of the challenge split apply. The clients ask for about sixteen names a working day, far
 less than real ones, so that two weeks fit into the size limit. The split therefore cannot say what

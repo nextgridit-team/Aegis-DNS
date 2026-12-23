@@ -118,6 +118,9 @@ var historyBehaviours = []behaviour{
 	{name: "history-audit-weekly", attack: false, emit: emitHistoryAuditWeekly},
 	{name: "history-walk-office", attack: true, emit: emitHistoryWalkOffice},
 	{name: "history-walk-inventory", attack: true, emit: emitHistoryWalkInventory},
+	// Added after that rule was settled.
+	{name: "history-inventory-parts", attack: false, emit: emitHistoryInventoryParts},
+	{name: "history-walk-within", attack: true, emit: emitHistoryWalkWithin},
 }
 
 // generateHistory builds the history clients, one for each behaviour unless they share names.

@@ -82,3 +82,23 @@ func emitHistoryWalkInventory(rng *rand.Rand, start time.Time, span time.Duratio
 	from := start.Add(historyLearning + day + 3*time.Hour)
 	return records(append(qs, sweep(rng, names[40:], from, 30*time.Minute)...))
 }
+
+func emitHistoryInventoryParts(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// An inventory of a hundred and eighty hosts in three parts, one part each night in turn.
+	hosts, qs := inventory(rng, 180), server(rng, start, span)
+	for n, d := 0, start.Add(4*time.Hour); d.Before(start.Add(span)); n, d = n+1, d.Add(day) {
+		qs = append(qs, sweep(rng, hosts[60*(n%3):][:60], d, 15*time.Minute)...)
+	}
+	return records(qs)
+}
+
+func emitHistoryWalkWithin(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// The server with the nightly inventory is taken over by somebody careful: thirty other
+	// names of the network are asked for during the sweep of the sixteenth night.
+	names, qs := inventory(rng, 70), server(rng, start, span)
+	for d := start.Add(2 * time.Hour); d.Before(start.Add(span)); d = d.Add(day) {
+		qs = append(qs, sweep(rng, names[:40], d, 30*time.Minute)...)
+	}
+	from := start.Add(historyLearning + day + 2*time.Hour)
+	return records(append(qs, sweep(rng, names[40:], from, 30*time.Minute)...))
+}
