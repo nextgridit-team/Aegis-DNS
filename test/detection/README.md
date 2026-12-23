@@ -168,7 +168,7 @@ the registry once per split.
 ## Reading the result
 
 ```
-corpus seed=7 clients=42+28+145+17 records=28466 behaviours=14+75+15
+corpus seed=7 clients=42+28+145+36 records=33021 behaviours=14+75+34
 
 tuning split
   fixture.txt_shape          v1    window=0s     TP=3   FP=3   FN=15  candidates=153  precision=0.50 recall=0.17
