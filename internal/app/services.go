@@ -53,7 +53,10 @@ type ApprovalStore interface {
 // AuditStore is the append-only chain repository.
 type AuditStore interface {
 	AppendAudit(ctx context.Context, e audit.Entry) (audit.Entry, error)
-	ListAudit(ctx context.Context, cursor string, limit int) ([]audit.Entry, error)
+	// ListAudit pages the chain newest-first with the filter applied where the rows are, so
+	// a match beyond any fetch window is reachable by construction. The filter carries every
+	// field audit.list accepts; limit is the page size, not a scan window.
+	ListAudit(ctx context.Context, f storage.AuditListFilter, limit int) ([]audit.Entry, error)
 	GetAudit(ctx context.Context, id string) (audit.Entry, error)
 	AuditRange(ctx context.Context, from, to string) ([]audit.Entry, error)
 	AuditCount(ctx context.Context) (int, error)
@@ -73,7 +76,10 @@ type RetentionStore interface {
 
 // QueryStore is recorded query history.
 type QueryStore interface {
-	ListQueries(ctx context.Context, cursor string, limit int) ([]storage.QueryRow, error)
+	// ListQueries pages the log newest-first with the filter applied where the rows are, so
+	// a match beyond any fetch window is reachable by construction. The filter carries
+	// every field queries.list accepts; limit is the page size, not a scan window.
+	ListQueries(ctx context.Context, f storage.QueryListFilter, limit int) ([]storage.QueryRow, error)
 	GetQuery(ctx context.Context, id int64) (storage.QueryRow, error)
 	// QuerySamples returns the preview window's shape: recorded queries grouped by
 	// (name, qtype, client) with the count each group stands for, so a preview counts

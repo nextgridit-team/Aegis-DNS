@@ -172,37 +172,28 @@ func (s *queryService) ListQueries(ctx context.Context, f QueryFilter) (QueryPag
 		return QueryPage{}, err
 	}
 	limit := s.limit(f.Limit)
-	rows, err := s.deps.Queries.ListQueries(ctx, f.Cursor, limit*4+1)
+	// The filter is the store's, not this layer's: the rows that come back already match
+	// every field, so the page is filled from the first matching rows the cursor can reach
+	// and one extra row is the whole "is there a next page" probe.
+	rows, err := s.deps.Queries.ListQueries(ctx, storage.QueryListFilter{
+		Since:    f.Since,
+		Until:    f.Until,
+		ClientID: f.ClientID,
+		Name:     f.Name,
+		Action:   f.Action,
+		Rcode:    f.Rcode,
+		Cursor:   f.Cursor,
+	}, limit+1)
 	if err != nil {
 		return QueryPage{}, Internal(err.Error())
 	}
 	page := QueryPage{Queries: []QueryEntry{}}
 	for _, row := range rows {
-		if !f.Since.IsZero() && row.At.Before(f.Since) {
-			continue
-		}
-		if !f.Until.IsZero() && !row.At.Before(f.Until) {
-			continue
-		}
-		if f.ClientID != "" && row.ClientID != f.ClientID {
-			continue
-		}
-		if f.Name != "" && !strings.EqualFold(strings.TrimSuffix(row.Name, "."), strings.TrimSuffix(f.Name, ".")) {
-			continue
-		}
-		if f.Action != "" && row.Action != f.Action {
-			continue
-		}
-		if f.Rcode != nil && row.Rcode != *f.Rcode {
-			continue
-		}
-		page.Queries = append(page.Queries, toQueryEntry(row))
 		if len(page.Queries) == limit {
+			page.Next = itoa(page.Queries[len(page.Queries)-1].ID)
 			break
 		}
-	}
-	if len(page.Queries) == limit {
-		page.Next = itoa(page.Queries[len(page.Queries)-1].ID)
+		page.Queries = append(page.Queries, toQueryEntry(row))
 	}
 	return page, nil
 }
