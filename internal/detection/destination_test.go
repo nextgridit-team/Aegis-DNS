@@ -50,10 +50,10 @@ func shift(client string, from, to int) []Record {
 	return out
 }
 
-// machine asks for its two names every hour of the given days.
-func machine(client string, from, to int) []Record {
+// machine asks for its two names every hour of the first days.
+func machine(client string, days int) []Record {
 	var out []Record
-	for d := from; d < to; d++ {
+	for d := range days {
 		for h := range 24 {
 			out = append(out, visit(client, []string{"time.maker.example.", "api.maker.example."}[h%2], moment(d, h)))
 		}
@@ -123,19 +123,19 @@ func TestNewDestinationsThatRaise(t *testing.T) {
 		want string
 	}{
 		"a machine that runs by itself, at any hour": {
-			inOrder(machine("s1", 0, 12), calls("s1", "fresh.example.", 11, 9, 11, 13, 15)), "s1 fresh.example"},
+			inOrder(machine("s1", 12), calls("s1", "fresh.example.", 11, 9, 11, 13, 15)), "s1 fresh.example"},
 		"two clients at once": {
 			inOrder(person("c1", 0, 12), person("c2", 0, 12), calls("c1", "fresh.example.", 11, night...), calls("c2", "fresh.example.", 11, night...)),
 			"c1 fresh.example, c2 fresh.example"},
 		"a machine that set itself up from many domains": {
-			inOrder(machine("s1", 0, 12), calls("s1", "one.example.", 0, 3), calls("s1", "two.example.", 0, 3), calls("s1", "three.example.", 0, 3), calls("s1", "fresh.example.", 11, 9, 11, 13, 15)), "s1 fresh.example"},
+			inOrder(machine("s1", 12), calls("s1", "one.example.", 0, 3), calls("s1", "two.example.", 0, 3), calls("s1", "three.example.", 0, 3), calls("s1", "fresh.example.", 11, 9, 11, 13, 15)), "s1 fresh.example"},
 		"several names of one domain": {
 			inOrder(person("c1", 0, 12), calls("c1", "a.fresh.example.", 11, 20, 22), calls("c1", "b.fresh.example.", 11, 21, 23)), "c1 fresh.example"},
 		"in the second night": {
 			inOrder(person("c1", 0, 13), calls("c1", "fresh.example.", 11, night...), calls("c1", "fresh.example.", 12, night...)), "c1 fresh.example"},
 		// Known limits: an ordinary change that looks the same.
 		"a server that takes up a new service": {
-			inOrder(machine("s1", 0, 12), calls("s1", "api.supplier.example.", 11, night...)), "s1 supplier.example"},
+			inOrder(machine("s1", 12), calls("s1", "api.supplier.example.", 11, night...)), "s1 supplier.example"},
 	} {
 		if got := subjects(watch(newDestination(), tc.recs)); got != tc.want {
 			t.Errorf("%s: raised %q, want %q", name, got, tc.want)
@@ -163,9 +163,9 @@ func TestNewDestinationsThatDoNot(t *testing.T) {
 		"working late":                     inOrder(person("c1", 0, 12), calls("c1", "www.usual.example.", 11, night...), fresh("c1")),
 		"a client that is new itself":      inOrder(person("c1", 0, 12), person("c2", 8, 12), fresh("c2")),
 		"a client hardly ever here":        inOrder(person("c1", 0, 12), person("c2", 0, 2), fresh("c2")),
-		"a client that works at night":     inOrder(person("c1", 0, 12), machine("c1", 0, 12), fresh("c1")),
-		"a machine often changed":          inOrder(machine("s1", 0, 12), calls("s1", "one.example.", 3, 1), calls("s1", "two.example.", 4, 1), calls("s1", "three.example.", 5, 1), fresh("s1")),
-		"a quick upgrade of a server":      inOrder(machine("s1", 0, 13), calls("s1", "fresh.example.", 11, 9, 9, 9, 10), calls("s1", "fresh.example.", 12, 14)),
+		"a client that works at night":     inOrder(person("c1", 0, 12), machine("c1", 12), fresh("c1")),
+		"a machine often changed":          inOrder(machine("s1", 12), calls("s1", "one.example.", 3, 1), calls("s1", "two.example.", 4, 1), calls("s1", "three.example.", 5, 1), fresh("s1")),
+		"a quick upgrade of a server":      inOrder(machine("s1", 13), calls("s1", "fresh.example.", 11, 9, 9, 9, 10), calls("s1", "fresh.example.", 12, 14)),
 		"a domain that does not exist":     inOrder(person("c1", 0, 12), with(fresh("c1"), func(r *Record) { r.Rcode = rcodeNXDomain })),
 		"a domain refused by policy":       inOrder(person("c1", 0, 12), with(fresh("c1"), func(r *Record) { r.Action = "block" })),
 		"a client without a binding":       inOrder(person("c1", 0, 12), fresh("")),
@@ -267,7 +267,7 @@ func restarted(d *Destination, stored map[string][]byte) *Destination {
 // TestARestartChangesNothing pins that a detector restarted after every day, with the last day
 // replayed as the runtime does, raises what one that never stopped raises and knows the same.
 func TestARestartChangesNothing(t *testing.T) {
-	recs := inOrder(person("c1", 0, 13), machine("s1", 0, 13),
+	recs := inOrder(person("c1", 0, 13), machine("s1", 13),
 		calls("c1", "fresh.example.", 11, 20, 21, 22, 23, 24, 25), calls("s1", "other.example.", 10, 22, 23, 24, 25, 26))
 	whole, stopped := newDestination(), newDestination()
 	want, got := map[string]Candidate{}, map[string]Candidate{}

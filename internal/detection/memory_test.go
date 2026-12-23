@@ -28,10 +28,11 @@ func recordAll(t *testing.T, store *storage.Store, recs []Record) {
 }
 
 // destinationRuntime is a runtime over a store with only the new-destination detector.
-func destinationRuntime(store *storage.Store, now *time.Time) *Runtime {
-	rt := newRuntime(store, []Detector{newDestination()}, DefaultConfig(), now)
+func destinationRuntime(store *storage.Store, now *time.Time) (*Runtime, *Destination) {
+	d := newDestination()
+	rt := newRuntime(store, []Detector{d}, DefaultConfig(), now)
 	rt.Findings, rt.Memory = store, store
-	return rt
+	return rt, d
 }
 
 // startUp lets Run prepare as in a new process and stops it before its first pass, which is a
@@ -59,7 +60,7 @@ func startUp(t *testing.T, rt *Runtime) {
 func TestARestartDoesNotLearnAgain(t *testing.T) {
 	store := openDetectionStore(t)
 	now := destinationStart
-	first := destinationRuntime(store, &now)
+	first, _ := destinationRuntime(store, &now)
 	passOver(t, first, store, &now, person("c1", 0, 3))
 	if !first.Status().Detectors[0].Warming {
 		t.Error("the status does not say that the detector is still learning")
@@ -69,9 +70,9 @@ func TestARestartDoesNotLearnAgain(t *testing.T) {
 		t.Error("warming after eleven days")
 	}
 
-	second := destinationRuntime(store, &now)
+	second, restored := destinationRuntime(store, &now)
 	startUp(t, second)
-	if second.Detectors[0].(*Destination).Learning() {
+	if restored.Learning() {
 		t.Error("the restarted runtime learns again")
 	}
 	passOver(t, second, store, &now, inOrder(person("c1", 11, 12), calls("c1", "fresh.example.", 11, 20, 21, 22, 23)))
@@ -79,10 +80,10 @@ func TestARestartDoesNotLearnAgain(t *testing.T) {
 		t.Errorf("stored %+v, want one finding about the new domain", got)
 	}
 
-	cold := destinationRuntime(store, &now)
+	cold, empty := destinationRuntime(store, &now)
 	cold.Memory = nil
 	startUp(t, cold)
-	if !cold.Detectors[0].(*Destination).Learning() {
+	if !empty.Learning() {
 		t.Error("a runtime that remembers nothing claims to know what is usual")
 	}
 }
@@ -105,7 +106,7 @@ func (r *refusing) CommitFindingPass(ctx context.Context, p storage.FindingPass)
 func TestWhatAFailedPassLearnedIsStoredByTheNext(t *testing.T) {
 	store := openDetectionStore(t)
 	now := destinationStart
-	rt := destinationRuntime(store, &now)
+	rt, d := destinationRuntime(store, &now)
 	gate := &refusing{store: store, refuses: true}
 	rt.Findings = gate
 	recordAll(t, store, person("c1", 0, 1))
@@ -123,7 +124,7 @@ func TestWhatAFailedPassLearnedIsStoredByTheNext(t *testing.T) {
 
 	rt.Findings = nil
 	passOver(t, rt, store, &now, person("c1", 1, 2))
-	if left := rt.Detectors[0].(*Destination).Unsaved(); len(left) != 0 {
+	if left := d.Unsaved(); len(left) != 0 {
 		t.Errorf("%d changes wait for a store that is not there", len(left))
 	}
 }

@@ -270,7 +270,11 @@ func (d *Destination) Unsaved() []storage.MemoryRow {
 	for key := range d.unsaved {
 		row := storage.MemoryRow{Key: key[:1] + hex.EncodeToString([]byte(key[1:]))}
 		if v := d.current(key); v != nil {
-			row.Value, _ = binary.Append([]byte{memoryVersion}, binary.BigEndian, v)
+			value, err := binary.Append([]byte{memoryVersion}, binary.BigEndian, v)
+			if err != nil {
+				continue // only a type without a fixed size fails, and there is none here
+			}
+			row.Value = value
 		}
 		out = append(out, row)
 	}
@@ -303,23 +307,21 @@ func (d *Destination) Remember(rows []storage.MemoryRow) {
 	var clients []remembered[clientPast]
 	var domains []remembered[domainPast]
 	for _, row := range rows {
-		if row.Key == "" {
+		kind, key, ok := memoryKey(row.Key)
+		if !ok {
 			continue
 		}
-		raw, err := hex.DecodeString(row.Key[1:])
-		key := string(raw)
 		read := false
-		switch kind := row.Key[:1]; {
-		case err != nil:
-		case kind == clockKey:
+		switch kind {
+		case clockKey:
 			read = decode(row.Value, &d.clock)
-		case kind == clientKey:
+		case clientKey:
 			clients, read = appendDecoded(clients, key, row.Value)
-		case kind == domainKey:
+		case domainKey:
 			domains, read = appendDecoded(domains, key, row.Value)
 		}
-		if !read && err == nil {
-			d.unsaved[row.Key[:1]+key] = true
+		if !read {
+			d.unsaved[kind+key] = true
 		}
 	}
 	// The least recently active go in first, which keeps the order of eviction.
@@ -335,6 +337,15 @@ func (d *Destination) Remember(rows []storage.MemoryRow) {
 		}
 		set.Entry(p.key, func() domainPast { return p.value })
 	}
+}
+
+// memoryKey splits a stored key into its kind and the hash it was written from.
+func memoryKey(stored string) (kind, key string, ok bool) {
+	if stored == "" {
+		return "", "", false
+	}
+	raw, err := hex.DecodeString(stored[1:])
+	return stored[:1], string(raw), err == nil
 }
 
 // remembered is one stored entry with its key.
