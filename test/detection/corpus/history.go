@@ -100,6 +100,17 @@ var historyBehaviours = []behaviour{
 	{name: "history-burst-rounds", attack: true, emit: emitHistoryBurstRounds},
 	{name: "history-server-patch-day", attack: false, emit: emitHistoryServerPatchDay},
 	{name: "history-server-digests", attack: false, emit: emitHistoryServerDigests},
+	// Added before measuring what tells a new service from a program that calls home; see
+	// history_services.go.
+	{name: "history-server-rotation", attack: true, emit: emitHistoryServerRotation},
+	{name: "history-camera-loader", attack: true, emit: emitHistoryCameraLoader},
+	{name: "history-server-shadow", attack: true, emit: emitHistoryServerShadow},
+	{name: "history-server-agent", attack: false, emit: emitHistoryServerAgent},
+	{name: "history-camera-moved", attack: false, emit: emitHistoryCameraMoved},
+	{name: "history-server-backup", attack: false, emit: emitHistoryServerBackup},
+	// Added after that measurement, against the two signals that looked useful in it.
+	{name: "history-server-timer", attack: true, emit: emitHistoryServerTimer},
+	{name: "history-camera-replaced", attack: true, emit: emitHistoryCameraReplaced},
 	// Added before a service with several domains became one finding; see history_groups.go.
 	{name: "history-server-suite", attack: false, emit: emitHistoryServerSuite},
 	{name: "history-server-two-services", attack: false, emit: emitHistoryServerTwoServices},

@@ -2,6 +2,7 @@ package eval
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -49,7 +50,7 @@ func (l *learner) Observe(batch []detection.Record, _ time.Time) []detection.Can
 }
 
 // TestTheHistorySplitOutlastsALearningPeriod pins what the split is for: a detector that learns
-// for ten days or two weeks can raise there, and nowhere else. It names two look-alikes as well:
+// for ten days or two weeks can raise there, and nowhere else. It names look-alikes as well:
 // telling those apart is the work of a real detector.
 func TestTheHistorySplitOutlastsALearningPeriod(t *testing.T) {
 	for _, learn := range []time.Duration{10 * 24 * time.Hour, 14 * 24 * time.Hour} {
@@ -73,6 +74,9 @@ func TestTheHistorySplitOutlastsALearningPeriod(t *testing.T) {
 				"history-new-beacon": 1, "history-new-at-night": 1, "history-server-new": 1,
 				"history-new-by-day": 1, "history-appliance-new": 1, "history-till-new": 1,
 				"history-team-tool": 3, "history-vendor-moved": 1, "history-server-upgrade": 1,
+				"history-server-rotation": 1, "history-camera-loader": 1, "history-server-shadow": 1,
+				"history-server-agent": 1, "history-server-backup": 1, "history-server-timer": 1,
+				"history-camera-replaced": 1,
 				"history-server-suite": 1, "history-server-two-services": 1, "history-server-beside": 1,
 				"history-server-within": 1, "history-camera-pair": 1,
 			}
@@ -116,7 +120,14 @@ func TestAPassDoesNotSpanANight(t *testing.T) {
 
 // TestNewDestinationsAreFound is the regression floor for the new-destination detector, on the
 // clearest attacks and the plainest ordinary clients.
+//
+// The last group of attacks looks like a machine's new service in one way each. An exception for
+// such services would lose at least one of them.
 func TestNewDestinationsAreFound(t *testing.T) {
+	likeAService := []string{
+		"history-server-rotation", "history-camera-loader", "history-server-shadow",
+		"history-server-timer", "history-camera-replaced",
+	}
 	for _, s := range RunSeeds(7, 5, Detectors, 500) {
 		if s.Detector != "destination.new_for_client" {
 			continue
@@ -127,6 +138,8 @@ func TestNewDestinationsAreFound(t *testing.T) {
 				t.Errorf("named %d of %d servers with a new destination", b.Named, b.Clients)
 			case (b.Name == "history-burst-weekend" || b.Name == "history-burst-server") && b.Named != b.Clients:
 				t.Errorf("named %d of %d machines with many new domains at once", b.Named, b.Clients)
+			case slices.Contains(likeAService, b.Name) && b.Named != b.Clients:
+				t.Errorf("%s: named %d of %d machines with a program that calls home", b.Name, b.Named, b.Clients)
 			case b.Name == "history-server-blocklists" && b.Subjects != b.Clients:
 				t.Errorf("%d findings for %d services with twenty domains", b.Subjects, b.Clients)
 			case b.Name == "history-server-beside" && b.Subjects < 2*b.Clients:
