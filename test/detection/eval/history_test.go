@@ -71,7 +71,8 @@ func TestTheHistorySplitOutlastsALearningPeriod(t *testing.T) {
 			}
 			want := map[string]int{
 				"history-new-beacon": 1, "history-new-at-night": 1, "history-server-new": 1,
-				"history-team-tool": 3, "history-vendor-moved": 1,
+				"history-new-by-day": 1, "history-appliance-new": 1,
+				"history-team-tool": 3, "history-vendor-moved": 1, "history-server-upgrade": 1,
 			}
 			if !reflect.DeepEqual(named, want) {
 				t.Errorf("learning for %s named %v, want %v", learn, named, want)

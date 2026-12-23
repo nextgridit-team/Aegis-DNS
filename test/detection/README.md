@@ -110,6 +110,11 @@ windows of a few hours are scored here too, and what they name among these clien
 | `history-rare-job` | a server's job that runs every two weeks and has a domain of its own |
 | `history-vendor-moved` | an agent whose schedule moves to a new domain |
 | `history-monday-rush` | four lookups a minute every Monday at nine, after an idle weekend |
+| `history-new-by-day` | attack: one new domain about every forty minutes, but only in working hours |
+| `history-appliance-new` | attack: an appliance that asks for two names every four hours takes up a third |
+| `history-late-night` | one night of work until one, with two new sites |
+| `history-server-upgrade` | a server fetches packages from a new domain twice, in twenty minutes each |
+| `history-time-zone` | a traveller whose working hours move by eight hours, with one new site |
 
 The rules of the challenge split apply. The clients ask for about sixteen names a working day, far
 less than real ones, so that two weeks fit into the size limit. The split therefore cannot say what
