@@ -20,8 +20,8 @@ There are four. Three of them form a ladder where authority only widens: `admin`
 | scope | may |
 |---|---|
 | `read` | list and get policies, approvals, tokens (admin only), feeds, queries, findings, stats, events; verify the audit chain; preview a policy |
-| `respond` | everything `read` can, plus create a **temporary** policy (`ttl` + `incident_id`) that expires on its own, and acknowledge or close a finding |
-| `admin` | everything `respond` can, plus permanent policy create/update/revert/delete, feeds, publish, token issue/revoke, and deciding an approval |
+| `respond` | everything `read` can, plus create a **temporary** policy (`ttl` + `incident_id`) that expires on its own, acknowledge or close a finding, and remove a mark on an expected finding |
+| `admin` | everything `respond` can, plus permanent policy create/update/revert/delete, feeds, publish, token issue/revoke, deciding an approval, and marking a finding as expected |
 | `evidence` | submit a batch of external records to `POST /api/v1/evidence` (or the `evidence.submit` MCP tool) — and nothing else |
 
 The `evidence` scope exists so a source outside this product — an EDR, a firewall, a WAF — can
@@ -36,6 +36,10 @@ with `403` and `"need":"admin"`; asking to delete a policy is refused the same w
 or closing a finding is `respond` and not `admin` because it is incident response on evidence the
 store already holds — the same class of act as the temporary block a `respond` credential can
 create, and weaker: it records a triage decision and cannot change any policy or configuration.
+
+Marking a finding as expected is `admin`, because it keeps a detector silent about a client for weeks; a
+leaked `respond` credential, or an agent misled by the names it reads, must not be able to do that.
+Removing a mark only brings behaviour back into view, so `respond` is enough.
 
 ## Bootstrap: the first credential
 

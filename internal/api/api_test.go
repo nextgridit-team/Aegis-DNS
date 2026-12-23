@@ -314,6 +314,20 @@ func (f *fixture) createDisposableWebhook(t *testing.T) string {
 	return hook.ID
 }
 
+// createDisposableFinding stores one open finding with a key of its own.
+func (f *fixture) createDisposableFinding(t *testing.T, client string) string {
+	t.Helper()
+	now := time.Now().UTC()
+	id := fmt.Sprintf("fnd_%d", now.UnixNano())
+	if _, err := f.store.CreateFinding(context.Background(), storage.FindingRow{
+		ID: id, Detector: "beacon.fixed_interval", DetectorVersion: "1", ClientID: client, Domain: id + ".example.com",
+		WindowSeconds: 300, FirstSeen: now, LastSeen: now, Occurrences: 1, Severity: "low", Confidence: "low",
+		Status: storage.FindingOpen, Coverage: storage.CoverageComplete}); err != nil {
+		t.Fatalf("disposable finding: %v", err)
+	}
+	return id
+}
+
 // policyBody is a valid authoring body.
 func policyBody(name string) map[string]any {
 	return map[string]any{
@@ -519,6 +533,18 @@ func (f *fixture) fixtureFor(t *testing.T, pattern, method string) routeFixture 
 		// credential, 404 for an unknown id) do not consume the transition.
 		return routeFixture{path: "/api/v1/findings/" + f.finding + "/status",
 			body: map[string]any{"status": "acknowledged"}, status: 200}
+	case "/api/v1/findings/{id}/expected":
+		return routeFixture{path: "/api/v1/findings/" + f.createDisposableFinding(t, "c-expected") + "/expected",
+			body: map[string]any{"note": "a known appliance"}, status: 201}
+	case "/api/v1/expected-findings":
+		return routeFixture{path: pattern, status: 200}
+	case "/api/v1/expected-findings/{id}":
+		m, err := f.app.Findings.MarkFindingExpected(f.adminCtx(), f.createDisposableFinding(t, "c-removed"),
+			app.FindingExpectation{Note: "a known appliance"})
+		if err != nil {
+			t.Fatalf("disposable mark: %v", err)
+		}
+		return routeFixture{path: "/api/v1/expected-findings/" + m.ID, status: 204}
 	case "/api/v1/events":
 		// follow=0 answers the retained backlog and closes: a test must not hold a stream
 		// open, and the live path is covered by the MCP/REST delivery tests.

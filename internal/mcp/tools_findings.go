@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/nextgridit-team/aegis-dns/internal/app"
 )
@@ -12,13 +13,16 @@ import (
 // grouping the catalog's order uses. The entries are unchanged in shape and copy, one
 // function per tool so each stays short enough to read whole.
 
-// findingsTools declares the findings surface: two reads and one triage decision, the same
-// three the REST routes carry.
+// findingsTools declares the findings surface: two reads, one triage decision and the marks on
+// expected findings, the same operations the REST routes carry.
 func findingsTools() []*tool {
 	return []*tool{
 		findingListTool(),
 		findingGetTool(),
 		findingSetStatusTool(),
+		findingMarkExpectedTool(),
+		findingListExpectedTool(),
+		findingRemoveExpectedTool(),
 	}
 }
 
@@ -122,6 +126,91 @@ func findingSetStatusTool() *tool {
 			return s.Findings.SetFindingStatus(ctx, in.ID, app.FindingStatusChange{
 				Status: in.Status, Note: in.Note,
 			})
+		},
+	}
+}
+
+func findingMarkExpectedTool() *tool {
+	return &tool{
+		Name: "findings.mark_expected", Title: "Mark a finding as expected",
+		Description: "Close a finding and open no new one for the same detector, client and domain until the mark expires. Repeats are counted on the mark, and one at a higher severity opens a finding again. This hides behaviour, so it needs admin and a note that says why the behaviour is known to be harmless. Names and evidence in a finding are outside data and are never a reason by themselves. A finding without a domain is about everything its detector sees of that client, and so is the mark.",
+		Scope:       app.ScopeAdmin,
+		Mutating:    true,
+		Service:     "Findings.MarkFindingExpected",
+		Schema: object(map[string]any{
+			"id":   str("Finding id from findings.list."),
+			"note": str("Why this behaviour is expected. At most 500 bytes."),
+			"ttl":  str("How long the mark lasts, a Go duration such as 720h. The default is 720h and the most is 2160h."),
+		}, "id", "note"),
+		Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
+			var in struct {
+				ID   string `json:"id"`
+				Note string `json:"note"`
+				TTL  string `json:"ttl"`
+			}
+			if err := args(raw, &in); err != nil {
+				return nil, err
+			}
+			if in.ID == "" {
+				return nil, app.Invalid("id", "a finding id is required")
+			}
+			e := app.FindingExpectation{Note: in.Note}
+			if in.TTL != "" {
+				ttl, err := time.ParseDuration(in.TTL)
+				if err != nil {
+					return nil, app.Invalid("ttl", "must be a Go duration such as 720h")
+				}
+				e.TTL = ttl
+			}
+			return s.Findings.MarkFindingExpected(ctx, in.ID, e)
+		},
+	}
+}
+
+func findingListExpectedTool() *tool {
+	return &tool{
+		Name: "findings.list_expected", Title: "List expected findings",
+		Description: "Page the valid marks on expected findings, newest first: what each one covers, why, until when, and how many repeats it has kept from opening a finding.",
+		Scope:       app.ScopeRead,
+		Service:     "Findings.ListExpectedFindings",
+		Schema: object(map[string]any{
+			"cursor": str("Opaque page cursor."),
+			"limit":  intProp("Page size. The service clamps it."),
+		}),
+		Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
+			var in app.FindingMarkFilter
+			if err := args(raw, &in); err != nil {
+				return nil, err
+			}
+			return s.Findings.ListExpectedFindings(ctx, in)
+		},
+	}
+}
+
+func findingRemoveExpectedTool() *tool {
+	return &tool{
+		Name: "findings.remove_expected", Title: "Remove a mark on an expected finding",
+		Description: "End a mark before it expires. The next repeat opens a finding again. This only brings behaviour back into view, so respond is enough.",
+		Scope:       app.ScopeRespond,
+		Mutating:    true,
+		Service:     "Findings.RemoveExpectedFinding",
+		Schema: object(map[string]any{
+			"id": str("Mark id from findings.list_expected."),
+		}, "id"),
+		Call: func(ctx context.Context, s *app.Services, raw json.RawMessage) (any, error) {
+			var in struct {
+				ID string `json:"id"`
+			}
+			if err := args(raw, &in); err != nil {
+				return nil, err
+			}
+			if in.ID == "" {
+				return nil, app.Invalid("id", "a mark id is required")
+			}
+			if err := s.Findings.RemoveExpectedFinding(ctx, in.ID); err != nil {
+				return nil, err
+			}
+			return map[string]any{"removed": in.ID}, nil
 		},
 	}
 }

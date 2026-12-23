@@ -96,7 +96,8 @@ func closeQuietFindings(ctx context.Context, tx *sql.Tx, before, at time.Time) e
 	return nil
 }
 
-// mergeFinding folds one proposal into the live finding with its key, or opens it.
+// mergeFinding folds one proposal into the live finding with its key, or opens it. With no live
+// finding, a proposal an operator marked as expected is counted on the mark instead.
 //
 // The time span grows and the severity never falls, so an operator who arrives late still sees
 // how bad it got. The evidence is the latest, and so is everything that describes it:
@@ -105,6 +106,9 @@ func closeQuietFindings(ctx context.Context, tx *sql.Tx, before, at time.Time) e
 func mergeFinding(ctx context.Context, tx *sql.Tx, r FindingRow, at time.Time) error {
 	live, err := liveFinding(ctx, tx, r)
 	if errors.Is(err, sql.ErrNoRows) {
+		if expected, err := countExpected(ctx, tx, r, at); err != nil || expected {
+			return err
+		}
 		r.Occurrences, r.Status, r.OpenedAt, r.ClosedAt, r.CloseReason = 1, FindingOpen, at, nil, ""
 		return insertFinding(ctx, tx, r)
 	}
