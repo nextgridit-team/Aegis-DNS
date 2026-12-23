@@ -24,8 +24,7 @@ func camera(rng *rand.Rand, start time.Time, span time.Duration) []query {
 
 // oneByOne asks for n new domains at even distances over a time.
 func oneByOne(rng *rand.Rand, from time.Time, over time.Duration, n int) []query {
-	list := ownDomains(rng, n)
-	return spread(rng, from, over, n, func(i int) query { return lookupAt(list[i], from) })
+	return oneAfterAnother(rng, ownDomains(rng, n), from, over)
 }
 
 func emitHistoryBurstCamera(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {

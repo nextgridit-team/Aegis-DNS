@@ -49,7 +49,7 @@ func (l *learner) Observe(batch []detection.Record, _ time.Time) []detection.Can
 }
 
 // TestTheHistorySplitOutlastsALearningPeriod pins what the split is for: a detector that learns
-// for ten days or two weeks can raise there, and nowhere else. It names two look-alikes as well:
+// for ten days or two weeks can raise there, and nowhere else. It names look-alikes as well:
 // telling those apart is the work of a real detector.
 func TestTheHistorySplitOutlastsALearningPeriod(t *testing.T) {
 	for _, learn := range []time.Duration{10 * 24 * time.Hour, 14 * 24 * time.Hour} {
@@ -73,6 +73,8 @@ func TestTheHistorySplitOutlastsALearningPeriod(t *testing.T) {
 				"history-new-beacon": 1, "history-new-at-night": 1, "history-server-new": 1,
 				"history-new-by-day": 1, "history-appliance-new": 1, "history-till-new": 1,
 				"history-team-tool": 3, "history-vendor-moved": 1, "history-server-upgrade": 1,
+				"history-server-rotation": 1, "history-camera-loader": 1, "history-server-shadow": 1,
+				"history-server-agent": 1, "history-server-backup": 1,
 			}
 			if !reflect.DeepEqual(named, want) {
 				t.Errorf("learning for %s named %v, want %v", learn, named, want)

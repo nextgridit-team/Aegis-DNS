@@ -100,6 +100,14 @@ var historyBehaviours = []behaviour{
 	{name: "history-burst-rounds", attack: true, emit: emitHistoryBurstRounds},
 	{name: "history-server-patch-day", attack: false, emit: emitHistoryServerPatchDay},
 	{name: "history-server-digests", attack: false, emit: emitHistoryServerDigests},
+	// Added before measuring what tells a new service from a program that calls home; see
+	// history_services.go.
+	{name: "history-server-rotation", attack: true, emit: emitHistoryServerRotation},
+	{name: "history-camera-loader", attack: true, emit: emitHistoryCameraLoader},
+	{name: "history-server-shadow", attack: true, emit: emitHistoryServerShadow},
+	{name: "history-server-agent", attack: false, emit: emitHistoryServerAgent},
+	{name: "history-camera-moved", attack: false, emit: emitHistoryCameraMoved},
+	{name: "history-server-backup", attack: false, emit: emitHistoryServerBackup},
 }
 
 // generateHistory builds the history clients, one for each behaviour unless they share names.
