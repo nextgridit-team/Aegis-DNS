@@ -214,8 +214,8 @@ func (d *Destination) lookup(r Record, domain string, raise func(Candidate)) {
 	if client.idleAt(hourOfDay(at), past.First) {
 		use.idle.mark(at / hourSeconds)
 	}
-	d.begin(id, recent, started{arrival{domain, past.First}, hash})
-	if c, ok := d.judge(r, domain, *client, *past, *use); ok && d.speaks(id, client, recent, hash, at, before) {
+	d.begin(recent, started{arrival{domain, past.First}, hash, at})
+	if c, ok := d.judge(r, domain, *client, *past, *use); ok && d.speaks(asker{id, client, recent}, hash, at, before) {
 		c.Evidence = append(c.Evidence, d.group(id, hash, at)...)
 		raise(c)
 	}

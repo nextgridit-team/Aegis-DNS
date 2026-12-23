@@ -28,40 +28,51 @@ const (
 	groupExamples = 10
 )
 
-// started is a new domain a client asks for: its hash, and the first lookup anybody made.
+// started is a new domain a client asks for: its hash, the first lookup anybody made, and this
+// client's last.
 type started struct {
 	arrival
 	hash string
+	last int64
 }
 
 // begin keeps a new domain with the others of its client, the earliest first.
-func (d *Destination) begin(id string, recent *lastHours, s started) {
-	if slices.ContainsFunc(recent.started, func(o started) bool { return o.hash == s.hash }) {
+func (d *Destination) begin(recent *lastHours, s started) {
+	if i := slices.IndexFunc(recent.started, func(o started) bool { return o.hash == s.hash }); i >= 0 {
+		recent.started[i].last = max(recent.started[i].last, s.last)
 		return
 	}
 	if len(recent.started) == groupKept {
-		lastAsked := func(o started) int64 {
-			use, _ := d.uses.peek(id + o.hash)
-			return use.last
+		stalest := 0
+		for i, o := range recent.started {
+			if o.last < recent.started[stalest].last {
+				stalest = i
+			}
 		}
-		oldest := slices.MinFunc(recent.started, func(a, b started) int { return cmp.Compare(lastAsked(a), lastAsked(b)) })
-		recent.started = slices.DeleteFunc(recent.started, func(o started) bool { return o.hash == oldest.hash })
+		recent.started = slices.Delete(recent.started, stalest, stalest+1)
 		d.crowded++
 	}
 	s.domain = strings.Clone(s.domain)
-	recent.started = append(recent.started, s)
-	slices.SortFunc(recent.started, func(a, b started) int {
+	i, _ := slices.BinarySearchFunc(recent.started, s, func(a, b started) int {
 		return cmp.Or(cmp.Compare(a.at, b.at), cmp.Compare(a.domain, b.domain))
 	})
+	recent.started = slices.Insert(recent.started, i, s)
+}
+
+// asker is a client with what is known of it: its key, its past and its last hours.
+type asker struct {
+	id     string
+	past   *clientPast
+	recent *lastHours
 }
 
 // speaks reports whether a domain that raises does so for itself. before is the client's
 // previous lookup of it.
-func (d *Destination) speaks(id string, client *clientPast, recent *lastHours, hash string, now, before int64) bool {
+func (d *Destination) speaks(by asker, hash string, now, before int64) bool {
 	var speaker *started
-	for i := range recent.started {
-		s := &recent.started[i]
-		if s.hash != hash && !d.raises(id, client, s, now, before) {
+	for i := range by.recent.started {
+		s := &by.recent.started[i]
+		if s.hash != hash && !d.raises(by, s, now, before) {
 			continue
 		}
 		if speaker == nil || s.at-speaker.at > groupSeconds {
@@ -77,13 +88,13 @@ func (d *Destination) speaks(id string, client *clientPast, recent *lastHours, h
 // raises reports whether another domain of the client raises too. One that is an hour short
 // counts while it keeps up with the domain in question: the two are asked for side by side, and
 // which of them comes first in the hour is chance.
-func (d *Destination) raises(id string, client *clientPast, s *started, now, before int64) bool {
+func (d *Destination) raises(by asker, s *started, now, before int64) bool {
 	past, known := d.known(s.hash)
-	use, used := d.uses.peek(id + s.hash)
+	use, used := d.uses.peek(by.id + s.hash)
 	if !known || !used || !d.isNew(&past, now) || now-use.last >= daySeconds {
 		return false
 	}
-	h := d.hours(client, &past, &use)
+	h := d.hours(by.past, &past, &use)
 	return h.reach(d.cfg.MinHours) || h.reach(d.cfg.MinHours-1) && use.last >= before-groupSeconds
 }
 
