@@ -213,7 +213,9 @@ func (e *MarkExpirer) Run(ctx context.Context, every time.Duration) {
 // announceClose publishes that an operator ended a finding. The audit entry is the record: a
 // delivery problem does not undo the close, and the listing shows it either way.
 func (s *findingService) announceClose(id string) {
-	_ = s.publishEvent(events.TypeFindingClosed, FindingClosedEvent{
+	if err := s.publishEvent(events.TypeFindingClosed, FindingClosedEvent{
 		ID: id, Reason: storage.CloseReasonOperator, Closed: s.now(),
-	})
+	}); err != nil {
+		_ = err
+	}
 }

@@ -51,8 +51,8 @@ type FindingMark struct {
 	LastRepeatAt *time.Time `json:"last_repeat_at,omitempty"`
 }
 
-const markColumns = `id, finding_id, detector, client_id, client_tag, domain, severity, note,
-       marked_at, expires_at, repeats, last_repeat_at`
+const selectMarks = `SELECT id, finding_id, detector, client_id, client_tag, domain, severity, note,
+       marked_at, expires_at, repeats, last_repeat_at FROM finding_marks `
 
 // MarkFindingExpected stores a mark for a finding's detector, client and domain, up to its
 // severity, and closes the finding when it is live. The id, note and times are the caller's. A
@@ -149,7 +149,7 @@ func wholeSecond(t time.Time) string { return formatTime(t.Truncate(time.Second)
 
 // markFor reads the mark with a finding's key.
 func markFor(ctx context.Context, tx *sql.Tx, f FindingRow) (FindingMark, error) {
-	return scanMark(tx.QueryRowContext(ctx, `SELECT `+markColumns+` FROM finding_marks
+	return scanMark(tx.QueryRowContext(ctx, selectMarks+`
 		WHERE client_id = ? AND detector = ? AND domain = ?`, f.ClientID, f.Detector, f.Domain))
 }
 
@@ -180,7 +180,7 @@ func countExpected(ctx context.Context, tx *sql.Tx, r FindingRow, at time.Time) 
 
 // ListFindingMarks pages the marks valid at a moment, newest first.
 func (s *Store) ListFindingMarks(ctx context.Context, at time.Time, cursor string, limit int) ([]FindingMark, error) {
-	q, args := `WHERE expires_at > ?`, []any{wholeSecond(at)}
+	q, args := selectMarks+`WHERE expires_at > ?`, []any{wholeSecond(at)}
 	if marked, id, ok := splitCursor(cursor); ok {
 		q += ` AND (marked_at < ? OR (marked_at = ? AND id < ?))`
 		args = append(args, marked, marked, id)
@@ -193,14 +193,14 @@ func FindingMarkCursor(m FindingMark) string { return Cursor(formatTime(m.Marked
 
 // ExpiredFindingMarks returns the marks that had expired at a moment, a page at most.
 func (s *Store) ExpiredFindingMarks(ctx context.Context, at time.Time) ([]FindingMark, error) {
-	return s.marks(ctx, `WHERE expires_at <= ? ORDER BY expires_at, id LIMIT ?`, wholeSecond(at), clampLimit(0))
+	return s.marks(ctx, selectMarks+`WHERE expires_at <= ? ORDER BY expires_at, id LIMIT ?`, wholeSecond(at), clampLimit(0))
 }
 
-func (s *Store) marks(ctx context.Context, where string, args ...any) ([]FindingMark, error) {
+func (s *Store) marks(ctx context.Context, query string, args ...any) ([]FindingMark, error) {
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+markColumns+` FROM finding_marks `+where, args...)
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("storage: list finding marks: %w", err)
 	}
