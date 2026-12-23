@@ -4,12 +4,13 @@
 // The corpus is a deterministic function of one seed: the same seed produces
 // byte-identical records, so a detector's score is reproducible and a threshold
 // change that moves a score is the change, not the corpus. The generator emits
-// one client per behaviour instance — six attack behaviours (tunnelling,
+// one client per behaviour instance — seven attack behaviours (tunnelling,
 // DGA-like random names, fixed-interval beaconing, abnormal query frequency,
-// subdomain breadth, and new-destination bursts) and eight benign look-alikes
-// (CDN and cloud names, telemetry, software updates, mail authentication and
-// blocklist lookups, reverse DNS, service discovery, internationalized names,
-// and plain browsing) — because the interesting question for a detector is not
+// subdomain breadth, new-destination bursts, and retries against a blocked
+// name) and nine benign look-alikes (CDN and cloud names, telemetry, software
+// updates, mail authentication and blocklist lookups, reverse DNS, service
+// discovery, internationalized names, plain browsing, and an ad page behind a
+// block list) — because the interesting question for a detector is not
 // whether it fires on obvious traffic but whether it can tell the attack shape
 // from the benign shape that shares it.
 //
@@ -66,6 +67,10 @@ var behaviours = []behaviour{
 	{name: "discovery", attack: false, emit: emitDiscovery},
 	{name: "idn", attack: false, emit: emitIDN},
 	{name: "browsing", attack: false, emit: emitBrowsing},
+	// A blocked name kept alive by retries, and the ad page behind a block list
+	// that shares its shape; see corpus_blocked.go.
+	{name: "blockedretry", attack: true, emit: emitBlockedRetry},
+	{name: "adblocked", attack: false, emit: emitAdBlocked},
 }
 
 // instancesPerBehaviour is how many clients each behaviour gets. The last

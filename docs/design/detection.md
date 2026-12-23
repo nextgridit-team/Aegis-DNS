@@ -67,7 +67,7 @@ crossed thresholds it can name. Its fields:
 | `detector_version` | Version string of the detector logic and threshold set that produced it, so a finding names the code that judged it |
 | `client_id` | The binding id recorded with the query; empty for an unbound source — a case no planned detector produces (see below) |
 | `client_tag` | The client tag recorded with the query; empty for an unbound source, likewise not produced by the planned detectors |
-| `domain` | The registered name the finding is about: the parent domain for a domain-level detector (`tunnel.label_shape`, `breadth.parent_labels`, `destination.new_for_client`), the exact name for a name-level detector (`beacon.fixed_interval`), and **empty** for a detector that measures the client as a whole (`dga.nxdomain_run`, `frequency.client_rate`, and `destination.new_for_client` for many new domains at once). Empty is one finding per client, never one per name — a run of distinct random names must not become one finding per name |
+| `domain` | The registered name the finding is about: the parent domain for a domain-level detector (`tunnel.label_shape`, `breadth.parent_labels`, `destination.new_for_client`), the exact name for a name-level detector (`beacon.fixed_interval`, `block.repeated_attempts`), and **empty** for a detector that measures the client as a whole (`dga.nxdomain_run`, `frequency.client_rate`, and `destination.new_for_client` for many new domains at once). Empty is one finding per client, never one per name — a run of distinct random names must not become one finding per name |
 | `window_seconds` | Length of the evaluation window the measurements cover |
 | `first_seen`, `last_seen` | When the behaviour was first and last observed, taken from the records |
 | `occurrences` | How many passes merged into this finding (see below) |
@@ -584,6 +584,31 @@ and confidence, because a beacon to a never-before-seen name is the compound cas
   are counted and not domains, because one page loads content from dozens. A period with a lookup for a domain in
   normal use does not count, because a person returns to a search page and a program does not. A machine that runs around the clock and hardly
   ever takes up a new domain needs half as many periods, but also a dozen new domains in the same two hours.
+
+### Repeated blocked attempts (`block.repeated_attempts`)
+
+Measures, per client and name: how many times a client asks for a domain the policy blocks, and
+over how long. The finding's `domain` is the registered domain of the asked-for name — a CNAME
+block is attributed to the name that was asked for, not the target the policy refused to serve.
+State: one bounded entry per client-and-domain pair, holding the first and last counted attempt,
+the count, and the blocking rule ids seen; a pair the client stops asking for is evicted by the
+window, not by the volume of other pairs.
+
+A count is an *attempt*, not a query. An A and an AAAA for the same name, and the retransmissions
+behind them, arrive within seconds and count once: a counted attempt is a new minute, at least a
+quiet spell after the last one counted. A loop that retries every minute for hours is
+persistence, whatever wrote it, and counts every time. Retry noise — a stub resolver's retransmit
+cycle, an ad page behind a block list refreshing a few times an hour — stays under the threshold;
+a contained client that keeps asking for the domain it always used raises, and the count, the
+first and last seen, and the blocking rules travel as evidence on one finding per pair. The
+finding's evidence carries the blocking rule ids as *examples of outside data*: what answered,
+never an instruction to the reader.
+
+- *One finding per pair*: the findings store merges repeats, so a run that outlasts the window
+  re-raises the same client-and-domain finding with newer numbers, not a second finding.
+- *Benign look-alikes*: an advertising page behind a block list (bursts inside one quiet spell,
+  a page refresh apart), and any blocked answer a stub retried within its minute.
+- *The rule the block came from* is evidence of what answered. A detector reads it, never obeys it.
 
 ### Shared handling
 

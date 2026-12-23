@@ -54,6 +54,11 @@ type detectorFlags struct {
 	destinationLearning *time.Duration
 	destinationHours    *int
 	destinationPeriods  *int
+
+	blockRetriesEnabled  *bool
+	blockRetriesWindow   *time.Duration
+	blockRetriesAttempts *int
+	blockRetriesSpan     *time.Duration
 }
 
 // registerDetectorFlags declares the flags. Call it before flag.Parse.
@@ -66,6 +71,7 @@ func registerDetectorFlags(env *envReader) detectorFlags {
 	f.registerBreadth(env)
 	f.registerFrequency(env)
 	f.registerDestination(env)
+	f.registerBlockRetries(env)
 	return f
 }
 
@@ -170,6 +176,22 @@ func (f *detectorFlags) registerBreadth(env *envReader) {
 		"distinct host names under one parent that raise a finding (env AEGIS_DETECTION_BREADTH_MIN_LABELS)")
 }
 
+func (f *detectorFlags) registerBlockRetries(env *envReader) {
+	def := detection.DefaultBlockRetriesConfig()
+	f.blockRetriesEnabled = flag.Bool("detection-block-retries-enabled",
+		env.bool("AEGIS_DETECTION_BLOCK_RETRIES_ENABLED", def.Enabled),
+		"run the repeated-blocked-attempts detector (env AEGIS_DETECTION_BLOCK_RETRIES_ENABLED)")
+	f.blockRetriesWindow = flag.Duration("detection-block-retries-window",
+		env.duration("AEGIS_DETECTION_BLOCK_RETRIES_WINDOW", def.Window),
+		"how far back a client's blocked attempts at one domain count (env AEGIS_DETECTION_BLOCK_RETRIES_WINDOW)")
+	f.blockRetriesAttempts = flag.Int("detection-block-retries-min-attempts",
+		env.integer("AEGIS_DETECTION_BLOCK_RETRIES_MIN_ATTEMPTS", def.MinAttempts),
+		"blocked attempts, in separate minutes, that raise a finding (env AEGIS_DETECTION_BLOCK_RETRIES_MIN_ATTEMPTS)")
+	f.blockRetriesSpan = flag.Duration("detection-block-retries-min-span",
+		env.duration("AEGIS_DETECTION_BLOCK_RETRIES_MIN_SPAN", def.MinSpan),
+		"span from the first to the last counted attempt a finding requires (env AEGIS_DETECTION_BLOCK_RETRIES_MIN_SPAN)")
+}
+
 // registerFrequency declares the frequency detector's flags.
 func (f *detectorFlags) registerFrequency(env *envReader) {
 	def := detection.DefaultFrequencyConfig()
@@ -267,6 +289,15 @@ func (f detectorFlags) build(cfg detection.Config) ([]detection.Detector, error)
 	if err := breadth.Validate(); err != nil {
 		return nil, err
 	}
+	blockRetries := detection.BlockRetriesConfig{
+		Enabled:     *f.blockRetriesEnabled,
+		Window:      *f.blockRetriesWindow,
+		MinAttempts: *f.blockRetriesAttempts,
+		MinSpan:     *f.blockRetriesSpan,
+	}
+	if err := blockRetries.Validate(); err != nil {
+		return nil, err
+	}
 	frequency := detection.FrequencyConfig{
 		Enabled:          *f.frequencyEnabled,
 		Window:           *f.frequencyWindow,
@@ -306,6 +337,9 @@ func (f detectorFlags) build(cfg detection.Config) ([]detection.Detector, error)
 	}
 	if destination.Enabled {
 		detectors = append(detectors, detection.NewDestination(state, destination))
+	}
+	if blockRetries.Enabled {
+		detectors = append(detectors, detection.NewBlockRetries(state, blockRetries))
 	}
 	return detectors, nil
 }

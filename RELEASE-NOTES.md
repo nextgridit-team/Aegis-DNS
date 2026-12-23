@@ -40,6 +40,27 @@ $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.imag
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
 
+<<<<<<< HEAD
+## 2026-12-23 — blocked names that keep being asked for (this tree; in no published image)
+
+**Before:** a query the policy blocked was recorded, but no detector read it: every one of them
+watched allowed traffic only. A client that kept asking for a blocked name, minutes apart, for
+hours — malware retrying its dead channel, or a contained machine that never gave up its mail
+domain — raised nothing.
+
+**Now:** `block.repeated_attempts` raises one finding per client and registered domain when six
+counted attempts span half an hour or more inside a day. A count is an attempt, not a query: an
+A and an AAAA and the retransmissions behind them, inside one quiet spell, count once, so a stub
+resolver's retry cycle and an ad page behind a block list stay under the threshold. The finding
+carries the count, the first and last seen, and the rule ids of everything that blocked the name
+as evidence. A CNAME block is attributed to the name that was asked for. Over the 40-seed
+corpus it names every attack client of its behaviour on the tuning and held-out splits with no
+false positives; on the challenge split it also names the client that retries a refused name
+every two minutes, which is that split's judgement of the look-alike, not a tuning failure.
+`docs/runbooks/detection.md` says what this names wrongly.
+
+**What you must do:** nothing.
+=======
 ## 2026-12-22 — subdomain breadth: a routine sweep is reported once (this tree; in no published image)
 
 **Before:** an inventory or audit tool that asks for the same hosts every night or week was named again and again: always
@@ -55,6 +76,7 @@ names and names that do not exist always count. `docs/runbooks/detection.md` say
 **Before:** a client sending at ten times its usual query rate, or several a minute around the clock, raised nothing.
 
 **Now:** `frequency.client_rate` is registered and on by default. It raises when a client's recent per-minute rate is far from its own baseline — the baseline is that client's previous hour, reduced to a median and a median deviation, so one burst neither poisons it nor hides in it — or, at medium severity, when the rate is high enough on its own, which is how a client busy since before the detector started watching is found. A wake burst — a hundred queries in the first minute after login — does not raise, because it is wide, not deep. Eight `-detection-frequency-*` flags tune it or switch it off. It blocks nothing; its candidates are stored as findings like every other detector's. `docs/runbooks/detection.md` says what ordinary traffic it can still name, and what it cannot see: a tunnel throttled below the floor, or a rate that rises slowly enough that each window is only a little above the fifty before it.
+>>>>>>> origin/main
 
 ## 2026-12-22 — findings can be marked as expected (this tree; in no published image)
 

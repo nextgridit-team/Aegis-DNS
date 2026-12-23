@@ -121,6 +121,10 @@ var historyBehaviours = []behaviour{
 	// Added after that rule was settled.
 	{name: "history-inventory-parts", attack: false, emit: emitHistoryInventoryParts},
 	{name: "history-walk-within", attack: true, emit: emitHistoryWalkWithin},
+	// Last, because one rng stream serves the whole history split: a behaviour added
+	// before another shifts its draws. Added before the detector that counts retries
+	// against a block; see corpus_blocked.go.
+	{name: "history-contained-retry", attack: true, emit: emitHistoryContainedRetry},
 }
 
 // generateHistory builds the history clients, one for each behaviour unless they share names.

@@ -20,5 +20,6 @@ func Detectors() []detection.Detector {
 		detection.NewBreadth(state, detection.DefaultBreadthConfig()),
 		detection.NewFrequency(state, detection.DefaultFrequencyConfig()),
 		detection.NewDestination(state, detection.DefaultDestinationConfig()),
+		detection.NewBlockRetries(state, detection.DefaultBlockRetriesConfig()),
 	}
 }

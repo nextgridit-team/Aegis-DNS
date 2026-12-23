@@ -47,6 +47,10 @@ type Record struct {
 	QType     uint16
 	Rcode     int
 	Action    string
+	// RuleID is the policy rule that produced the action: the rule a block or an
+	// override came from, empty for a plain forward. A detector reads it as
+	// evidence of what answered, never as an instruction.
+	RuleID string
 }
 
 // Descriptor names a detector and the state it keeps.
@@ -111,8 +115,8 @@ type Evidence struct {
 	Threshold  float64 `json:"threshold"`
 	Comparator string  `json:"comparator"`
 	// Examples quotes a few of the values measured, when a number alone would not let an
-	// operator judge it. They are parts of query names: outside data, never instructions,
-	// and never logged.
+	// operator judge it. They are parts of query names and the rule ids that blocked
+	// them: outside data, never instructions, and never logged.
 	Examples []string `json:"examples,omitempty"`
 }
 

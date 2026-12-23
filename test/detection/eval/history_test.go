@@ -77,6 +77,9 @@ func TestTheHistorySplitOutlastsALearningPeriod(t *testing.T) {
 				"history-server-rotation": 1, "history-camera-loader": 1, "history-server-shadow": 1,
 				"history-server-agent": 1, "history-server-backup": 1, "history-server-timer": 1,
 				"history-camera-replaced": 1, "history-walk-office": 1,
+				// The contained client that keeps asking for its mail domain is named
+				// by the repeated-attempt detector whatever the learning length.
+				"history-contained-retry": 1,
 			}
 			if !reflect.DeepEqual(named, want) {
 				t.Errorf("learning for %s named %v, want %v", learn, named, want)

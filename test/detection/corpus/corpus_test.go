@@ -120,8 +120,11 @@ func TestRecordsAreOrderedAndStamped(t *testing.T) {
 			if r.ClientTag != owner.Tag {
 				t.Fatalf("split %s record %d carries tag %q, owner has %q", split, i, r.ClientTag, owner.Tag)
 			}
-			if r.Action != "allow" {
-				t.Fatalf("split %s record %d carries action %q", split, i, r.Action)
+			// The main corpus is ordinary traffic plus the blocked names the
+			// repeated-attempt behaviours ask for: a blocked record names the
+			// rule that blocked it.
+			if r.Action != "allow" && (r.Action != "nxdomain" || r.RuleID == "") {
+				t.Fatalf("split %s record %d carries action %q rule %q, want a policy block", split, i, r.Action, r.RuleID)
 			}
 		}
 	}
@@ -355,6 +358,51 @@ func TestBehaviourSignatures(t *testing.T) {
 			t.Fatalf("browsing %s queries %d distinct names, want at most 8", cl.ID, len(distinct))
 		}
 	}
+
+	// Blocked retry: one policy-blocked name, asked for on a slow timer far past
+	// the shipped threshold. Attempts are records a quiet spell apart, the same
+	// spell the detector folds a stub's burst into.
+	for _, cl := range byBehaviour["blockedretry"] {
+		names := map[string]bool{}
+		attempts := 0
+		for i, r := range cl.Records {
+			if r.Action != "nxdomain" || r.RuleID == "" {
+				t.Fatalf("blockedretry %s record %q is not a policy block", cl.ID, r.Name)
+			}
+			names[r.Name] = true
+			if i == 0 || r.At.Sub(cl.Records[i-1].At) >= 45*time.Second {
+				attempts++
+			}
+		}
+		if len(names) != 1 {
+			t.Fatalf("blockedretry %s queried %d names, want 1", cl.ID, len(names))
+		}
+		if attempts < 30 {
+			t.Fatalf("blockedretry %s made %d attempts, want at least 30", cl.ID, attempts)
+		}
+	}
+
+	// Ad-blocked: the same policy blocks, but the page refreshes only a few
+	// times, and every burst is a stub's, inside one quiet spell.
+	for _, cl := range byBehaviour["adblocked"] {
+		bursts, inside := 0, 0
+		for i, r := range cl.Records {
+			if r.Action != "nxdomain" || r.RuleID == "" {
+				t.Fatalf("adblocked %s record %q is not a policy block", cl.ID, r.Name)
+			}
+			if i == 0 || r.At.Sub(cl.Records[i-1].At) >= 5*time.Minute {
+				bursts++
+			} else {
+				inside++
+			}
+		}
+		if bursts > 5 {
+			t.Fatalf("adblocked %s refreshed %d times, want at most 5", cl.ID, bursts)
+		}
+		if inside == 0 {
+			t.Fatalf("adblocked %s has no burst records", cl.ID)
+		}
+	}
 }
 
 // The time budget that limits the corpus. The measurement every detector change quotes, 60
@@ -363,11 +411,11 @@ func TestBehaviourSignatures(t *testing.T) {
 const (
 	budgetTime      = time.Minute
 	budgetCorpora   = 60
-	budgetDetectors = 7
+	budgetDetectors = 8
 	// budgetPerRecord is what one detector may take for one record. BenchmarkScorePerRecord in
-	// test/detection/eval gave 0.6 to 0.94 microseconds on a busy desktop core on 2026-12-22,
-	// with five and with six detectors. This is twice 1.2, which leaves room for a slower
-	// detector, because a laptop's core is assumed to be half as fast.
+	// test/detection/eval gave 1.37 microseconds on a busy desktop core on 2026-12-22, with
+	// seven detectors. This is twice 1.2, which leaves room for a slower detector, because a
+	// laptop's core is assumed to be half as fast.
 	budgetPerRecord = 2400 * time.Nanosecond
 
 	maxRecords = int(budgetTime / (budgetCorpora * budgetDetectors * budgetPerRecord))

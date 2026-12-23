@@ -259,6 +259,7 @@ func toRecord(row storage.QueryRow) Record {
 		QType:     row.QType,
 		Rcode:     row.Rcode,
 		Action:    row.Action,
+		RuleID:    row.RuleID,
 	}
 }
 
