@@ -11,6 +11,10 @@ package detection
 // A period in which the client also asked for a domain it knows does not count. A person who
 // reads for an hour goes back to a search page between two sites; a program does not. While the
 // detector learns no domain is new, so each one makes its own period usual and none counts.
+//
+// For a machine that runs around the clock and hardly ever takes up a new domain, half as many
+// periods are enough, when it also brings in many domains. An upgrade or an installation there
+// brings in a handful, or all of them at once.
 
 import (
 	"math/bits"
@@ -30,46 +34,98 @@ const (
 
 	// burstRatio is how many times its usual busiest span a client must reach.
 	burstRatio = 3
+	// burstMachine divides the periods a steady machine must reach, and burstDomains is how
+	// many domains it must bring in as well, inside the span.
+	burstMachine = 2
+	burstDomains = 12
 	// burstExamples is how many domains a finding quotes.
 	burstExamples = 3
 )
 
 // lastHours is what is kept of a client's last two hours in memory only. The replay after a
-// restart brings the periods back, but not the examples.
+// restart brings it back.
 type lastHours struct {
-	usual    recentMask // the periods with a lookup for a domain that was not new
-	examples []string   // the last domains it brought in, newest first
+	usual recentMask // the periods with a lookup for a domain that was not new
+	fresh []arrival  // the last burstDomains domains it brought in, newest first
+}
+
+// arrival is a domain nobody asked for before and its first lookup, in Unix seconds.
+type arrival struct {
+	domain string
+	at     int64
+}
+
+// arrived notes a new domain. During the replay a domain is known already and only its first
+// lookup says that it was new then, so the same one can come twice in that second.
+func (l *lastHours) arrived(domain string, at int64) {
+	if slices.ContainsFunc(l.fresh, func(a arrival) bool { return a.domain == domain }) {
+		return
+	}
+	if len(l.fresh) == burstDomains {
+		l.fresh = l.fresh[:burstDomains-1]
+	}
+	l.fresh = slices.Insert(l.fresh, 0, arrival{domain: strings.Clone(domain), at: at})
+}
+
+// within is how many domains arrived after a moment, up to burstDomains.
+func (l *lastHours) within(after int64) (n int) {
+	for _, a := range l.fresh {
+		if a.at > after {
+			n++
+		}
+	}
+	return n
+}
+
+// examples returns the last few domains.
+func (l *lastHours) examples() (out []string) {
+	for _, a := range l.fresh[:min(len(l.fresh), burstExamples)] {
+		out = append(out, a.domain)
+	}
+	return out
 }
 
 // burst counts a domain nobody asked for before, and judges the client by it.
-func (d *Destination) burst(r Record, domain string, recent *lastHours, client *clientPast) (Candidate, bool) {
+func (d *Destination) burst(r Record, recent *lastHours, client *clientPast) (Candidate, bool) {
 	at := r.At.Unix()
-	if len(recent.examples) == burstExamples {
-		recent.examples = slices.Delete(recent.examples, burstExamples-1, burstExamples)
-	}
-	recent.examples = slices.Insert(recent.examples, 0, strings.Clone(domain))
-
 	client.countPeriods(at)
 	now := at / periodSeconds
 	alone := recentMask{Last: now, Bits: client.Fresh.until(now) &^ recent.usual.until(now)}
 	periods, usual := bits.OnesCount32(alone.Bits), client.usualPeriods(at)
-	if periods < d.cfg.MinPeriods || periods < burstRatio*usual || !d.knows(client, at) {
+	needed, why := d.periodsNeeded(client, recent, at)
+	if periods < needed || periods < burstRatio*usual || !d.knows(client, at) {
 		return Candidate{}, false
 	}
 	// A client restored from rows of version 1 has a past, but its periods were not counted.
 	if at-client.Counted < int64(d.cfg.Learning/time.Second) {
 		return Candidate{}, false
 	}
-	return Candidate{
+	c := Candidate{
 		ClientID: r.ClientID, ClientTag: r.ClientTag,
 		WindowSeconds: int(burstSpan / time.Second),
 		FirstSeen:     alone.oldest(periodSeconds), LastSeen: r.At,
 		Severity: "low", Confidence: "low",
 		Evidence: []Evidence{
-			{Metric: "new_domain_periods", Value: float64(periods), Threshold: float64(d.cfg.MinPeriods), Comparator: ">=", Examples: slices.Clone(recent.examples)},
+			{Metric: "new_domain_periods", Value: float64(periods), Threshold: float64(needed), Comparator: ">=", Examples: recent.examples()},
 			{Metric: "times_usual", Value: float64(periods) / float64(max(usual, 1)), Threshold: burstRatio, Comparator: ">="},
 		},
-	}, true
+	}
+	c.Evidence = append(c.Evidence, why...)
+	return c, true
+}
+
+// periodsNeeded is how many periods raise for a client, with the evidence when that is fewer
+// than for others.
+func (d *Destination) periodsNeeded(c *clientPast, recent *lastHours, at int64) (int, []Evidence) {
+	began := at - spanSeconds
+	domains := recent.within(began)
+	if domains < burstDomains || !c.steady(began) {
+		return d.cfg.MinPeriods, nil
+	}
+	return max(d.cfg.MinPeriods/burstMachine, 2), []Evidence{
+		{Metric: "new_domains", Value: float64(domains), Threshold: burstDomains, Comparator: ">="},
+		c.before(began),
+	}
 }
 
 // countPeriods marks the period of a new domain and keeps the day's highest count of two hours.

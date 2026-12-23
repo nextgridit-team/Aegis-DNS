@@ -203,6 +203,17 @@ func (c *clientPast) broughtBefore(at int64) (n int) {
 	return n
 }
 
+// steady reports whether the client, before a moment's day, ran around the clock and hardly ever
+// took up a new domain: a server, an appliance.
+func (c *clientPast) steady(at int64) bool {
+	return c.broughtBefore(at) <= destinationSteady && c.longestPause(at) < destinationPause
+}
+
+// before is the evidence that a client hardly ever takes up new domains.
+func (c *clientPast) before(at int64) Evidence {
+	return Evidence{Metric: "new_domains_before", Value: float64(c.broughtBefore(at)), Threshold: destinationSteady, Comparator: "<="}
+}
+
 // idleAt reports whether the client was hardly ever active around an hour of the day, judged by
 // the days before the new domain appeared, so that the domain's own lookups do not count. The
 // hours beside it count too: a client that asks every two hours is not idle in between.
