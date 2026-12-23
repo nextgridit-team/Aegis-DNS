@@ -191,6 +191,11 @@ Detection is a `aegisd` setting too, and its pass runs beside the retention swee
 the queries retention keeps. `docs/runbooks/detection.md` covers the bounds, the durable
 cursor, what a restart replays, and what the `detection` status section reports.
 
+The evidence intake is a `aegisd` surface on the same management plane: `POST /api/v1/evidence`
+and the `evidence.submit` MCP tool take batches of records from an EDR, a firewall or a WAF
+behind a fourth `evidence` scope that implies nothing. `docs/runbooks/evidence.md` covers the
+record contract, the verdicts, the bounds, and what the intake does not promise.
+
 `make compose-smoke` runs the scripted acceptance transcript when that script is present in the
 tree you have. In a public checkout it is not, so the target prints the manual path and exits
 non-zero (2) rather than reporting success for work it did not do: bring up the stack with the

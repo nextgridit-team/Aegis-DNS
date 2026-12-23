@@ -45,12 +45,18 @@ const (
 	ScopeRespond Scope = "respond"
 	// ScopeAdmin permits every mutating method and credential management.
 	ScopeAdmin Scope = "admin"
+	// ScopeEvidence permits exactly the external-evidence intake. It sits outside the
+	// authority ladder rather than inside it: it implies nothing — not even read — because
+	// a submitter of events must be able to feed without learning what anyone queried.
+	// Only admin implies it, because admin is every mutating surface; a feeder credential
+	// holds evidence alone.
+	ScopeEvidence Scope = "evidence"
 )
 
 // Valid reports whether s is a documented scope.
 func (s Scope) Valid() bool {
 	switch s {
-	case ScopeRead, ScopeRespond, ScopeAdmin:
+	case ScopeRead, ScopeRespond, ScopeAdmin, ScopeEvidence:
 		return true
 	}
 	return false
@@ -60,13 +66,13 @@ func (s Scope) Valid() bool {
 func ParseScope(s string) (Scope, error) {
 	sc := Scope(strings.ToLower(strings.TrimSpace(s)))
 	if !sc.Valid() {
-		return "", &Error{Code: CodeInvalid, Detail: fmt.Sprintf("unknown scope %q; expected read, respond or admin", s)}
+		return "", &Error{Code: CodeInvalid, Detail: fmt.Sprintf("unknown scope %q; expected read, respond, admin or evidence", s)}
 	}
 	return sc, nil
 }
 
 // ParseScopes maps a list of wire values, de-duplicated and in canonical order
-// (read, respond, admin).
+// (read, respond, admin, evidence).
 func ParseScopes(values []string) ([]Scope, error) {
 	seen := map[Scope]bool{}
 	for _, v := range values {
@@ -85,20 +91,23 @@ func ParseScopes(values []string) ([]Scope, error) {
 	return CanonicalScopes(seen), nil
 }
 
-// CanonicalScopes returns the scopes in the fixed order read, respond, admin. Authority only
-// widens: admin implies respond and read (ADR-0006), and respond implies read, because the
-// scope matrix lets a respond credential inspect the policies and queries it may act on.
-// Narrowing never happens here.
+// CanonicalScopes returns the scopes in the fixed order read, respond, admin, evidence.
+// Authority only widens: admin implies respond and read (ADR-0006), and respond implies
+// read, because the scope matrix lets a respond credential inspect the policies and
+// queries it may act on. Evidence is not a rung of that ladder: it implies nothing and is
+// implied only by admin, because admin is every mutating surface. Narrowing never
+// happens here.
 func CanonicalScopes(set map[Scope]bool) []Scope {
 	if set[ScopeAdmin] {
 		set[ScopeRead] = true
 		set[ScopeRespond] = true
+		set[ScopeEvidence] = true
 	}
 	if set[ScopeRespond] {
 		set[ScopeRead] = true
 	}
-	out := make([]Scope, 0, 3)
-	for _, s := range []Scope{ScopeRead, ScopeRespond, ScopeAdmin} {
+	out := make([]Scope, 0, 4)
+	for _, s := range []Scope{ScopeRead, ScopeRespond, ScopeAdmin, ScopeEvidence} {
 		if set[s] {
 			out = append(out, s)
 		}

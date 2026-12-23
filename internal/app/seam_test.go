@@ -46,6 +46,8 @@ var storageNamesInServiceLayer = []string{
 	"ClientActivity",
 	"Cursor",
 	"DomainClientsFilter",
+	"EvidenceEntityRow",
+	"EvidenceRow",
 	"ErrFeedNameTaken",
 	"ErrFindingClosed",
 	"ErrNoAuditEntry",

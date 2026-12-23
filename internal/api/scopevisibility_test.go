@@ -50,7 +50,7 @@ func newClientsFixture(t *testing.T, bindings []config.ClientBinding) *fixture {
 	svcs, err := app.New(app.Deps{
 		Feeds: store, Policies: store, Audit: store, Queries: store,
 		Tokens: store, System: store, Publisher: comp, Auth: manager,
-		Idempotency: store, Approvals: store, Webhooks: store,
+		Idempotency: store, Approvals: store, Webhooks: store, Evidence: store,
 		ApprovalTTL: time.Hour, Clients: clients,
 		Syncer: ingest.NewSyncer(store, ingest.NewFetcher("0.1.0"), adapters, now),
 		Bus:    bus, Now: now, CompilerVersion: "0.1.0",

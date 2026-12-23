@@ -56,6 +56,8 @@ three the REST API uses, with the same ladder: `admin` implies `respond` implies
   expires on its own — and the triage decision: `findings.set_status` acknowledges or closes
   a finding;
 - `admin` adds management: feeds, publishing, approvals, credentials, webhook subscriptions.
+- `evidence` carries exactly one tool — `evidence.submit`, the batch intake from an EDR,
+  firewall or WAF — and implies nothing, not even read; only admin widens into it.
 
 A call outside the session's scopes is refused with the scope it needs, on both faces alike.
 
