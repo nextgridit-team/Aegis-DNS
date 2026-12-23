@@ -15,6 +15,8 @@ package detection
 //     history says. This is medium severity, and it is what names the client that has been
 //     busy since before the detector started.
 //
+// Neither comes out at an hour at which the client is usually as busy; see frequency_hours.go.
+//
 // Three guards keep ordinary traffic quiet. The recent rate must clear an absolute floor,
 // because a quiet client can triple nothing into nothing worth naming. At least a
 // configured number of the window's minutes must each carry half the floor's pace,
@@ -35,7 +37,7 @@ import (
 
 const (
 	frequencyName    = "frequency.client_rate"
-	frequencyVersion = "1"
+	frequencyVersion = "2"
 
 	// maxFrequencyWindowMinutes and maxFrequencyHistoryMinutes bound the ring a client's
 	// state can ask for, and with it the stack the measurement sorts on.
@@ -126,6 +128,9 @@ type Frequency struct {
 	historyMinutes int
 	busyPerMinute  int // queries a minute must carry to count as active
 	clients        *Bounded[clientRate]
+	hours          *Bounded[clientHours] // by a hash of the client: when it was busy
+	hour           int64                 // the hour old entries were last dropped in
+	unsaved        map[string]bool       // memory keys changed since the last commit
 }
 
 // clientRate is one client's per-minute query counts over the ring, plus the minute
@@ -145,6 +150,7 @@ type rateMeasure struct {
 	mad       float64 // median absolute deviation of that baseline
 	changed   bool
 	sustained bool
+	earlier   earlier // the same hours on earlier days
 }
 
 // NewFrequency builds the detector with its state bounded by the factory's client cap.
@@ -152,14 +158,18 @@ type rateMeasure struct {
 func NewFrequency(f StateFactory, cfg FrequencyConfig) *Frequency {
 	window := int(cfg.Window / time.Minute)
 	history := int(cfg.History / time.Minute)
-	return &Frequency{
+	d := &Frequency{
 		cfg:            cfg,
 		minutes:        window + history + 1, // the in-progress minute needs a bucket of its own
 		windowMinutes:  window,
 		historyMinutes: history,
 		busyPerMinute:  int(math.Ceil(cfg.FloorRate / 2)),
 		clients:        f.Clients[clientRate]("client_rates"),
+		hours:          f.Clients[clientHours]("usual_hours"),
+		unsaved:        map[string]bool{},
 	}
+	d.hours.onEvict = func(key string, _ clientHours) { d.unsaved[usualKey+key] = true }
+	return d
 }
 
 // Describe names the detector and its window: the warm-up replay reads back far enough
@@ -168,9 +178,9 @@ func (d *Frequency) Describe() Descriptor {
 	return Descriptor{Name: frequencyName, Version: frequencyVersion, Window: d.cfg.Window + d.cfg.History + time.Minute}
 }
 
-// Structures reports the bounded map.
+// Structures reports the bounded maps.
 func (d *Frequency) Structures() []Structure {
-	return []Structure{d.clients.report()}
+	return []Structure{d.clients.report(), d.hours.report()}
 }
 
 // Observe folds this batch's queries and returns at most one candidate per client,
@@ -264,13 +274,14 @@ func medianAndMad(vals []float64) (float64, float64) {
 // windows it reads is complete. The current window is the Window minutes before the
 // in-progress one; the baseline is the History minutes before that.
 func (d *Frequency) measure(r Record, c *clientRate, m int64) (Candidate, bool) {
-	if m-c.first < int64(d.minutes) {
-		return Candidate{}, false // warm-up: the client's observed history is shorter than the ring
-	}
 	n := int64(d.minutes)
 	current, active := d.currentRate(c, m)
 	if current < d.cfg.FloorRate || active < d.cfg.MinActiveMinutes {
 		return Candidate{}, false
+	}
+	before := d.busyAt(r.ClientID, m, current) // kept in warm-up too: a job may begin with the client
+	if m-c.first < int64(d.minutes) {
+		return Candidate{}, false // warm-up: the client's observed history is shorter than the ring
 	}
 	var vals [maxFrequencyHistoryMinutes]float64
 	h := d.historyMinutes
@@ -285,8 +296,9 @@ func (d *Frequency) measure(r Record, c *clientRate, m int64) (Candidate, bool) 
 		mad:       mad,
 		changed:   current >= d.cfg.MinRatio*baseline && current >= baseline+d.cfg.MinMadMultiples*mad,
 		sustained: current >= d.cfg.SustainedRate,
+		earlier:   before,
 	}
-	if !mm.changed && !mm.sustained {
+	if !mm.changed && !mm.sustained || mm.earlier.usual() {
 		return Candidate{}, false
 	}
 	return d.candidate(r, m, mm), true
@@ -318,6 +330,15 @@ func (d *Frequency) candidate(r Record, m int64, mm rateMeasure) Candidate {
 			Metric: "sustained_queries_per_minute", Value: round2(mm.current), Threshold: d.cfg.SustainedRate, Comparator: ">=",
 		})
 		c.Severity = "medium"
+	}
+	if mm.earlier.peak > 0 {
+		c.Evidence = append(c.Evidence,
+			Evidence{Metric: "same_hours_queries_per_minute", Value: round2(mm.earlier.peak), Threshold: 0, Comparator: ">"},
+			Evidence{Metric: "earlier_days_as_busy", Value: float64(mm.earlier.days), Threshold: usualDays, Comparator: "<"},
+		)
+	}
+	if mm.earlier.days+mm.earlier.weeks > 0 {
+		c.Severity, c.Confidence = "low", "low" // it may be a routine that has just begun
 	}
 	if mm.baseline == 0 && mm.mad == 0 {
 		c.Confidence = "low" // a silent baseline: only the floor was crossed, and a rate that starts is not yet a change

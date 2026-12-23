@@ -159,6 +159,15 @@ windows of a few hours are scored here too, and what they name among these clien
 | `history-walk-inventory` | attack: a server with a nightly inventory tries forty other names of the same network |
 | `history-inventory-parts` | a server checks a hundred and eighty hosts, a third of them each night |
 | `history-walk-within` | attack: a server with a nightly inventory tries thirty other names during the sweep |
+| `history-job-nightly` | a server's job asks for five names a minute, a quarter of an hour every night |
+| `history-job-alternate` | the same every other night |
+| `history-job-grows` | the same every night, with more lookups each week |
+| `history-workday-rush` | a person's tools are busy for a quarter of an hour each working day at about nine |
+| `history-rate-beside` | attack: a server with a nightly job is as busy on one afternoon |
+| `history-rate-above` | attack: a program adds twenty lookups a minute while the nightly job runs |
+| `history-rate-nights` | attack: a person's machine is busy at three in the morning, from the fifteenth night on |
+| `history-job-long` | a server copies its data for forty minutes every third night |
+| `history-rate-after` | attack: a server with a nightly job is as busy again three hours after it |
 
 The rules of the challenge split apply. The clients ask for about sixteen names a working day, far
 less than real ones, so that two weeks fit into the size limit. The split therefore cannot say what

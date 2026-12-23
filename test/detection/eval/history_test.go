@@ -77,6 +77,8 @@ func TestTheHistorySplitOutlastsALearningPeriod(t *testing.T) {
 				"history-server-rotation": 1, "history-camera-loader": 1, "history-server-shadow": 1,
 				"history-server-agent": 1, "history-server-backup": 1, "history-server-timer": 1,
 				"history-camera-replaced": 1, "history-walk-office": 1,
+				"history-rate-beside": 1, "history-rate-above": 1, "history-rate-nights": 1,
+				"history-rate-after": 1,
 			}
 			if !reflect.DeepEqual(named, want) {
 				t.Errorf("learning for %s named %v, want %v", learn, named, want)
@@ -147,15 +149,46 @@ func TestNewDestinationsAreFound(t *testing.T) {
 	}
 }
 
+// TestARoutineRateBecomesUsual pins on which days the frequency detector names a client with a
+// job that comes back, and that a busy program beside such a job is named on its own day.
+func TestARoutineRateBecomesUsual(t *testing.T) {
+	d := detection.NewFrequency(detection.StateFactory{MaxClients: 1000, MaxDomains: 10000}, detection.DefaultFrequencyConfig())
+	days := namedDays(d)
+	want := map[string][]int{
+		"history-job-nightly": {1, 2, 3}, "history-job-alternate": {1, 3, 5}, "history-job-grows": {1, 2, 3},
+		"history-job-long":    {1, 4, 7, 10, 13, 16}, // too seldom to become usual
+		"history-rate-beside": {1, 2, 3, 16}, "history-rate-above": {1, 2, 3, 16}, "history-rate-after": {1, 2, 3, 16},
+		"history-rate-nights": {15, 16, 17}, "history-night-rate": {16}, "history-monday-rush": {8},
+	}
+	for name, on := range want {
+		if !slices.Equal(days[name], on) {
+			t.Errorf("%s named on days %v, want %v", name, days[name], on)
+		}
+	}
+}
+
 // TestARoutineSweepIsReportedOnce pins on which days the breadth detector names a client that
 // sweeps the same hosts every night, and one that also walks others on the sixteenth day.
 func TestARoutineSweepIsReportedOnce(t *testing.T) {
+	d := detection.NewBreadth(detection.StateFactory{MaxClients: 1000, MaxDomains: 10000}, detection.DefaultBreadthConfig())
+	days := namedDays(d)
+	want := map[string][]int{
+		"history-inventory": {1}, "history-inventory-large": {1}, "history-inventory-grows": {1},
+		"history-audit-weekly": {1}, "history-inventory-parts": {1, 2, 3},
+		"history-walk-inventory": {1, 16}, "history-walk-within": {1, 16}, "history-walk-office": {16},
+	}
+	if !reflect.DeepEqual(days, want) {
+		t.Errorf("named on days %v, want %v", days, want)
+	}
+}
+
+// namedDays returns the days of the history split on which a detector names each behaviour.
+func namedDays(d detection.Detector) map[string][]int {
 	c := corpus.Generate(7)
 	behaviour, days := map[string]string{}, map[string][]int{}
 	for _, cl := range c.Split(corpus.History) {
 		behaviour[cl.ID] = cl.Behaviour
 	}
-	d := detection.NewBreadth(detection.StateFactory{MaxClients: 1000, MaxDomains: 10000}, detection.DefaultBreadthConfig())
 	recs := c.Records(corpus.History)
 	first := recs[0].At.Truncate(24 * time.Hour)
 	for i := range recs {
@@ -166,12 +199,5 @@ func TestARoutineSweepIsReportedOnce(t *testing.T) {
 			}
 		}
 	}
-	want := map[string][]int{
-		"history-inventory": {1}, "history-inventory-large": {1}, "history-inventory-grows": {1},
-		"history-audit-weekly": {1}, "history-inventory-parts": {1, 2, 3},
-		"history-walk-inventory": {1, 16}, "history-walk-within": {1, 16}, "history-walk-office": {16},
-	}
-	if !reflect.DeepEqual(days, want) {
-		t.Errorf("named on days %v, want %v", days, want)
-	}
+	return days
 }

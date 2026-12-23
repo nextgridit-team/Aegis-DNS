@@ -40,6 +40,16 @@ $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.imag
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
 
+## 2026-12-23 — query frequency: a routine is reported the first times only (this tree; in no published image)
+
+**Before:** a backup, scan or Monday rush was named every time, because it was compared with the hour before only.
+
+**Now:** a rise raises nothing when the client was about as busy at the same time on three of the last seven days, or
+on the same weekday in both of the last two weeks. The hours at which clients were busy are stored for fifteen days.
+`docs/runbooks/detection.md` says what this can hide.
+
+**What you must do:** nothing. Each routine raises for up to two more weeks after the upgrade, until it is known.
+
 ## 2026-12-22 — subdomain breadth: a routine sweep is reported once (this tree; in no published image)
 
 **Before:** an inventory or audit tool that asks for the same hosts every night or week was named again and again: always
