@@ -1,5 +1,5 @@
 {
-"contract_version": "1.0.90",
+"contract_version": "1.0.92",
   "routes": [
     {
       "method": "GET",
@@ -212,6 +212,24 @@
       "tool": "findings.set_status"
     },
     {
+      "method": "POST",
+      "path": "/api/v1/findings/{id}/expected",
+      "scope": "admin",
+      "tool": "findings.mark_expected"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/expected-findings",
+      "scope": "read",
+      "tool": "findings.list_expected"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/expected-findings/{id}",
+      "scope": "respond",
+      "tool": "findings.remove_expected"
+    },
+    {
       "method": "GET",
       "path": "/api/v1/stats",
       "scope": "read",
@@ -380,6 +398,18 @@
     {
       "name": "findings.list",
       "route": "GET /api/v1/findings"
+    },    {
+      "name": "findings.list_expected",
+      "route": "GET /api/v1/expected-findings"
+    },
+
+    {
+      "name": "findings.remove_expected",
+      "route": "DELETE /api/v1/expected-findings/{id}"
+    },
+    {
+      "name": "findings.mark_expected",
+      "route": "POST /api/v1/findings/{id}/expected"
     },
     {
       "name": "findings.set_status",

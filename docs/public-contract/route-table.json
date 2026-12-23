@@ -1,5 +1,5 @@
 {
-"contract_version": "1.0.90",
+"contract_version": "1.0.92",
   "routes": [
     {
       "method": "GET",
@@ -309,6 +309,33 @@
     {
       "method": "POST",
       "path": "/api/v1/findings/{id}/status",
+      "scopes": [
+        "respond"
+      ],
+      "public": false,
+      "destructive": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/findings/{id}/expected",
+      "scopes": [
+        "admin"
+      ],
+      "public": false,
+      "destructive": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/expected-findings",
+      "scopes": [
+        "read"
+      ],
+      "public": false,
+      "destructive": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/expected-findings/{id}",
       "scopes": [
         "respond"
       ],

@@ -26,15 +26,15 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.90` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
-| store schema | head `17` | `ls internal/storage/migrations \| tail -1` prints `00017_evidence.sql`; a running instance reports `"store_migrated":"ok: schema 17"` |
+| REST and MCP contract | `1.0.92` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| store schema | head `18` | `ls internal/storage/migrations \| tail -1` prints `00018_finding_marks.sql`; a running instance reports `"store_migrated":"ok: schema 18"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.90
+1.0.92
 $ ls internal/storage/migrations | tail -1
-00017_evidence.sql
+00018_finding_marks.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
     ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
@@ -45,6 +45,19 @@ $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.imag
 **Before:** a client sending at ten times its usual query rate, or several a minute around the clock, raised nothing.
 
 **Now:** `frequency.client_rate` is registered and on by default. It raises when a client's recent per-minute rate is far from its own baseline — the baseline is that client's previous hour, reduced to a median and a median deviation, so one burst neither poisons it nor hides in it — or, at medium severity, when the rate is high enough on its own, which is how a client busy since before the detector started watching is found. A wake burst — a hundred queries in the first minute after login — does not raise, because it is wide, not deep. Eight `-detection-frequency-*` flags tune it or switch it off. It blocks nothing; its candidates are stored as findings like every other detector's. `docs/runbooks/detection.md` says what ordinary traffic it can still name, and what it cannot see: a tunnel throttled below the floor, or a rate that rises slowly enough that each window is only a little above the fifty before it.
+## 2026-12-22 — findings can be marked as expected (this tree; in no published image)
+
+**Before:** a finding about a client that is known to be harmless had no lasting answer. Closed, it came back with the
+next repeat; acknowledged, it came back after a pause.
+
+**Now:** `POST /api/v1/findings/{id}/expected` (MCP `findings.mark_expected`) closes it and opens no new one for the
+same detector, client and domain until the mark expires, after 30 days by default and 90 at most. Repeats are counted on
+the mark, and one at a higher severity opens a finding again. `GET /api/v1/expected-findings` lists the marks and
+`DELETE /api/v1/expected-findings/{id}` ends one. Setting a mark needs `admin`, removing one `respond`. The contract
+version is `1.0.92`. `docs/runbooks/detection.md` says when to use it.
+
+**What you must do:** nothing. Migration 18 adds the table `finding_marks`.
+
 ## 2026-12-22 — new destinations: a short run of new domains from a server (this tree; in no published image)
 
 **Before:** a server that went through a list of new domains in half an hour was not named, because the rule for

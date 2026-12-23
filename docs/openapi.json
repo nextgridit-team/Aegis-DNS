@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Aegis DNS management API",
-    "version": "1.0.90",
+    "version": "1.0.92",
     "description": "The REST face of the single app.Services layer (ADR-0003, D68(a)). Every route here has exactly one service method behind it, and MCP exposes the same methods."
   },
   "servers": [
@@ -31,7 +31,7 @@
       "bearerAuth": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Opaque token aeg_<prefix>_<secret>; scopes read, respond, admin. respond permits temporary, expiring incident-response policies and acknowledging or closing a finding; it never permits permanent policy or configuration."
+        "description": "Opaque token aeg_<prefix>_<secret>; scopes read, respond, admin. respond permits temporary, expiring incident-response policies, acknowledging or closing a finding, and removing a mark on an expected finding; it never permits permanent policy or configuration."
       }
     },
     "schemas": {
@@ -1370,6 +1370,104 @@
           "note": {
             "type": "string",
             "description": "Why. Required when closing; recorded with the audit entry either way"
+          }
+        }
+      },
+      "FindingExpectation": {
+        "type": "object",
+        "required": [
+          "note"
+        ],
+        "properties": {
+          "note": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "Why the behaviour is expected"
+          },
+          "ttl": {
+            "type": "string",
+            "description": "How long the mark lasts, as a Go duration. The default is 720h and the most is 2160h"
+          }
+        }
+      },
+      "FindingMark": {
+        "type": "object",
+        "required": [
+          "id",
+          "finding_id",
+          "detector",
+          "client_id",
+          "client_tag",
+          "domain",
+          "severity",
+          "note",
+          "marked_at",
+          "expires_at",
+          "repeats"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "finding_id": {
+            "type": "string",
+            "description": "The finding the mark was made from; retention may have removed it since"
+          },
+          "detector": {
+            "type": "string"
+          },
+          "client_id": {
+            "type": "string"
+          },
+          "client_tag": {
+            "type": "string"
+          },
+          "domain": {
+            "type": "string",
+            "description": "Empty when the detector judges the client as a whole"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "description": "The highest severity the mark covers"
+          },
+          "note": {
+            "type": "string"
+          },
+          "marked_at": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "repeats": {
+            "type": "integer",
+            "description": "Detection passes that would have opened a finding"
+          },
+          "last_repeat_at": {
+            "type": "string",
+            "description": "The newest behaviour counted; omitted while there is none"
+          }
+        }
+      },
+      "FindingMarkPage": {
+        "type": "object",
+        "required": [
+          "marks"
+        ],
+        "properties": {
+          "marks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FindingMark"
+            }
+          },
+          "next": {
+            "type": "string"
           }
         }
       },
@@ -4432,6 +4530,211 @@
             }
           }
         },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/findings/{id}/expected": {
+      "post": {
+        "operationId": "markFindingExpected",
+        "summary": "Mark a finding as expected, so its repeats open no new finding",
+        "tags": [
+          "findings"
+        ],
+        "description": "Closes the finding when it is live, and keeps its detector from opening another one about the same client and domain until the mark expires. Repeats are counted on the mark. A repeat at a higher severity than the marked finding's opens a finding again. A finding without a domain is about everything its detector sees of that client, and so is the mark. Marking a finding whose key is marked already replaces that mark and keeps its id and count. Needs admin, because a mark hides behaviour for weeks; audited, and idempotent by request id like the other mutating routes.",
+        "responses": {
+          "201": {
+            "description": "The mark",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindingMark"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Credential lacks admin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such finding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The finding is closed and a newer one with the same detector, client and domain is live, or the finding names no client, or the server holds as many marks as it keeps",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Missing note, or a ttl that is not a duration between one minute and 90 days",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FindingExpectation"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/expected-findings": {
+      "get": {
+        "operationId": "listExpectedFindings",
+        "summary": "Page the marks on expected findings, newest first",
+        "tags": [
+          "findings"
+        ],
+        "description": "The marks that are valid now: what each one covers, why, until when, and how many repeats it kept from opening a finding.",
+        "responses": {
+          "200": {
+            "description": "One page of marks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindingMarkPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "opaque pagination cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/expected-findings/{id}": {
+      "delete": {
+        "operationId": "removeExpectedFinding",
+        "summary": "Remove a mark on an expected finding",
+        "tags": [
+          "findings"
+        ],
+        "description": "Ends a mark before it expires; the next repeat opens a finding again. Needs only respond, because it brings behaviour back into view.",
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "401": {
+            "description": "No credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Credential lacks respond",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such mark",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Mark id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "security": [
           {
             "bearerAuth": []

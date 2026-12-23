@@ -44,7 +44,7 @@ type scopeCase struct {
 // ContractVersion is the baseline of the contract document that this surface implements. The
 // capability manifest reports it and the OpenAPI contract test asserts the document carries
 // the same value, so a stale spec fails the gate instead of misleading an agent.
-const ContractVersion = "1.0.90"
+const ContractVersion = "1.0.92"
 
 // routes is the surface every face calls. M4 adds no route here: it maps these service
 // methods onto MCP tools, and the capability manifest lists both sides.
@@ -143,6 +143,15 @@ func routes(s *Server) []route {
 		{Method: "POST", Pattern: "/api/v1/findings/{id}/status", Scope: app.ScopeRespond,
 			Destructive: true, Idempotent: true,
 			Summary: "Acknowledge or close a finding", Handler: s.handleSetFindingStatus},
+		// Setting a mark is admin because it hides behaviour for weeks. Removing one only
+		// brings behaviour back into view, so respond is enough.
+		{Method: "POST", Pattern: "/api/v1/findings/{id}/expected", Scope: app.ScopeAdmin,
+			Destructive: true, Idempotent: true,
+			Summary: "Mark a finding as expected, so its repeats open no new finding", Handler: s.handleMarkFindingExpected},
+		{Method: "GET", Pattern: "/api/v1/expected-findings", Scope: app.ScopeRead,
+			Summary: "Page the marks on expected findings, newest first", Handler: s.handleListExpectedFindings},
+		{Method: "DELETE", Pattern: "/api/v1/expected-findings/{id}", Scope: app.ScopeRespond, Destructive: true,
+			Summary: "Remove a mark on an expected finding", Handler: s.handleRemoveExpectedFinding},
 
 		// Audit.
 		{Method: "GET", Pattern: "/api/v1/audit", Scope: app.ScopeRead,
