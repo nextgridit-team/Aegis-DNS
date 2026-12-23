@@ -508,6 +508,63 @@ func TestOpenAPIStatusesAreReal(t *testing.T) {
 		t.Fatalf("close without a note = %d (%s), want 422", codeF, truncate(bodyF))
 	}
 
+	// A mark needs a note as well, and is refused for a finding that names no client.
+	for _, probe := range []struct {
+		client string
+		body   map[string]any
+		want   int
+	}{
+		{"c-probe", map[string]any{}, http.StatusUnprocessableEntity},
+		{"c-probe", map[string]any{"note": "known", "ttl": "a month"}, http.StatusUnprocessableEntity},
+		{"", map[string]any{"note": "known"}, http.StatusConflict},
+	} {
+		code, body, _ := f.do(t, http.MethodPost, "/api/v1/findings/"+f.createDisposableFinding(t, probe.client)+"/expected",
+			f.tokens["admin"], probe.body)
+		note("POST", "/api/v1/findings/{id}/expected", code)
+		if code != probe.want {
+			t.Fatalf("mark of client %q with %v = %d (%s), want %d", probe.client, probe.body, code, truncate(body), probe.want)
+		}
+	}
+
+	// The intake's documented 429 is a spent per-credential rate. The shared fixture runs the
+	// shipped default (600 records a minute), which a test cannot honestly exhaust, so the
+	// observation runs on a fixture whose rate is one record a minute: the first batch spends
+	// the bucket, and the second meets the refusal the rate exists to answer. The 200, 401,
+	// 403 and 422 were observed by the loop above.
+	tight := newFixtureEvidence(t, app.EvidencePolicy{RatePerMinute: 1})
+	codeR, bodyR, _ = tight.do(t, http.MethodPost, "/api/v1/evidence", tight.tokens["admin"], evidenceBatch("rate"))
+	if codeR != http.StatusOK {
+		t.Fatalf("first batch against a one-record rate = %d (%s), want 200", codeR, truncate(bodyR))
+	}
+	codeR, bodyR, _ = tight.do(t, http.MethodPost, "/api/v1/evidence", tight.tokens["admin"], evidenceBatch("rate"))
+	note("POST", "/api/v1/evidence", codeR)
+	if codeR != http.StatusTooManyRequests {
+		t.Fatalf("second batch against a one-record rate = %d (%s), want 429", codeR, truncate(bodyR))
+	}
+	var rateProblem struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(bodyR, &rateProblem); err != nil || rateProblem.Code != "rate_limited" {
+		t.Fatalf("429 body = %s, want code rate_limited", truncate(bodyR))
+	}
+	// The refusal is a counter the status read shows, so a submitter that floods is visible
+	// as a number, not as rows.
+	codeS, bodyS, _ = tight.do(t, http.MethodGet, "/api/v1/status", tight.tokens["read"], nil)
+	if codeS != http.StatusOK {
+		t.Fatalf("status after a rate refusal = %d (%s)", codeS, truncate(bodyS))
+	}
+	var st struct {
+		Evidence *struct {
+			RateRefusals int64 `json:"rate_refusals"`
+		} `json:"evidence"`
+	}
+	if err := json.Unmarshal(bodyS, &st); err != nil || st.Evidence == nil {
+		t.Fatalf("status has no evidence section: %v (%s)", err, truncate(bodyS))
+	}
+	if st.Evidence.RateRefusals != 1 {
+		t.Fatalf("evidence rate_refusals = %d, want 1", st.Evidence.RateRefusals)
+	}
+
 	for path, ops := range doc.Paths {
 		for method, op := range ops {
 			m := strings.ToUpper(method)

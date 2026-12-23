@@ -110,7 +110,9 @@ func applyFindingPass(ctx context.Context, tx *sql.Tx, p FindingPass) (FindingPa
 			res.Opened = append(res.Opened, opened)
 			continue
 		}
-		res.Updated = append(res.Updated, updated)
+		if updated.ID != "" {
+			res.Updated = append(res.Updated, updated)
+		}
 	}
 	if err := writeMemory(ctx, tx, p.Memory); err != nil {
 		return FindingPassResult{}, err
@@ -158,7 +160,9 @@ func closeQuietFindings(ctx context.Context, tx *sql.Tx, before, at time.Time) (
 
 // mergeFinding folds one proposal into the live finding with its key, or opens it. The
 // return names what the store did: the row it opened, or the update that landed on the
-// live finding — exactly the report a pass's announcement carries.
+// live finding — exactly the report a pass's announcement carries. With no live finding, a
+// proposal an operator marked as expected is counted on the mark instead, and neither an
+// open nor an update is reported.
 //
 // The time span grows and the severity never falls, so an operator who arrives late still sees
 // how bad it got. The evidence is the latest, and so is everything that describes it:
@@ -167,6 +171,13 @@ func closeQuietFindings(ctx context.Context, tx *sql.Tx, before, at time.Time) (
 func mergeFinding(ctx context.Context, tx *sql.Tx, r FindingRow, at time.Time) (opened FindingRow, updated FindingUpdate, err error) {
 	live, err := liveFinding(ctx, tx, r)
 	if errors.Is(err, sql.ErrNoRows) {
+		expected, err := countExpected(ctx, tx, r, at)
+		if err != nil {
+			return FindingRow{}, FindingUpdate{}, err
+		}
+		if expected {
+			return FindingRow{}, FindingUpdate{}, nil
+		}
 		r.Occurrences, r.Status, r.OpenedAt, r.ClosedAt, r.CloseReason = 1, FindingOpen, at, nil, ""
 		if err := insertFinding(ctx, tx, r); err != nil {
 			return FindingRow{}, FindingUpdate{}, err

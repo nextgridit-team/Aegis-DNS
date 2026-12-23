@@ -47,6 +47,10 @@ const (
 	CodeUnavailable = "unavailable"
 	// CodeUpstream is a source or upstream that failed the operation (502).
 	CodeUpstream = "upstream_failed"
+	// CodeRateLimited is a caller that exceeded a per-credential intake rate (429). The
+	// refusal is counted per credential and shown in the status read, so a submitter that
+	// floods is visible as a counter, never as unbounded rows.
+	CodeRateLimited = "rate_limited"
 	// CodeInternal is a failure the caller cannot fix (500).
 	CodeInternal = "internal"
 )
@@ -120,6 +124,15 @@ func Forbidden(need string) *Error {
 	return &Error{Code: CodeForbidden, Need: need,
 		Detail: fmt.Sprintf("this credential does not carry the %q scope", need),
 		Hint:   fmt.Sprintf("use a credential carrying the %q scope, or issue one via POST /api/v1/auth/tokens", need)}
+}
+
+// RateLimited builds the 429-meaning refusal: the credential has spent its intake rate.
+// The hint names the remedy the operator set, because the caller cannot fix this by
+// retrying sooner with the same shape.
+func RateLimited(detail string) *Error {
+	return &Error{Code: CodeRateLimited, Detail: detail,
+		Hint: "retry the same batch later; the per-credential intake rate is an " +
+			"evidence_rate_per_minute setting, not a response to this record"}
 }
 
 // NotFound builds a 404-meaning error.

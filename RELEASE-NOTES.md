@@ -26,15 +26,15 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.91` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
-| store schema | head `16` | `ls internal/storage/migrations \| tail -1` prints `00016_detection_memory.sql`; a running instance reports `"store_migrated":"ok: schema 16"` |
+| REST and MCP contract | `1.0.93` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| store schema | head `18` | `ls internal/storage/migrations \| tail -1` prints `00018_finding_marks.sql`; a running instance reports `"store_migrated":"ok: schema 18"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.91
+1.0.93
 $ ls internal/storage/migrations | tail -1
-00016_detection_memory.sql
+00018_finding_marks.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
     ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
@@ -59,9 +59,57 @@ the evidence that crossed with the examples quoted, occurrences and the span, on
 service layer, with the same escaping every other table gets.
 
 **What you must do:** nothing. A subscriber that never wanted the new events simply sees them in the stream it
-already reads; the payloads are documented in the SSE route's description. Contract 1.0.91: the publish-status
+already reads; the payloads are documented in the SSE route's description. Contract 1.0.93: the publish-status
 response gains the pass's findings counts and the update gate's state.
 
+## 2026-12-22 — findings can be marked as expected (this tree; in no published image)
+
+**Before:** a finding about a client that is known to be harmless had no lasting answer. Closed, it came back with the
+next repeat; acknowledged, it came back after a pause.
+
+**Now:** `POST /api/v1/findings/{id}/expected` (MCP `findings.mark_expected`) closes it and opens no new one for the
+same detector, client and domain until the mark expires, after 30 days by default and 90 at most. Repeats are counted on
+the mark, and one at a higher severity opens a finding again. `GET /api/v1/expected-findings` lists the marks and
+`DELETE /api/v1/expected-findings/{id}` ends one. Setting a mark needs `admin`, removing one `respond`. The contract
+version is `1.0.92`. `docs/runbooks/detection.md` says when to use it.
+
+**What you must do:** nothing. Migration 18 adds the table `finding_marks`.
+
+## 2026-12-22 — new destinations: a short run of new domains from a server (this tree; in no published image)
+
+**Before:** a server that went through a list of new domains in half an hour was not named, because the rule for
+many new domains asked the same of every client.
+
+**Now:** a client that runs around the clock and hardly ever takes up new domains is named after four five-minute
+periods instead of eight, when it brings in at least twelve new domains within two hours. Nothing changes for other
+clients. `docs/runbooks/detection.md` says what this names wrongly.
+
+**What you must do:** nothing.
+
+## 2026-12-22 — an intake for external evidence (this tree; in no published image)
+
+**Before:** a record from another system - an EDR alert, a firewall block, a WAF observation - had
+nowhere to go. The finding-side correlation read only what this product's own detectors raised, so
+an operator answering a finding could not see the alerts the rest of the estate had already raised
+about the same client or domain.
+
+**Now:** `POST /api/v1/evidence` takes a batch of such records and answers with one verdict per
+record in one response: `accepted`, `duplicate` (a held `(source, source_event_id)` pair - the
+verdict names the row it already holds, and stores nothing), or `refused` naming the field that
+failed, so a record another submitter mis-authored does not sink the batch. Records come from
+`edr`, `firewall` or `waf`, in the three kinds `alert`, `block` and `observe`; entities are
+canonicalised on intake (domains case-folded and dot-trimmed, addresses normalised, URL hosts
+folded), and an entity naming a client the configuration knows is stamped with that client's id
+and tag at intake - never recomputed. The MCP tool `evidence.submit` carries the same surface. The
+scope is `evidence`, a satellite outside the authority ladder: a submitter can feed without
+learning what anyone queried, it implies nothing - not even read - and only admin widens into it.
+The intake is bounded: a per-credential rate (600 records/minute by default), a batch cap, a
+clock-skew bound on record times, and every refusal counter surfaces in `GET /api/v1/status`.
+Stored rows are kept for the retention window (720h by default, counted from when this product
+stored them) and then pruned in bounded batches like every other table that names clients. A
+`evidence.received` event fires for each stored row - a duplicate stores nothing and announces
+nothing. The contract is `1.0.90`: it adds the route, the tool and the scope. The store schema is
+`17` (`00017_evidence.sql`). `docs/runbooks/evidence.md` says how to point a source at it.
 ## 2026-12-22 — new destinations: many new domains in a short time (this tree; in no published image)
 
 **Before:** `destination.new_for_client` looked at one new domain at a time. A client that went through a list of

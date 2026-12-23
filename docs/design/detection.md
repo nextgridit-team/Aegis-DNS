@@ -112,6 +112,13 @@ after that opens a **new** finding, because "still going" and "started again" ar
 different facts. A closed finding is immutable history; reopening is not an
 operation.
 
+An operator can mark a finding as *expected*. A mark is a row of its own with the finding's key and severity, a
+note and an expiry of at most 90 days. The merge reads it in the transaction of the pass: with no live finding for
+the key, a candidate at or below the marked severity is counted on the mark and opens nothing. A live finding always
+takes its repeats first, so one that rose above its mark stays whole. The number of marks is capped, and one more is
+refused: evicting a mark would raise a finding nobody asked about. An expired mark covers nothing from that moment;
+a job then removes it and records the expiry.
+
 The findings table is therefore bounded by behaviour, not by query volume: a client
 that beacons for a month produces one finding with a high occurrence count, not a
 million rows — and a per-client detector, whose `domain` is empty, holds one finding
@@ -238,6 +245,9 @@ change that adds them.
 | `GET /api/v1/findings` | `read` | Page findings newest-first; filters: `detector`, `client_id`, `status`, `since`, `until`, cursor and limit |
 | `GET /api/v1/findings/{id}` | `read` | One finding |
 | `POST /api/v1/findings/{id}/status` | `respond` | Set `acknowledged` or `closed` with a note; audited, idempotent by request id like the other mutating routes |
+| `POST /api/v1/findings/{id}/expected` | `admin` | Mark a finding as expected, with a note and an optional `ttl` |
+| `GET /api/v1/expected-findings` | `read` | Page the valid marks with their repeat counts |
+| `DELETE /api/v1/expected-findings/{id}` | `respond` | End a mark early |
 | `GET /api/v1/detectors` | `read` | Every detector: name, version, enabled, thresholds in effect, warm-up state, state caps, evictions and drop counters |
 
 `POST /api/v1/findings/{id}/status` is the first route whose static scope is
@@ -251,6 +261,10 @@ is a contract drift, the change that adds this route widens the scope's definiti
 in the same PR — the auth comments, the OpenAPI security description and the
 credential runbook all name acknowledging and closing findings.
 
+Setting a mark is `admin`, although it touches no policy. It keeps a detector silent for weeks, which is what an
+intruder with a `respond` credential would want, or what a name written by an attacker could talk an agent into.
+Removing a mark only brings behaviour back into view, so it stays `respond`.
+
 `acknowledge`/`close` is one route with a body rather than two, because the two
 operations differ only in the target state and the note. There is deliberately no
 route that turns a finding into a policy: an operator composes one through the
@@ -261,7 +275,8 @@ could mint enforcement on its own would break the boundary this design is built 
 
 ### MCP tools
 
-`findings.list`, `findings.get`, `findings.set_status`, `detectors.list` — one per
+`findings.list`, `findings.get`, `findings.set_status`, `findings.mark_expected`, `findings.list_expected`,
+`findings.remove_expected`, `detectors.list` — one per
 service method, same arguments, same answers as REST. An agent that can read the
 query log can read findings; an agent that can respond can acknowledge or close one.
 
@@ -580,7 +595,8 @@ and confidence, because a beacon to a never-before-seen name is the compound cas
   that is new itself.
 - *Many new domains in a short time* are judged for the client as a whole, against its own earlier days. Periods
   are counted and not domains, because one page loads content from dozens. A period with a lookup for a domain in
-  normal use does not count, because a person returns to a search page and a program does not.
+  normal use does not count, because a person returns to a search page and a program does not. A machine that runs around the clock and hardly
+  ever takes up a new domain needs half as many periods, but also a dozen new domains in the same two hours.
 
 ### Shared handling
 

@@ -50,12 +50,15 @@ body's `code`. Mint the credential first, as [Credentials](credential-lifecycle.
 A session can call only the tools its credential's scopes allow, and the scopes are the same
 three the REST API uses, with the same ladder: `admin` implies `respond` implies `read`.
 
-- `read` lists and reads: `queries.list`, `findings.list`, `findings.get`, `audit.verify`,
+- `read` lists and reads: `queries.list`, `findings.list`, `findings.get`, `findings.list_expected`, `audit.verify`,
   `events.list`, `policies.preview` and their neighbours;
 - `respond` adds the temporary-policy path — a policy with a `ttl` and an `incident_id` that
   expires on its own — and the triage decision: `findings.set_status` acknowledges or closes
-  a finding;
-- `admin` adds management: feeds, publishing, approvals, credentials, webhook subscriptions.
+  a finding, and `findings.remove_expected` ends a mark on an expected one;
+- `admin` adds management: feeds, publishing, approvals, credentials, webhook subscriptions, and
+  `findings.mark_expected`.
+- `evidence` carries exactly one tool — `evidence.submit`, the batch intake from an EDR,
+  firewall or WAF — and implies nothing, not even read; only admin widens into it.
 
 A call outside the session's scopes is refused with the scope it needs, on both faces alike.
 

@@ -14,11 +14,15 @@ type Scope = auth.Scope
 const (
 	// ScopeRead permits all read methods. It is the default for a new token.
 	ScopeRead Scope = auth.ScopeRead
-	// ScopeRespond permits temporary, expiring incident-response policies, and
-	// acknowledging or closing a finding.
+	// ScopeRespond permits temporary, expiring incident-response policies,
+	// acknowledging or closing a finding, and removing a mark on an expected one.
 	ScopeRespond Scope = auth.ScopeRespond
 	// ScopeAdmin permits every mutating method, including credential management.
 	ScopeAdmin Scope = auth.ScopeAdmin
+	// ScopeEvidence permits exactly the external-evidence intake. It sits outside the
+	// authority ladder: it implies nothing - not even read - because a submitter of
+	// events must be able to feed without learning what anyone queried.
+	ScopeEvidence Scope = auth.ScopeEvidence
 )
 
 // Principal is the authenticated caller. On HTTP it is derived from a bearer token by the

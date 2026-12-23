@@ -44,7 +44,7 @@ type scopeCase struct {
 // ContractVersion is the baseline of the contract document that this surface implements. The
 // capability manifest reports it and the OpenAPI contract test asserts the document carries
 // the same value, so a stale spec fails the gate instead of misleading an agent.
-const ContractVersion = "1.0.91"
+const ContractVersion = "1.0.93"
 
 // routes is the surface every face calls. M4 adds no route here: it maps these service
 // methods onto MCP tools, and the capability manifest lists both sides.
@@ -143,6 +143,15 @@ func routes(s *Server) []route {
 		{Method: "POST", Pattern: "/api/v1/findings/{id}/status", Scope: app.ScopeRespond,
 			Destructive: true, Idempotent: true,
 			Summary: "Acknowledge or close a finding", Handler: s.handleSetFindingStatus},
+		// Setting a mark is admin because it hides behaviour for weeks. Removing one only
+		// brings behaviour back into view, so respond is enough.
+		{Method: "POST", Pattern: "/api/v1/findings/{id}/expected", Scope: app.ScopeAdmin,
+			Destructive: true, Idempotent: true,
+			Summary: "Mark a finding as expected, so its repeats open no new finding", Handler: s.handleMarkFindingExpected},
+		{Method: "GET", Pattern: "/api/v1/expected-findings", Scope: app.ScopeRead,
+			Summary: "Page the marks on expected findings, newest first", Handler: s.handleListExpectedFindings},
+		{Method: "DELETE", Pattern: "/api/v1/expected-findings/{id}", Scope: app.ScopeRespond, Destructive: true,
+			Summary: "Remove a mark on an expected finding", Handler: s.handleRemoveExpectedFinding},
 
 		// Audit.
 		{Method: "GET", Pattern: "/api/v1/audit", Scope: app.ScopeRead,
@@ -184,6 +193,17 @@ func routes(s *Server) []route {
 			Summary: "Delete a subscription and its deliveries", Handler: s.handleDeleteWebhook},
 		{Method: "GET", Pattern: "/api/v1/webhooks/{id}/deliveries", Scope: app.ScopeAdmin,
 			Summary: "List a subscription's delivery attempts, optionally filtered by state", Handler: s.handleListWebhookDeliveries},
+
+		// Evidence. The intake is the only route whose scope sits outside the authority
+		// ladder: it implies nothing - not even read - because a submitter of events must
+		// be able to feed without learning what anyone queried. Admin implies it, because
+		// admin is every mutating surface; a feeder credential holds evidence alone.
+		// Destructive because a stored record is persistent state, even though nothing of
+		// this product's own is changed; not idempotent, because the intake key - not a
+		// header - is what makes a resend safe, and the verdict it earns is "duplicate",
+		// not a replay of the first response.
+		{Method: "POST", Pattern: "/api/v1/evidence", Scope: app.ScopeEvidence, Destructive: true,
+			Summary: "Submit a batch of external records; one verdict per record in one response", Handler: s.handleSubmitEvidence},
 	}
 }
 

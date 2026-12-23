@@ -47,6 +47,7 @@ func monitorHarness(t *testing.T, engine app.EngineView) (*app.Services, *storag
 		Feeds:     store, Policies: store, Audit: store, Queries: store, Tokens: store,
 		System: store, Auth: auth.NewManager(store, "", now), Approvals: store,
 		Webhooks:    store,
+		Evidence:    store,
 		ApprovalTTL: time.Hour, Now: now, CompilerVersion: "0.1.0", Engine: engine,
 		Clients: clients,
 	})

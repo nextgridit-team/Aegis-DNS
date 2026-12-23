@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Aegis DNS management API",
-    "version": "1.0.91",
+    "version": "1.0.93",
     "description": "The REST face of the single app.Services layer (ADR-0003, D68(a)). Every route here has exactly one service method behind it, and MCP exposes the same methods."
   },
   "servers": [
@@ -31,7 +31,7 @@
       "bearerAuth": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Opaque token aeg_<prefix>_<secret>; scopes read, respond, admin. respond permits temporary, expiring incident-response policies and acknowledging or closing a finding; it never permits permanent policy or configuration."
+        "description": "Opaque token aeg_<prefix>_<secret>; scopes read, respond, admin. respond permits temporary, expiring incident-response policies, acknowledging or closing a finding, and removing a mark on an expected finding; it never permits permanent policy or configuration."
       }
     },
     "schemas": {
@@ -1373,6 +1373,104 @@
           }
         }
       },
+      "FindingExpectation": {
+        "type": "object",
+        "required": [
+          "note"
+        ],
+        "properties": {
+          "note": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "Why the behaviour is expected"
+          },
+          "ttl": {
+            "type": "string",
+            "description": "How long the mark lasts, as a Go duration. The default is 720h and the most is 2160h"
+          }
+        }
+      },
+      "FindingMark": {
+        "type": "object",
+        "required": [
+          "id",
+          "finding_id",
+          "detector",
+          "client_id",
+          "client_tag",
+          "domain",
+          "severity",
+          "note",
+          "marked_at",
+          "expires_at",
+          "repeats"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "finding_id": {
+            "type": "string",
+            "description": "The finding the mark was made from; retention may have removed it since"
+          },
+          "detector": {
+            "type": "string"
+          },
+          "client_id": {
+            "type": "string"
+          },
+          "client_tag": {
+            "type": "string"
+          },
+          "domain": {
+            "type": "string",
+            "description": "Empty when the detector judges the client as a whole"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "description": "The highest severity the mark covers"
+          },
+          "note": {
+            "type": "string"
+          },
+          "marked_at": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "repeats": {
+            "type": "integer",
+            "description": "Detection passes that would have opened a finding"
+          },
+          "last_repeat_at": {
+            "type": "string",
+            "description": "The newest behaviour counted; omitted while there is none"
+          }
+        }
+      },
+      "FindingMarkPage": {
+        "type": "object",
+        "required": [
+          "marks"
+        ],
+        "properties": {
+          "marks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FindingMark"
+            }
+          },
+          "next": {
+            "type": "string"
+          }
+        }
+      },
       "AuditEntry": {
         "type": "object",
         "required": [
@@ -2412,6 +2510,175 @@
           "drops": {
             "type": "integer",
             "description": "records a full structure could not take"
+          }
+        }
+      },
+      "EvidenceSubmission": {
+        "type": "object",
+        "required": [
+          "records"
+        ],
+        "properties": {
+          "records": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "description": "The batch, one record per event. The pair (source, source_event_id) is the intake key: a resend of a held pair answers duplicate rather than storing a second row",
+            "items": {
+              "$ref": "#/components/schemas/EvidenceRecord"
+            }
+          }
+        }
+      },
+      "EvidenceRecord": {
+        "type": "object",
+        "required": [
+          "source",
+          "source_event_id",
+          "time",
+          "type",
+          "severity",
+          "entities"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "edr",
+              "firewall",
+              "waf"
+            ],
+            "description": "The system class the record came from"
+          },
+          "source_event_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "The record's id in the source system; the pair with source is the intake key"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The source's RFC 3339 timestamp, kept as the record says; a record further ahead of the receiving clock than the skew bound is refused"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "alert",
+              "block",
+              "observe"
+            ],
+            "description": "What the source did"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "description": "The source's own severity"
+          },
+          "entities": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "description": "The typed values the record names, canonicalised at intake so the same endpoint always stores the same value",
+            "items": {
+              "$ref": "#/components/schemas/EvidenceEntity"
+            }
+          }
+        }
+      },
+      "EvidenceEntity": {
+        "type": "object",
+        "required": [
+          "type",
+          "value"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "client",
+              "domain",
+              "host",
+              "address",
+              "url"
+            ],
+            "description": "What the value names. A client is resolved against this deployment's bindings at intake and stamped, never recomputed at read"
+          },
+          "value": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "description": "An address or binding id for client, a name for domain or host, an IP for address, an absolute http or https URL for url"
+          }
+        }
+      },
+      "EvidenceBatchResult": {
+        "type": "object",
+        "required": [
+          "results",
+          "accepted",
+          "duplicates",
+          "refused"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvidenceRecordResult"
+            }
+          },
+          "accepted": {
+            "type": "integer",
+            "description": "Records stored by this request"
+          },
+          "duplicates": {
+            "type": "integer",
+            "description": "Records whose intake key was already held; nothing was stored"
+          },
+          "refused": {
+            "type": "integer",
+            "description": "Records refused with a field to fix; the rest of the batch is unaffected"
+          }
+        }
+      },
+      "EvidenceRecordResult": {
+        "type": "object",
+        "required": [
+          "index",
+          "verdict"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "description": "The record's position in the submitted batch"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "duplicate",
+              "refused"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "description": "The stored record's id; on a duplicate, the id the pair already holds"
+          },
+          "code": {
+            "type": "string",
+            "description": "On a refusal, the machine-readable reason"
+          },
+          "field": {
+            "type": "string",
+            "description": "On a refusal, the field that failed, like records[0].time"
+          },
+          "detail": {
+            "type": "string",
+            "description": "On a refusal, what to fix"
           }
         }
       }
@@ -4072,7 +4339,7 @@
         "tags": [
           "findings"
         ],
-        "description": "The detection pass's record of the query log: what behaviour was seen, for which client, how confident the detector was. since and until bound the behaviour window by last_seen — triage over what is happening now, not when a finding was opened.",
+        "description": "The detection pass's record of the query log: what behaviour was seen, for which client, how confident the detector was. since and until bound the behaviour window by last_seen \u2014 triage over what is happening now, not when a finding was opened.",
         "responses": {
           "200": {
             "description": "One page of findings",
@@ -4192,7 +4459,7 @@
         "tags": [
           "findings"
         ],
-        "description": "One finding, including evidence_rows_retained — whether the query log still holds the rows its window summarises. A finding whose evidence rows are gone keeps its measured values and says so.",
+        "description": "One finding, including evidence_rows_retained \u2014 whether the query log still holds the rows its window summarises. A finding whose evidence rows are gone keeps its measured values and says so.",
         "responses": {
           "200": {
             "description": "The finding",
@@ -4312,6 +4579,211 @@
             }
           }
         },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/findings/{id}/expected": {
+      "post": {
+        "operationId": "markFindingExpected",
+        "summary": "Mark a finding as expected, so its repeats open no new finding",
+        "tags": [
+          "findings"
+        ],
+        "description": "Closes the finding when it is live, and keeps its detector from opening another one about the same client and domain until the mark expires. Repeats are counted on the mark. A repeat at a higher severity than the marked finding's opens a finding again. A finding without a domain is about everything its detector sees of that client, and so is the mark. Marking a finding whose key is marked already replaces that mark and keeps its id and count. Needs admin, because a mark hides behaviour for weeks; audited, and idempotent by request id like the other mutating routes.",
+        "responses": {
+          "201": {
+            "description": "The mark",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindingMark"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Credential lacks admin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such finding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The finding is closed and a newer one with the same detector, client and domain is live, or the finding names no client, or the server holds as many marks as it keeps",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Missing note, or a ttl that is not a duration between one minute and 90 days",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FindingExpectation"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/expected-findings": {
+      "get": {
+        "operationId": "listExpectedFindings",
+        "summary": "Page the marks on expected findings, newest first",
+        "tags": [
+          "findings"
+        ],
+        "description": "The marks that are valid now: what each one covers, why, until when, and how many repeats it kept from opening a finding.",
+        "responses": {
+          "200": {
+            "description": "One page of marks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindingMarkPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "opaque pagination cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/expected-findings/{id}": {
+      "delete": {
+        "operationId": "removeExpectedFinding",
+        "summary": "Remove a mark on an expected finding",
+        "tags": [
+          "findings"
+        ],
+        "description": "Ends a mark before it expires; the next repeat opens a finding again. Needs only respond, because it brings behaviour back into view.",
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "401": {
+            "description": "No credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Credential lacks respond",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such mark",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Mark id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "security": [
           {
             "bearerAuth": []
@@ -4918,7 +5390,7 @@
             "name": "client_tag",
             "in": "query",
             "required": false,
-            "description": "Keep only queries from clients carrying this binding tag — the spelling an operator knows a client by, where client_id is the binding's id. Same window and same zeros-not-everyone rule as client_id.",
+            "description": "Keep only queries from clients carrying this binding tag \u2014 the spelling an operator knows a client by, where client_id is the binding's id. Same window and same zeros-not-everyone rule as client_id.",
             "schema": {
               "type": "string"
             }
@@ -5419,6 +5891,83 @@
             }
           }
         ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/evidence": {
+      "post": {
+        "operationId": "submitEvidence",
+        "summary": "Submit a batch of external evidence records",
+        "tags": [
+          "evidence"
+        ],
+        "description": "The intake for records from other systems - an EDR, a firewall, a WAF - that the finding-side correlation reads as context. One submitter, one batch, one response: every record gets its own verdict (accepted, duplicate or refused naming the field that failed), so a record another submitter mis-authored does not sink the batch and a resend of a held (source, source_event_id) pair stores nothing. The scope is evidence - a satellite outside the authority ladder, because a submitter must be able to feed without learning what anyone queried; admin implies it like every mutating surface. The request is not idempotent by header: the intake key is what makes a resend safe, and the verdict it earns is duplicate, not a replay.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvidenceSubmission"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "One verdict per record, plus the batch counts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceBatchResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Credential lacks the evidence scope; admin implies it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Malformed body, an empty or oversized batch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The credential has spent its evidence intake rate; the batch was refused without storing anything. The refusal is a counter in the status read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []

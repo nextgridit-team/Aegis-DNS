@@ -1,5 +1,5 @@
 {
-"contract_version": "1.0.91",
+"contract_version": "1.0.93",
   "routes": [
     {
       "method": "GET",
@@ -316,6 +316,33 @@
       "destructive": true
     },
     {
+      "method": "POST",
+      "path": "/api/v1/findings/{id}/expected",
+      "scopes": [
+        "admin"
+      ],
+      "public": false,
+      "destructive": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/expected-findings",
+      "scopes": [
+        "read"
+      ],
+      "public": false,
+      "destructive": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/expected-findings/{id}",
+      "scopes": [
+        "respond"
+      ],
+      "public": false,
+      "destructive": true
+    },
+    {
       "method": "GET",
       "path": "/api/v1/stats",
       "scopes": [
@@ -377,6 +404,15 @@
       ],
       "public": false,
       "destructive": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/evidence",
+      "scopes": [
+        "evidence"
+      ],
+      "public": false,
+      "destructive": true
     }
   ]
 }

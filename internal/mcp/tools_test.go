@@ -58,6 +58,7 @@ func newFixture(t *testing.T) *fixture {
 		Syncer:    ingest.NewSyncer(store, ingest.NewFetcher("0.1.0"), adapters, now),
 		Approvals: store,
 		Webhooks:  store,
+		Evidence:  store,
 		Bus:       bus, Now: now, CompilerVersion: "0.1.0",
 	})
 	if err != nil {
@@ -234,10 +235,19 @@ func TestToolScopeMatchesServiceContract(t *testing.T) {
 		case "", app.ScopeRead, app.ScopeAdmin:
 		case app.ScopeRespond:
 			// respond is incident response on evidence the store already holds. A tool at
-			// that scope may acknowledge or close a finding; it still cannot touch
-			// permanent policy or configuration, which is the line the scope draws.
-			if tl.Name != "findings.set_status" {
-				t.Errorf("%s declares the respond scope; acknowledging or closing a finding is the only tool action it carries", tl.Name)
+			// that scope may acknowledge or close a finding, or bring behaviour back into
+			// view by removing a mark; it still cannot touch permanent policy or
+			// configuration, which is the line the scope draws.
+			if tl.Name != "findings.set_status" && tl.Name != "findings.remove_expected" {
+				t.Errorf("%s declares the respond scope; triage of a finding and removing a mark are the only tool actions it carries", tl.Name)
+			}
+		case app.ScopeEvidence:
+			// The intake scope sits outside the authority ladder: a submitter must be able
+			// to feed without learning what anyone queried. Submitting a batch is the only
+			// action it carries, and it is a mutation of the store the same way the other
+			// mutating tools' are.
+			if tl.Name != "evidence.submit" {
+				t.Errorf("%s declares the evidence scope; submitting external records is the only tool action it carries", tl.Name)
 			}
 		default:
 			t.Errorf("%s declares unknown scope %q", tl.Name, tl.Scope)
@@ -250,8 +260,8 @@ func TestToolScopeMatchesServiceContract(t *testing.T) {
 		// answer.
 		// A read tool may require admin (auth.list_tokens: credential metadata is not a
 		// read for everyone). What may not happen is a mutation declared at read.
-		if tl.Name != "auth.issue_token" && tl.Mutating && tl.Scope != app.ScopeAdmin && tl.Scope != app.ScopeRespond {
-			t.Errorf("%s mutates without an admin or respond declaration", tl.Name)
+		if tl.Name != "auth.issue_token" && tl.Mutating && tl.Scope != app.ScopeAdmin && tl.Scope != app.ScopeRespond && tl.Scope != app.ScopeEvidence {
+			t.Errorf("%s mutates without an admin, respond or evidence declaration", tl.Name)
 		}
 	}
 }
@@ -382,6 +392,10 @@ func minimalArgs(t *testing.T, name string) json.RawMessage {
 		return json.RawMessage(`{"id":"pol-000000","name":"x","mode":"enforce","rules":[{"pattern":"a.example","match":"exact","action":"nxdomain"}]}`)
 	case "policies.create":
 		return json.RawMessage(`{"name":"x","mode":"enforce","rules":[{"pattern":"a.example","match":"exact","action":"nxdomain"}]}`)
+	case "findings.mark_expected":
+		return json.RawMessage(`{"id":"fnd-000000","note":"known"}`)
+	case "findings.remove_expected":
+		return json.RawMessage(`{"id":"exp-000000"}`)
 	case "findings.set_status":
 		return json.RawMessage(`{"id":"fnd-000000","status":"acknowledged"}`)
 	default:

@@ -209,6 +209,23 @@ type Deps struct {
 	// than an empty one.
 	Detection DetectionRuntime
 
+	// Evidence stores the external records the intake accepts. Nil makes construction
+	// fail closed: a nil store would accept records into a void, the same fail-open shape
+	// the approvals and webhook stores refuse.
+	Evidence EvidenceStore
+	// EvidencePolicy is the intake's limits: batch size, entities per record, rate,
+	// clock skew and correlation tolerance. Zero fields take the shipped defaults, and
+	// the status read reports the policy in effect, defaults included.
+	EvidencePolicy EvidencePolicy
+	// EvidenceLimiter is the per-credential intake rate. Nil means New builds one from
+	// the policy's rate, so the surface is bounded even in a wiring that forgot it.
+	EvidenceLimiter *EvidenceLimiter
+	// EvidenceClients resolves a submitted client entity through this deployment's
+	// bindings: the same most-specific-prefix index the answer path applies, replaced
+	// wholesale on reload. Nil means no address resolves and no record is stamped - the
+	// honest answer for a process with no resolver config, not a silent second rule.
+	EvidenceClients ClientResolver
+
 	// MaxPageSize clamps every page. Zero means 100.
 	MaxPageSize int
 	// MaxTempTTL clamps a temporary policy's TTL. Zero means 24h (config.policy.max_temp_ttl).
@@ -273,6 +290,7 @@ type Services struct {
 	Approvals    ApprovalService
 	Findings     FindingService
 	Webhooks     WebhookService
+	Evidence     EvidenceService
 }
 
 // New wires the services.
@@ -295,6 +313,17 @@ func New(d Deps) (*Services, error) {
 	if d.Webhooks == nil {
 		// Same rule for webhooks: a nil store would accept subscriptions into a void.
 		return nil, errors.New("app: a Webhooks store is required; a nil store would fail open")
+	}
+	if d.Evidence == nil {
+		// Same rule for the evidence intake: a nil store would accept records into a
+		// void, and a caller would be told its evidence is held when nothing is.
+		return nil, errors.New("app: an Evidence store is required; a nil store would fail open")
+	}
+	d.EvidencePolicy = d.EvidencePolicy.withDefaults()
+	if d.EvidenceLimiter == nil {
+		// The rate is a bound on the intake surface, so a wiring that forgot the
+		// limiter still gets one from the policy rather than an unbounded intake.
+		d.EvidenceLimiter = NewEvidenceLimiter(d.EvidencePolicy.RatePerMinute)
 	}
 	if d.MaxTempTTL <= 0 {
 		d.MaxTempTTL = 24 * time.Hour
@@ -319,6 +348,7 @@ func New(d Deps) (*Services, error) {
 		Idempotency:  &idempotencyService{base: base},
 		Findings:     &findingService{base: base},
 		Webhooks:     &webhookService{base: base},
+		Evidence:     &evidenceService{base: base},
 	}, nil
 }
 

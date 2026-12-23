@@ -178,3 +178,19 @@ func TestAPassReportsWhatItChanged(t *testing.T) {
 		t.Fatalf("a pass behind the stored position reported %+v, want nothing", replay)
 	}
 }
+
+func TestARepeatAMarkSuppressesReportsNothing(t *testing.T) {
+	s, _ := testStore(t)
+	opened := commitPass(t, s, FindingPass{Cursor: 1, Raised: []FindingRow{proposal("det_1", nil)}})
+	if len(opened.Opened) != 1 || opened.Opened[0].ID != "det_1" {
+		t.Fatalf("first pass opened %+v, want det_1", opened.Opened)
+	}
+	mark(t, s, "exp_1", "det_1")
+	later := passAt.Add(2 * time.Hour)
+	suppressed := commitPass(t, s, FindingPass{Cursor: 2, At: later, Raised: []FindingRow{
+		proposal("det_2", func(r *FindingRow) { r.LastSeen = later }),
+	}})
+	if len(suppressed.Opened) != 0 || len(suppressed.Updated) != 0 || len(suppressed.Closed) != 0 {
+		t.Fatalf("a pass a mark suppressed reported %+v, want nothing to announce", suppressed)
+	}
+}

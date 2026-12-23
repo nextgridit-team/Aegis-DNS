@@ -23,6 +23,7 @@ import (
 	"github.com/nextgridit-team/aegis-dns/internal/auth"
 	"github.com/nextgridit-team/aegis-dns/internal/config"
 	"github.com/nextgridit-team/aegis-dns/internal/detection"
+	"github.com/nextgridit-team/aegis-dns/internal/dns"
 	"github.com/nextgridit-team/aegis-dns/internal/events"
 	"github.com/nextgridit-team/aegis-dns/internal/events/feedbridge"
 	"github.com/nextgridit-team/aegis-dns/internal/expirysweep"
@@ -114,6 +115,32 @@ func run() error {
 			env.integer("AEGIS_RETENTION_BATCH", retention.DefaultPolicy().BatchSize),
 			"most rows one retention pass removes from one table (env AEGIS_RETENTION_BATCH)")
 
+		// External evidence intake. Every knob is a bound on what another system may
+		// push into this one, and every bound has an environment form because the
+		// shipped deployment configures the process through the compose environment.
+		// The rate is per credential, so one noisy submitter is one counter in the
+		// status read, not a fleet-wide slowdown; the window is counted from stored_at,
+		// this product's clock, so a source with a broken clock cannot extend how long
+		// its records are kept.
+		evidenceBatch = flag.Int("evidence-max-batch",
+			env.integer("AEGIS_EVIDENCE_MAX_BATCH", app.DefaultEvidencePolicy().MaxBatch),
+			"most records one evidence request may carry (env AEGIS_EVIDENCE_MAX_BATCH)")
+		evidenceEntities = flag.Int("evidence-max-entities",
+			env.integer("AEGIS_EVIDENCE_MAX_ENTITIES", app.DefaultEvidencePolicy().MaxEntities),
+			"most typed values one evidence record may name (env AEGIS_EVIDENCE_MAX_ENTITIES)")
+		evidenceRate = flag.Int("evidence-rate-per-minute",
+			env.integer("AEGIS_EVIDENCE_RATE_PER_MINUTE", app.DefaultEvidencePolicy().RatePerMinute),
+			"sustained evidence records per credential per minute (env AEGIS_EVIDENCE_RATE_PER_MINUTE)")
+		evidenceSkew = flag.Duration("evidence-clock-skew",
+			env.duration("AEGIS_EVIDENCE_CLOCK_SKEW", app.DefaultEvidencePolicy().ClockSkew),
+			"how far ahead of the receiving clock an evidence timestamp may run (env AEGIS_EVIDENCE_CLOCK_SKEW)")
+		evidenceTolerance = flag.Duration("evidence-correlation-tolerance",
+			env.duration("AEGIS_EVIDENCE_CORRELATION_TOLERANCE", app.DefaultEvidencePolicy().CorrelationTolerance),
+			"how far an evidence record may sit from a finding and still count as context (env AEGIS_EVIDENCE_CORRELATION_TOLERANCE)")
+		evidenceRetention = flag.Duration("evidence-retention-window",
+			env.duration("AEGIS_EVIDENCE_RETENTION_WINDOW", retention.DefaultPolicy().EvidenceWindow),
+			"how long an evidence record is kept, counted from when it was stored (env AEGIS_EVIDENCE_RETENTION_WINDOW)")
+
 		// Detection. The pass reads the query log the drain already committed, so every
 		// knob here is a bound on the pass's own work, and none of them can delay the
 		// drain or the resolver: how often a pass starts, how many rows one reads, how
@@ -184,11 +211,12 @@ func run() error {
 	// first tick: a window that does not apply leaves a table growing, and one applied by
 	// mistake deletes rows nobody agreed to lose.
 	policy := retention.Policy{
-		QueryWindow:   *retentionQueries,
-		AuditWindow:   *retentionAudit,
-		FindingWindow: *retentionFindings,
-		SweepInterval: *retentionEvery,
-		BatchSize:     *retentionBatch,
+		QueryWindow:    *retentionQueries,
+		AuditWindow:    *retentionAudit,
+		FindingWindow:  *retentionFindings,
+		EvidenceWindow: *evidenceRetention,
+		SweepInterval:  *retentionEvery,
+		BatchSize:      *retentionBatch,
 	}
 	if err := policy.Validate(); err != nil {
 		return err
@@ -226,12 +254,17 @@ func run() error {
 	// a named file that cannot be read, does not parse, or declares no binding is a start-up
 	// failure naming the file, not a refusal an operator meets on every publish.
 	clients := config.ClientIdentity{}
+	// evidenceClients is the same file's bindings as the index the resolver applies, so a
+	// submitted client entity stamps the same client the answer path would stamp for the
+	// same address. No file means no bindings, and no address resolves.
+	var evidenceClients []config.ClientBinding
 	if *resolverConfig != "" {
-		loaded, err := config.LoadClientIdentity(*resolverConfig)
+		loaded, bindings, err := config.LoadClients(*resolverConfig)
 		if err != nil {
 			return fmt.Errorf("-resolver-config: %w", err)
 		}
 		clients = loaded
+		evidenceClients = bindings
 		logger.Info("client scope", "resolver_config", *resolverConfig,
 			"tags", fmt.Sprint(clients.Tags()), "bindings", len(clients.IDs()))
 	} else {
@@ -325,21 +358,30 @@ func run() error {
 	}
 
 	deps := app.Deps{
-		Feeds:       store,
-		Policies:    store,
-		Audit:       store,
-		Queries:     store,
-		Tokens:      store,
-		System:      store,
-		Publisher:   comp,
-		Syncer:      syncer,
-		Auth:        manager,
-		Bus:         bus,
-		Idempotency: store,
-		Approvals:   store,
-		Findings:    store,
-		Webhooks:    store,
-		Retention:   store,
+		Feeds:           store,
+		Policies:        store,
+		Audit:           store,
+		Queries:         store,
+		Tokens:          store,
+		System:          store,
+		Publisher:       comp,
+		Syncer:          syncer,
+		Auth:            manager,
+		Bus:             bus,
+		Idempotency:     store,
+		Approvals:       store,
+		Findings:        store,
+		Webhooks:        store,
+		Evidence:        store,
+		EvidenceClients: dns.NewClientIndex(evidenceClients),
+		EvidencePolicy: app.EvidencePolicy{
+			MaxBatch:             *evidenceBatch,
+			MaxEntities:          *evidenceEntities,
+			RatePerMinute:        *evidenceRate,
+			ClockSkew:            *evidenceSkew,
+			CorrelationTolerance: *evidenceTolerance,
+		},
+		Retention: store,
 		RetentionPolicy: app.RetentionPolicy{
 			QueryWindow:   policy.QueryWindow,
 			AuditWindow:   policy.AuditWindow,
@@ -394,6 +436,7 @@ func run() error {
 		Log:         logger,
 	}
 	go sweeper.Run(ctx)
+	go app.NewMarkExpirer(deps, logger).Run(ctx, *expiryEvery)
 
 	// Retention. The policy is validated before the first pass, not on it: a window that would
 	// prune the audit log before the queries it records, or a window of zero on the query log,

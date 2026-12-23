@@ -167,3 +167,95 @@ func TestRowsOfTheFirstVersionAreRead(t *testing.T) {
 		}
 	}
 }
+
+// daemon is client c1 asking for one usual domain every two hours, day and night.
+func daemon(days int) []Record {
+	return calls("c1", "www.usual.example.", 0, everyOther(0, days*24)...)
+}
+
+func TestAListFromAMachineNeedsFewerPeriods(t *testing.T) {
+	from := moment(11, 20).Add(5 * time.Minute)
+	c, raised := watch(newDestination(), inOrder(daemon(12), list("c1", moment(4, 13), 2, time.Minute), list("c1", from, 12, 110*time.Second)))["c1 "]
+	if !raised || c.Severity != "low" || c.Confidence != "low" || !c.FirstSeen.Equal(from) {
+		t.Fatalf("raised %v: %+v", raised, c)
+	}
+	want := []Evidence{
+		{Metric: "new_domain_periods", Value: 5, Threshold: 4, Comparator: ">="},
+		{Metric: "times_usual", Value: 5, Threshold: 3, Comparator: ">="},
+		{Metric: "new_domains", Value: 12, Threshold: 12, Comparator: ">="},
+		{Metric: "new_domains_before", Value: 2, Threshold: 2, Comparator: "<="},
+	}
+	if len(c.Evidence) != len(want) {
+		t.Fatalf("evidence %+v", c.Evidence)
+	}
+	for i, e := range c.Evidence {
+		if e.Examples = nil; e.Metric != want[i].Metric || e.Value != want[i].Value || e.Threshold != want[i].Threshold || e.Comparator != want[i].Comparator {
+			t.Errorf("evidence %+v, want %+v", e, want[i])
+		}
+	}
+}
+
+// TestAMachineAcrossMidnight pins that the domains are counted from the day the span began, and
+// that they do not count as the machine's past.
+func TestAMachineAcrossMidnight(t *testing.T) {
+	recs := inOrder(daemon(13), list("c1", moment(11, 23).Add(15*time.Minute), 16, 110*time.Second))
+	if got := subjects(watch(newDestination(), recs)); got != "c1 " {
+		t.Errorf("raised %q", got)
+	}
+}
+
+func TestShortListsThatDoNot(t *testing.T) {
+	short := list("c1", moment(11, 20).Add(5*time.Minute), 14, 110*time.Second)
+	for name, recs := range map[string][]Record{
+		"a person":                      inOrder(person("c1", 0, 12), short),
+		"a machine with a new past":     inOrder(daemon(12), list("c1", moment(4, 13), 3, time.Minute), short),
+		"twelve domains in ten hours":   inOrder(daemon(12), list("c1", moment(11, 9).Add(5*time.Minute), 24, 25*time.Minute)),
+		"eleven domains":                inOrder(daemon(12), short[:11]),
+		"many domains in three periods": inOrder(daemon(12), list("c1", moment(11, 20).Add(5*time.Minute), 28, 30*time.Second)),
+	} {
+		if got := subjects(watch(newDestination(), recs)); got != "" {
+			t.Errorf("%s: raised %q", name, got)
+		}
+	}
+}
+
+// TestARestartInAShortListChangesNothing pins that the replay counts the domains again, and each
+// of them once.
+func TestARestartInAShortListChangesNothing(t *testing.T) {
+	short := list("c1", moment(11, 20).Add(5*time.Minute), 12, 110*time.Second)
+	twice := func(recs []Record) (out []Record) {
+		for _, r := range recs {
+			out = append(out, r, r)
+		}
+		return out
+	}
+	for _, n := range []int{12, 11} {
+		d, stored := newDestination(), map[string][]byte{}
+		recs := inOrder(daemon(12), twice(short[:8]))
+		watch(d, recs)
+		next := restarted(d, stored)
+		next.Observe(recs[len(recs)-18:], time.Time{}) // the replay
+		c, raised := watch(next, twice(short[8:n]))["c1 "]
+		if raised != (n == 12) {
+			t.Errorf("%d domains around a restart: raised %v", n, raised)
+		}
+		if raised && len(c.Evidence[0].Examples) != 3 {
+			t.Errorf("examples %v", c.Evidence[0].Examples)
+		}
+	}
+}
+
+// TestOneBuildIsNeverAList pins the least number of periods, whatever the setting, and that the
+// domains kept for it are bounded.
+func TestOneBuildIsNeverAList(t *testing.T) {
+	cfg := DefaultDestinationConfig()
+	cfg.MinPeriods = 3
+	d := NewDestination(StateFactory{MaxClients: 100, MaxDomains: 1000}, cfg)
+	recs := inOrder(daemon(12), list("c1", moment(11, 20).Add(5*time.Minute), 28, time.Second))
+	if got := subjects(watch(d, recs)); got != "" {
+		t.Errorf("raised %q", got)
+	}
+	if kept := d.recent.At(stableHash("c1")); kept == nil || len(kept.fresh) != burstDomains {
+		t.Errorf("kept %+v, want %d domains", kept, burstDomains)
+	}
+}

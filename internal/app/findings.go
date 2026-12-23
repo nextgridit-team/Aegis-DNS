@@ -8,7 +8,6 @@ import (
 
 	"github.com/nextgridit-team/aegis-dns/internal/audit"
 	"github.com/nextgridit-team/aegis-dns/internal/detection"
-	"github.com/nextgridit-team/aegis-dns/internal/events"
 	"github.com/nextgridit-team/aegis-dns/internal/storage"
 )
 
@@ -20,6 +19,7 @@ type FindingStore interface {
 	ListFindings(ctx context.Context, f storage.FindingFilter) ([]storage.FindingRow, error)
 	GetFinding(ctx context.Context, id string) (storage.FindingRow, error)
 	SetFindingStatus(ctx context.Context, id, status string, at time.Time) (storage.FindingRow, error)
+	FindingMarkStore
 }
 
 // FindingService is the triage surface. Reads are read scope like every other listing;
@@ -34,6 +34,16 @@ type FindingService interface {
 	// SetFindingStatus [mutate] [scope: respond] acknowledges or closes one finding. A
 	// close must say why; a closed finding is refused, because it is immutable history.
 	SetFindingStatus(ctx context.Context, id string, d FindingStatusChange) (storage.FindingRow, error)
+	// MarkFindingExpected [mutate] [scope: admin] closes a finding and keeps its detector from
+	// opening another about the same client and domain, up to its severity, until the mark
+	// expires. It is admin because it hides behaviour for weeks: a responder's credential, or
+	// an agent misled by the names it reads, must not be able to silence a detector.
+	MarkFindingExpected(ctx context.Context, id string, e FindingExpectation) (storage.FindingMark, error)
+	// ListExpectedFindings [read] [scope: read] pages the valid marks with what each one hid.
+	ListExpectedFindings(ctx context.Context, f FindingMarkFilter) (FindingMarkPage, error)
+	// RemoveExpectedFinding [mutate] [scope: respond] ends a mark early. It only brings
+	// behaviour back into view, so it needs less than setting one.
+	RemoveExpectedFinding(ctx context.Context, id string) error
 }
 
 // FindingFilter narrows a findings listing. The fields are the route table's filters with
@@ -204,14 +214,6 @@ func (s *findingService) recordStatusChange(ctx context.Context, p Principal, o 
 	if d.Status != storage.FindingClosed {
 		return nil
 	}
-	// The event is the design's finding.closed with the operator reason; the audit entry
-	// written above is the record, and a delivery problem does not undo the close.
-	if err := s.publishEvent(events.TypeFindingClosed, FindingClosedEvent{
-		ID: row.ID, Reason: storage.CloseReasonOperator, Closed: s.now(),
-	}); err != nil {
-		// The close stands: the audit entry is the record, and a reader that misses this
-		// event still sees the closed finding in the listing.
-		_ = err
-	}
+	s.announceClose(row.ID)
 	return nil
 }

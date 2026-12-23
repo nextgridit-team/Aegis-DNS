@@ -259,7 +259,8 @@ func TestKnownTypesListsTheWholeVocabulary(t *testing.T) {
 	want := []string{
 		events.TypeFeedStale, events.TypePolicyExpired, events.TypePolicyPublished,
 		events.TypePolicyReverted, events.TypePolicyDeleted, events.TypeFindingRaised,
-		events.TypeFindingUpdated, events.TypeFindingClosed, events.TypeRetentionPruned,
+		events.TypeFindingUpdated, events.TypeFindingClosed, events.TypeEvidenceReceived,
+		events.TypeRetentionPruned,
 		events.TypeRetentionPruneFailed, events.TypeRetentionDisabled,
 	}
 	if len(got) != len(want) {
