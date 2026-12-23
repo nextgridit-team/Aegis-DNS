@@ -67,6 +67,8 @@ var historyBehaviours = []behaviour{
 	{name: "history-late-night", attack: false, emit: emitHistoryLateNight},
 	{name: "history-server-upgrade", attack: false, emit: emitHistoryServerUpgrade},
 	{name: "history-time-zone", attack: false, emit: emitHistoryTimeZone},
+	{name: "history-till-new", attack: true, emit: emitHistoryTillNew},
+	{name: "history-tablet-holiday", attack: false, emit: emitHistoryTabletHoliday},
 }
 
 // generateHistory builds the history clients, one for each behaviour unless they share names.

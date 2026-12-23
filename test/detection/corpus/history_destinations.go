@@ -81,3 +81,42 @@ func emitHistoryTimeZone(rng *rand.Rand, start time.Time, span time.Duration) []
 	}
 	return records(append(officeDays(rng, own, start, away), qs...))
 }
+
+func emitHistoryTillNew(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// A shop's till: its maker's two names, once each during opening hours, every day. From the
+	// evening of the fifteenth day it asks for a new domain about every fifty minutes, from
+	// eight in the evening to six in the morning, two nights long.
+	maker := ownDomains(rng, 1)[0]
+	var qs []query
+	for d := start; d.Before(start.Add(span)); d = d.Add(day) {
+		for _, host := range []string{"till.", "stock."} {
+			qs = append(qs, lookupAt(host+maker, d.Add(8*time.Hour+between(rng, 0, 10*time.Hour))))
+		}
+	}
+	name := "cdn." + ownDomains(rng, 1)[0]
+	for night := range 2 {
+		from := start.Add(historyLearning + time.Duration(night)*day + 20*time.Hour)
+		qs = append(qs, repeat(from, from.Add(10*time.Hour), name, func() time.Duration { return between(rng, 40*time.Minute, 60*time.Minute) })...)
+	}
+	return records(qs)
+}
+
+func emitHistoryTabletHoliday(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// A tablet used between seven and ten in the evening, three lookups a day. On the sixteenth
+	// day, a holiday, it is used from eight to one: a new game and the usual sites.
+	own := ownDomains(rng, 4)
+	game := ownDomains(rng, 1)[0]
+	var qs []query
+	for d := start; d.Before(start.Add(span)); d = d.Add(day) {
+		for range 3 {
+			qs = append(qs, lookupAt(hostOf(rng, oneOf(rng, own)), d.Add(19*time.Hour+between(rng, 0, 3*time.Hour))))
+		}
+	}
+	morning := start.Add(historyLearning + day + 8*time.Hour)
+	return records(append(qs, spread(rng, morning, 5*time.Hour, 15, func(i int) query {
+		if i%2 == 0 {
+			return lookupAt(hostOf(rng, game), morning)
+		}
+		return lookupAt(hostOf(rng, oneOf(rng, own)), morning)
+	})...))
+}

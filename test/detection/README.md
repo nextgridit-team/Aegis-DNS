@@ -115,6 +115,8 @@ windows of a few hours are scored here too, and what they name among these clien
 | `history-late-night` | one night of work until one, with two new sites |
 | `history-server-upgrade` | a server fetches packages from a new domain twice, in twenty minutes each |
 | `history-time-zone` | a traveller whose working hours move by eight hours, with one new site |
+| `history-till-new` | attack: a shop's till, silent after closing, asks for a new domain through two nights |
+| `history-tablet-holiday` | a tablet used in the evening is used all morning in the holidays, with a new game |
 
 The rules of the challenge split apply. The clients ask for about sixteen names a working day, far
 less than real ones, so that two weeks fit into the size limit. The split therefore cannot say what
