@@ -168,14 +168,14 @@ func TestRowsOfTheFirstVersionAreRead(t *testing.T) {
 	}
 }
 
-// daemon asks for one usual domain every two hours, day and night.
-func daemon(client string, from, to int) []Record {
-	return calls(client, "www.usual.example.", from, everyOther(0, (to-from)*24)...)
+// daemon is client c1 asking for one usual domain every two hours, day and night.
+func daemon(days int) []Record {
+	return calls("c1", "www.usual.example.", 0, everyOther(0, days*24)...)
 }
 
 func TestAListFromAMachineNeedsFewerPeriods(t *testing.T) {
 	from := moment(11, 20).Add(5 * time.Minute)
-	c, raised := watch(newDestination(), inOrder(daemon("c1", 0, 12), list("c1", moment(4, 13), 2, time.Minute), list("c1", from, 12, 110*time.Second)))["c1 "]
+	c, raised := watch(newDestination(), inOrder(daemon(12), list("c1", moment(4, 13), 2, time.Minute), list("c1", from, 12, 110*time.Second)))["c1 "]
 	if !raised || c.Severity != "low" || c.Confidence != "low" || !c.FirstSeen.Equal(from) {
 		t.Fatalf("raised %v: %+v", raised, c)
 	}
@@ -198,7 +198,7 @@ func TestAListFromAMachineNeedsFewerPeriods(t *testing.T) {
 // TestAMachineAcrossMidnight pins that the domains are counted from the day the span began, and
 // that they do not count as the machine's past.
 func TestAMachineAcrossMidnight(t *testing.T) {
-	recs := inOrder(daemon("c1", 0, 13), list("c1", moment(11, 23).Add(15*time.Minute), 16, 110*time.Second))
+	recs := inOrder(daemon(13), list("c1", moment(11, 23).Add(15*time.Minute), 16, 110*time.Second))
 	if got := subjects(watch(newDestination(), recs)); got != "c1 " {
 		t.Errorf("raised %q", got)
 	}
@@ -208,10 +208,10 @@ func TestShortListsThatDoNot(t *testing.T) {
 	short := list("c1", moment(11, 20).Add(5*time.Minute), 14, 110*time.Second)
 	for name, recs := range map[string][]Record{
 		"a person":                      inOrder(person("c1", 0, 12), short),
-		"a machine with a new past":     inOrder(daemon("c1", 0, 12), list("c1", moment(4, 13), 3, time.Minute), short),
-		"twelve domains in ten hours":   inOrder(daemon("c1", 0, 12), list("c1", moment(11, 9).Add(5*time.Minute), 24, 25*time.Minute)),
-		"eleven domains":                inOrder(daemon("c1", 0, 12), short[:11]),
-		"many domains in three periods": inOrder(daemon("c1", 0, 12), list("c1", moment(11, 20).Add(5*time.Minute), 28, 30*time.Second)),
+		"a machine with a new past":     inOrder(daemon(12), list("c1", moment(4, 13), 3, time.Minute), short),
+		"twelve domains in ten hours":   inOrder(daemon(12), list("c1", moment(11, 9).Add(5*time.Minute), 24, 25*time.Minute)),
+		"eleven domains":                inOrder(daemon(12), short[:11]),
+		"many domains in three periods": inOrder(daemon(12), list("c1", moment(11, 20).Add(5*time.Minute), 28, 30*time.Second)),
 	} {
 		if got := subjects(watch(newDestination(), recs)); got != "" {
 			t.Errorf("%s: raised %q", name, got)
@@ -231,7 +231,7 @@ func TestARestartInAShortListChangesNothing(t *testing.T) {
 	}
 	for _, n := range []int{12, 11} {
 		d, stored := newDestination(), map[string][]byte{}
-		recs := inOrder(daemon("c1", 0, 12), twice(short[:8]))
+		recs := inOrder(daemon(12), twice(short[:8]))
 		watch(d, recs)
 		next := restarted(d, stored)
 		next.Observe(recs[len(recs)-18:], time.Time{}) // the replay
@@ -251,7 +251,7 @@ func TestOneBuildIsNeverAList(t *testing.T) {
 	cfg := DefaultDestinationConfig()
 	cfg.MinPeriods = 3
 	d := NewDestination(StateFactory{MaxClients: 100, MaxDomains: 1000}, cfg)
-	recs := inOrder(daemon("c1", 0, 12), list("c1", moment(11, 20).Add(5*time.Minute), 28, time.Second))
+	recs := inOrder(daemon(12), list("c1", moment(11, 20).Add(5*time.Minute), 28, time.Second))
 	if got := subjects(watch(d, recs)); got != "" {
 		t.Errorf("raised %q", got)
 	}
