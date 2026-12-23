@@ -20,6 +20,12 @@ func (s *Server) handleListPolicies(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if v := r.URL.Query().Get("source"); v != "" {
+		if err := f.Source.UnmarshalText([]byte(v)); err != nil {
+			writeProblem(w, r, app.Invalid("source", err.Error()))
+			return
+		}
+	}
 	if v := r.URL.Query().Get("enforcement"); v != "" {
 		if err := f.Enforcement.UnmarshalText([]byte(v)); err != nil {
 			writeProblem(w, r, app.Invalid("enforcement", err.Error()))

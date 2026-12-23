@@ -86,7 +86,7 @@ func TestDrainedBatchLandsInQueryLogAndStatsCountsIt(t *testing.T) {
 	// Wait for the flush ticker to move them rather than sleeping a guessed interval.
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		rows, err := store.ListQueries(ctx, "", 10)
+		rows, err := store.ListQueries(ctx, storage.QueryListFilter{}, 10)
 		if err != nil {
 			t.Fatalf("list: %v", err)
 		}
@@ -110,7 +110,7 @@ func TestDrainedBatchLandsInQueryLogAndStatsCountsIt(t *testing.T) {
 		t.Fatalf("top blocked = %+v, want ads.example x2 first", agg.TopBlocked)
 	}
 	// The stored row keeps what the answer path recorded, not a re-derived guess.
-	rows, err := store.ListQueries(ctx, "", 1)
+	rows, err := store.ListQueries(ctx, storage.QueryListFilter{}, 1)
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestDrainedRowCarriesTheClientsItResolvedTo(t *testing.T) {
 
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		rows, err := store.ListQueries(ctx, "", 10)
+		rows, err := store.ListQueries(ctx, storage.QueryListFilter{}, 10)
 		if err != nil {
 			t.Fatalf("list: %v", err)
 		}

@@ -36,7 +36,7 @@ func TestRecordQueriesWritesTheWholeBatch(t *testing.T) {
 	if n != 2 {
 		t.Fatalf("wrote %d rows, want 2", n)
 	}
-	got, err := store.ListQueries(ctx, "", 10)
+	got, err := store.ListQueries(ctx, storage.QueryListFilter{}, 10)
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -65,7 +65,7 @@ func TestRecordQueriesIsOneTransaction(t *testing.T) {
 	if err == nil {
 		t.Fatal("a batch with a nameless row was accepted")
 	}
-	got, err := store.ListQueries(ctx, "", 10)
+	got, err := store.ListQueries(ctx, storage.QueryListFilter{}, 10)
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}

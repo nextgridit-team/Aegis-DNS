@@ -9,6 +9,7 @@ import (
 
 	"github.com/nextgridit-team/aegis-dns/internal/app"
 	"github.com/nextgridit-team/aegis-dns/internal/audit"
+	"github.com/nextgridit-team/aegis-dns/internal/storage"
 )
 
 // TestParsePeerRecordsOnlyObservedAddress is the audit-integrity guard. The address an audit
@@ -94,7 +95,7 @@ func TestMCPHTTPAuditRecordsObservedPeer(t *testing.T) {
 		"rules": []map[string]any{{"pattern": "audited.example.test", "match": "exact", "action": "nxdomain"}},
 	})
 
-	rows, err := f.store.ListAudit(context.Background(), "", 50)
+	rows, err := f.store.ListAudit(context.Background(), storage.AuditListFilter{}, 50)
 	if err != nil {
 		t.Fatalf("list audit: %v", err)
 	}

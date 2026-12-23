@@ -616,8 +616,77 @@ func (s *Store) AppendAudit(ctx context.Context, e audit.Entry) (audit.Entry, er
 	return e, nil
 }
 
-// ListAudit pages the chain newest-first. Cursor is the last seq of the previous page.
-func (s *Store) ListAudit(ctx context.Context, cursor string, limit int) ([]audit.Entry, error) {
+// AuditListFilter is one page of audit.list: the row-matching half of the read, applied where
+// the rows are. The zero value is the whole chain. Every field the service accepts is a field
+// this filter carries, so a page holds only entries that match and the cursor pages between
+// matches rather than between fetch windows.
+type AuditListFilter struct {
+	ActorID    string
+	Action     string
+	ObjectType string
+	ObjectID   string
+	Outcome    string
+	From       time.Time
+	To         time.Time
+	// Cursor is the last seq of the previous page, exactly as the wire carries it.
+	Cursor string
+}
+
+// A sqlPredicate is one optional WHERE clause: the literal SQL (with its ? placeholder) and the
+// argument that fills it, applied when When holds. Keeping the pair together means the
+// placeholder and its value can never drift apart, which a hand-built args list has to be
+// re-read to believe.
+type sqlPredicate struct {
+	sql  string
+	arg  any
+	when bool
+}
+
+// predicates folds the table into a WHERE clause body and its arguments, in the order the
+// placeholders appear. The clause is empty when nothing applies.
+func predicates(preds []sqlPredicate) (string, []any) {
+	where := []string{}
+	args := []any{}
+	for _, p := range preds {
+		if p.when {
+			where = append(where, p.sql)
+			args = append(args, p.arg)
+		}
+	}
+	return strings.Join(where, " AND "), args
+}
+
+// parseCursor64 reads a paging cursor as a row id. An unparseable cursor constrains nothing:
+// the service only mints cursors from row ids, so a value that does not parse is not a cursor
+// this store wrote, and paging on it anyway would turn garbage into an empty answer.
+func parseCursor64(cursor string) (int64, bool) {
+	id, err := strconv.ParseInt(cursor, 10, 64)
+	return id, err == nil
+}
+
+// auditPredicates turns the filter into the predicates the chain read carries: each accepted
+// field becomes one clause with a ? placeholder, and the value rides args, so a value never
+// appears in the statement text. The zero value of a field means "no constraint"; the cursor
+// leads because it is the paging bound, and the rest follow in the filter's own order.
+func auditPredicates(f AuditListFilter) (string, []any) {
+	seq, hasSeq := parseCursor64(f.Cursor)
+	return predicates([]sqlPredicate{
+		{sql: "seq < ?", arg: seq, when: hasSeq},
+		{sql: "actor_id = ?", arg: f.ActorID, when: f.ActorID != ""},
+		{sql: "action = ?", arg: f.Action, when: f.Action != ""},
+		{sql: "object_type = ?", arg: f.ObjectType, when: f.ObjectType != ""},
+		{sql: "object_id = ?", arg: f.ObjectID, when: f.ObjectID != ""},
+		{sql: "outcome = ?", arg: f.Outcome, when: f.Outcome != ""},
+		{sql: "at >= ?", arg: formatTime(f.From), when: !f.From.IsZero()},
+		{sql: "at < ?", arg: formatTime(f.To), when: !f.To.IsZero()},
+	})
+}
+
+// ListAudit pages the chain newest-first, narrowed by the filter's fields in the statement
+// that reads them. Cursor is the last seq of the previous page. The filters do not touch the
+// chain: links are read, never rewritten, and the window bounds compare the stored TEXT the
+// same way QueryStats compares its window, so the two reads age a window identically.
+func (s *Store) ListAudit(ctx context.Context, f AuditListFilter, limit int) ([]audit.Entry, error) {
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}
@@ -625,13 +694,10 @@ func (s *Store) ListAudit(ctx context.Context, cursor string, limit int) ([]audi
 	q := `SELECT seq, id, at, actor_id, actor_kind, token_id, remote_addr, scope, transport,
 	             route, method, action, object_type, object_id, outcome, detail, prev_hash, hash
 	      FROM audit_log`
-	args := []any{}
-	if cursor != "" {
-		seq, err := strconv.ParseInt(cursor, 10, 64)
-		if err == nil {
-			q += ` WHERE seq < ?`
-			args = append(args, seq)
-		}
+	pred, args := auditPredicates(f)
+	if pred != "" {
+		// #nosec G202 -- pred joins constant literals only; every value rides args as a ?
+		q += " WHERE " + pred
 	}
 	q += ` ORDER BY seq DESC LIMIT ?`
 	args = append(args, limit)
@@ -784,21 +850,61 @@ func (s *Store) RecordQuery(ctx context.Context, q QueryRow) (QueryRow, error) {
 	return q, nil
 }
 
-// ListQueries pages recorded queries newest-first. Cursor is the last id.
-func (s *Store) ListQueries(ctx context.Context, cursor string, limit int) ([]QueryRow, error) {
+// QueryListFilter is one page of queries.list: the row-matching half of the read, applied
+// where the rows are. The zero value is the whole log. Every field the service accepts is a
+// field this filter carries, so a page holds only rows that match and the cursor pages
+// between matches rather than between fetch windows.
+type QueryListFilter struct {
+	Since    time.Time
+	Until    time.Time
+	ClientID string
+	Name     string
+	Action   string
+	Rcode    *int
+	// Cursor is the last id of the previous page, exactly as the wire carries it.
+	Cursor string
+}
+
+// queryPredicates turns the filter into the predicates the log read carries: each accepted
+// field becomes one clause with a ? placeholder, and the value rides args, so a value never
+// appears in the statement text. The zero value of a field means "no constraint". Rcode is a
+// pointer - the wire carries "no rcode" as an absent field - so its row is appended only when
+// the pointer holds one, after the always-safe rows.
+func queryPredicates(f QueryListFilter) (string, []any) {
+	id, hasID := parseCursor64(f.Cursor)
+	preds := []sqlPredicate{
+		{sql: "id < ?", arg: id, when: hasID},
+		{sql: "at >= ?", arg: formatTime(f.Since), when: !f.Since.IsZero()},
+		{sql: "at < ?", arg: formatTime(f.Until), when: !f.Until.IsZero()},
+		{sql: "client_id = ?", arg: f.ClientID, when: f.ClientID != ""},
+		{sql: "lower(rtrim(name, '.')) = lower(rtrim(?, '.'))", arg: f.Name, when: f.Name != ""},
+		{sql: "action = ?", arg: f.Action, when: f.Action != ""},
+	}
+	if f.Rcode != nil {
+		preds = append(preds, sqlPredicate{sql: "rcode = ?", arg: *f.Rcode, when: true})
+	}
+	return predicates(preds)
+}
+
+// ListQueries pages recorded queries newest-first, narrowed by the filter's fields in the
+// statement that reads them. Cursor is the last id.
+//
+// The window bounds compare the stored TEXT the same way QueryStats does - `at >= ?` on the
+// formatted instant - so list and stats answer "what is in [since, until)?" with one
+// definition rather than two that agree only to the second. The name match keeps the rule the
+// service applied by hand: case-insensitive with a trailing dot on either side. Wire names
+// are ASCII, so SQLite's lower() folds exactly what strings.EqualFold folded.
+func (s *Store) ListQueries(ctx context.Context, f QueryListFilter, limit int) ([]QueryRow, error) {
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}
 	limit = clampLimit(limit)
 	q := `SELECT id, at, client_id, client_tag, name, qtype, rcode, action, rule_id,
-	             generation, upstream, elapsed_us FROM query_log`
-	args := []any{}
-	if cursor != "" {
-		id, err := strconv.ParseInt(cursor, 10, 64)
-		if err == nil {
-			q += ` WHERE id < ?`
-			args = append(args, id)
-		}
+             generation, upstream, elapsed_us FROM query_log`
+	pred, args := queryPredicates(f)
+	if pred != "" {
+		// #nosec G202 -- pred joins constant literals only; every value rides args as a ?
+		q += " WHERE " + pred
 	}
 	q += ` ORDER BY id DESC LIMIT ?`
 	args = append(args, limit)
