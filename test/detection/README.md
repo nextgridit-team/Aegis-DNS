@@ -38,6 +38,7 @@ positive, and an attack client no candidate names is a false negative.
 | `frequency` | a high sustained query rate over ordinary names |
 | `breadth` | many distinct dictionary subdomain labels under one parent |
 | `newdest` | a stable baseline, then a burst of distinct new names |
+| `blockedretry` | one policy-blocked name, asked for minutes apart for hours |
 
 ### Benign look-alikes
 
@@ -56,6 +57,7 @@ shape that shares it:
 | `discovery` | SRV lookups under `_service._tcp` labels — many labels under a few parents |
 | `idn` | internationalized names in punycode wire form (`xn--`) — labels that read as encoded data |
 | `browsing` | plain browsing on a handful of ordinary names — the control group |
+| `adblocked` | an ad page behind a block list — the same blocked answers in stub-shaped bursts, a page refresh apart |
 
 ### The split
 
@@ -151,6 +153,7 @@ windows of a few hours are scored here too, and what they name among these clien
 | `history-server-backup` | a server copies its data to a new service of three domains every night |
 | `history-server-timer` | attack: a program on a server calls a new domain every hour, to within a few seconds |
 | `history-camera-replaced` | attack: a program on a camera ends the maker's software and calls its own domain every three hours |
+| `history-contained-retry` | attack: a contained client keeps asking for the mail domain it always used, after the containment took everything else away |
 
 The rules of the challenge split apply. The clients ask for about sixteen names a working day, far
 less than real ones, so that two weeks fit into the size limit. The split therefore cannot say what

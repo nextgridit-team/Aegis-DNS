@@ -124,6 +124,9 @@ var challengeBehaviours = []behaviour{
 	{name: "walk-short-names", attack: true, single: true, emit: emitWalkShortNames},
 	{name: "farm-large", attack: false, single: true, emit: emitFarmLarge},
 	{name: "farms-mixed", attack: false, single: true, emit: emitFarmsMixed},
+	// A blocked name reached through a CNAME rule, retried on a slow timer; see
+	// corpus_blocked.go.
+	{name: "blocked-cname", attack: true, emit: emitBlockedCNAME},
 }
 
 // generateChallenge builds the challenge clients, numbered after the main corpus's.

@@ -111,6 +111,9 @@ var historyBehaviours = []behaviour{
 	// Added after that measurement, against the two signals that looked useful in it.
 	{name: "history-server-timer", attack: true, emit: emitHistoryServerTimer},
 	{name: "history-camera-replaced", attack: true, emit: emitHistoryCameraReplaced},
+	// Added before the detector that counts retries against a block; see
+	// corpus_blocked.go.
+	{name: "history-contained-retry", attack: true, emit: emitHistoryContainedRetry},
 }
 
 // generateHistory builds the history clients, one for each behaviour unless they share names.
