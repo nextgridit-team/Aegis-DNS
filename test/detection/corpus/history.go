@@ -121,6 +121,14 @@ var historyBehaviours = []behaviour{
 	// Added after that rule was settled.
 	{name: "history-inventory-parts", attack: false, emit: emitHistoryInventoryParts},
 	{name: "history-walk-within", attack: true, emit: emitHistoryWalkWithin},
+	// Added before the frequency detector knew a client's usual hours; see history_rates.go.
+	{name: "history-job-nightly", attack: false, emit: emitHistoryJobNightly},
+	{name: "history-job-alternate", attack: false, emit: emitHistoryJobAlternate},
+	{name: "history-job-grows", attack: false, emit: emitHistoryJobGrows},
+	{name: "history-workday-rush", attack: false, emit: emitHistoryWorkdayRush},
+	{name: "history-rate-beside", attack: true, emit: emitHistoryRateBeside},
+	{name: "history-rate-above", attack: true, emit: emitHistoryRateAbove},
+	{name: "history-rate-nights", attack: true, emit: emitHistoryRateNights},
 }
 
 // generateHistory builds the history clients, one for each behaviour unless they share names.
