@@ -55,8 +55,8 @@ newest behaviour — and it is rate-limited: at most one update per finding per 
 pace instead of the pass's. `finding.closed` now also fires when a quiet interval ends a finding, reason `quiet`,
 not only when an operator does. The status read reports each pass's openings, merges, closes and refused updates, and
 the update gate's own bounded state. The read-only dashboard lists the open findings — detector, domain, severity,
-occurrences and the span, one page newest first — through the service layer, with the same escaping every other table
-gets.
+the evidence that crossed with the examples quoted, occurrences and the span, one page newest first — through the
+service layer, with the same escaping every other table gets.
 
 **What you must do:** nothing. A subscriber that never wanted the new events simply sees them in the stream it
 already reads; the payloads are documented in the SSE route's description. Contract 1.0.90: the publish-status

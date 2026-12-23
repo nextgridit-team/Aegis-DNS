@@ -215,7 +215,8 @@ The first is the ordinary shape: an empty host is `127.0.0.1`, so the page is re
 this machine. The second exposes it, deliberately.
 
 The page shows the traffic figures, the most-blocked names, the first page of policies, the first
-page of open findings — detector, domain, severity, occurrences, span, newest first — and a live
+page of open findings — detector, domain, severity, the evidence that crossed with the examples
+quoted, occurrences, span, newest first — and a live
 event list. It reads through the application service layer, so what it shows and what
 `/api/v1/stats` and `/api/v1/findings` answer come from the same calls. There is no credential of its own: blocked names,
 policy text and finding fields are visible to anyone who can reach the listener, which is why the default host is

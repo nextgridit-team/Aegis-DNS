@@ -184,20 +184,21 @@ func openFindingsPage(t *testing.T, rows string) app.FindingPage {
 }
 
 // TestDashboardListsOpenFindings checks that the open-findings table shows what the service
-// returned — detector, domain, severity, occurrences and the span — and asks for open findings
-// only, because the page is triage over what is happening now.
+// returned — detector, domain, severity, the evidence that crossed, occurrences and the span —
+// and asks for open findings only, because the page is triage over what is happening now.
 func TestDashboardListsOpenFindings(t *testing.T) {
 	first := time.Date(2026, 12, 22, 4, 0, 0, 0, time.UTC)
 	last := first.Add(3 * time.Hour)
 	f := &fakeService{
 		stats:    app.Stats{WindowSeconds: 60},
-		findings: openFindingsPage(t, `{"findings":[{"detector":"tunnel.test","domain":"tunnel.example","severity":"high","occurrences":4200,"first_seen":"`+first.Format(time.RFC3339)+`","last_seen":"`+last.Format(time.RFC3339)+`","status":"open"}]}`),
+		findings: openFindingsPage(t, `{"findings":[{"detector":"tunnel.test","domain":"tunnel.example","severity":"high","occurrences":4200,"first_seen":"`+first.Format(time.RFC3339)+`","last_seen":"`+last.Format(time.RFC3339)+`","status":"open","evidence":[{"metric":"labels","value":40,"threshold":16,"comparator":">","examples":["aqb1zq.tunnel.example"]}]}]}`),
 	}
 	rec := httptest.NewRecorder()
 	newServer(t, f).Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 	body := rec.Body.String()
 	for _, want := range []string{
 		"Open findings", "tunnel.test", "tunnel.example", "high", "4,200",
+		"labels 40 &gt; 16", "<code>aqb1zq.tunnel.example</code>",
 		first.Format(time.RFC3339), last.Format(time.RFC3339),
 	} {
 		if !strings.Contains(body, want) {
@@ -213,20 +214,21 @@ func TestDashboardListsOpenFindings(t *testing.T) {
 }
 
 // TestDashboardEscapesHostileFindingNames checks that a finding's subject — a domain name or
-// client tag observed in traffic, not chosen by the page — reaches the browser as text.
+// client tag observed in traffic, not chosen by the page — reaches the browser as text, and
+// that the evidence examples, which quote parts of query names, do too.
 func TestDashboardEscapesHostileFindingNames(t *testing.T) {
 	f := &fakeService{
 		stats:    app.Stats{WindowSeconds: 60},
-		findings: openFindingsPage(t, `{"findings":[{"detector":"<script>alert(\"d\")</script>","domain":"<script>alert(\"x\")</script>","status":"open"}]}`),
+		findings: openFindingsPage(t, `{"findings":[{"detector":"<script>alert(\"d\")</script>","domain":"<script>alert(\"x\")</script>","status":"open","evidence":[{"metric":"labels","value":40,"threshold":16,"comparator":">","examples":["<script>alert(\"e\")</script>"]}]}]}`),
 	}
 	rec := httptest.NewRecorder()
 	newServer(t, f).Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 	body := rec.Body.String()
-	if strings.Contains(body, "<script>alert") {
-		t.Fatal("a finding's detector or domain reached the page as markup; the template did not escape it")
+	if n := strings.Count(body, "&lt;script&gt;"); n < 3 {
+		t.Fatalf("the detector, domain and evidence example must all reach the page as text; got %d escaped copies", n)
 	}
-	if !strings.Contains(body, "&lt;script&gt;") {
-		t.Fatal("the hostile finding text is missing from the page entirely; the test proves nothing")
+	if strings.Contains(body, "<script>alert") {
+		t.Fatal("a finding's detector, domain or evidence example reached the page as markup; the template did not escape it")
 	}
 }
 

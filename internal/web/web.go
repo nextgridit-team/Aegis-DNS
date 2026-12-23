@@ -209,9 +209,22 @@ type findingRow struct {
 	Detector    string
 	Domain      string
 	Severity    string
+	Evidence    []findingEvidenceRow
 	Occurrences int64
 	FirstSeen   string
 	LastSeen    string
+}
+
+// findingEvidenceRow is one measured value with the threshold it crossed, as the page shows
+// it — the numbers that link a finding to why it stands. The examples quote parts of query
+// names the observed client asked for, which is outside data the template escapes like every
+// other field on the page.
+type findingEvidenceRow struct {
+	Metric     string
+	Value      string
+	Comparator string
+	Threshold  string
+	Examples   []string
 }
 
 // pagePrincipal is the identity the page reads as: the process owner, holding the read scope and
@@ -264,14 +277,22 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	for _, f := range open.Findings {
-		data.Findings = append(data.Findings, findingRow{
+		row := findingRow{
 			Detector:    f.Detector,
 			Domain:      f.Domain,
 			Severity:    f.Severity,
 			Occurrences: int64(f.Occurrences),
 			FirstSeen:   f.FirstSeen.Format(time.RFC3339),
 			LastSeen:    f.LastSeen.Format(time.RFC3339),
-		})
+		}
+		for _, e := range f.Evidence {
+			row.Evidence = append(row.Evidence, findingEvidenceRow{
+				Metric: e.Metric, Value: formatMeasurement(e.Value),
+				Comparator: e.Comparator, Threshold: formatMeasurement(e.Threshold),
+				Examples: e.Examples,
+			})
+		}
+		data.Findings = append(data.Findings, row)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -464,6 +485,12 @@ func formatCount(n int64) string {
 	return b.String()
 }
 
+// formatMeasurement keeps a detector's measurement as short as it can be read: the shortest
+// form that round-trips, so a threshold of 16 does not parade as 16.000000.
+func formatMeasurement(v float64) string {
+	return strconv.FormatFloat(v, 'f', -1, 64)
+}
+
 // dashboardHTML is the whole page. The figures and tables are rendered on the server; the only
 // script is the small one that appends the live list, and a browser with scripting disabled still
 // gets every figure and row, with a note where the list would be. That is what the read-only rule
@@ -531,12 +558,12 @@ code{font-size:.9em}
 <section aria-labelledby="findings">
 <table>
 <caption id="findings">Open findings, first {{.PageSize}} newest first</caption>
-<thead><tr><th scope="col">Detector</th><th scope="col">Domain</th><th scope="col">Severity</th><th scope="col">Occurrences</th><th scope="col">First seen</th><th scope="col">Last seen</th></tr></thead>
+<thead><tr><th scope="col">Detector</th><th scope="col">Domain</th><th scope="col">Severity</th><th scope="col">Evidence</th><th scope="col">Occurrences</th><th scope="col">First seen</th><th scope="col">Last seen</th></tr></thead>
 <tbody>
 {{- range .Findings}}
-<tr><td><code>{{.Detector}}</code></td><td><code>{{.Domain}}</code></td><td>{{.Severity}}</td><td class="num">{{count .Occurrences}}</td><td>{{.FirstSeen}}</td><td>{{.LastSeen}}</td></tr>
+<tr><td><code>{{.Detector}}</code></td><td><code>{{.Domain}}</code></td><td>{{.Severity}}</td><td>{{range .Evidence}}{{.Metric}} {{.Value}} {{.Comparator}} {{.Threshold}}{{range .Examples}} <code>{{.}}</code>{{end}}<br>{{end}}</td><td class="num">{{count .Occurrences}}</td><td>{{.FirstSeen}}</td><td>{{.LastSeen}}</td></tr>
 {{- else}}
-<tr><td colspan="6">No finding is open.</td></tr>
+<tr><td colspan="7">No finding is open.</td></tr>
 {{- end}}
 </tbody>
 </table>
