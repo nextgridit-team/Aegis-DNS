@@ -61,6 +61,14 @@ var historyBehaviours = []behaviour{
 	{name: "history-rare-job", attack: false, emit: emitHistoryRareJob},
 	{name: "history-vendor-moved", attack: false, emit: emitHistoryVendorMoved},
 	{name: "history-monday-rush", attack: false, emit: emitHistoryMondayRush},
+	// Added before the detector for new destinations; see history_destinations.go.
+	{name: "history-new-by-day", attack: true, emit: emitHistoryNewByDay},
+	{name: "history-appliance-new", attack: true, emit: emitHistoryApplianceNew},
+	{name: "history-late-night", attack: false, emit: emitHistoryLateNight},
+	{name: "history-server-upgrade", attack: false, emit: emitHistoryServerUpgrade},
+	{name: "history-time-zone", attack: false, emit: emitHistoryTimeZone},
+	{name: "history-till-new", attack: true, emit: emitHistoryTillNew},
+	{name: "history-tablet-holiday", attack: false, emit: emitHistoryTabletHoliday},
 }
 
 // generateHistory builds the history clients, one for each behaviour unless they share names.
