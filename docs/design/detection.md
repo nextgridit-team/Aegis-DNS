@@ -579,6 +579,10 @@ and confidence, because a beacon to a never-before-seen name is the compound cas
   are counted and not domains, because one page loads content from dozens. A period with a lookup for a domain in
   normal use does not count, because a person returns to a search page and a program does not. A machine that runs around the clock and hardly
   ever takes up a new domain needs half as many periods, but also a dozen new domains in the same two hours.
+- *A service with several domains* raises one finding, for the earliest of the domains that began within a quarter
+  of an hour and raise. It is worked out from the stored first lookups and the replayed hours at every lookup, not
+  remembered, so repeats merge and a mark holds after a restart. The quarter of an hour is short on purpose: what
+  begins in it shares the finding, and a mark on it.
 
 ### Shared handling
 

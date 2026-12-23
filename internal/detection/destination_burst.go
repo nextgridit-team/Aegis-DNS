@@ -47,6 +47,8 @@ const (
 type lastHours struct {
 	usual recentMask // the periods with a lookup for a domain that was not new
 	fresh []arrival  // the last burstDomains domains it brought in, newest first
+
+	started []started // the new domains it asks for, earliest first; see destination_group.go
 }
 
 // arrival is a domain nobody asked for before and its first lookup, in Unix seconds.

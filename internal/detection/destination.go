@@ -16,7 +16,8 @@ package detection
 // they started this week, and one that anybody asked for before is not new.
 //
 // Many new domains in a short time are a second question, asked of the client as a whole; see
-// destination_burst.go.
+// destination_burst.go. New domains that begin together raise one finding; see
+// destination_group.go.
 //
 // The detector learns first and is silent meanwhile. What it learned is stored with the read
 // position (see destination_past.go), because learning takes longer than the replay after a restart
@@ -32,7 +33,7 @@ import (
 
 const (
 	destinationName    = "destination.new_for_client"
-	destinationVersion = "3"
+	destinationVersion = "4"
 
 	// destinationWindow is the time over which hours are counted.
 	destinationWindow = 24 * time.Hour
@@ -95,6 +96,7 @@ type Destination struct {
 	kept    *Bounded[domainPast] // by domain: asked for on two days or more
 	uses    *Bounded[newUse]     // by client and new domain
 	recent  *Bounded[lastHours]  // by client
+	crowded int64                // new domains dropped from a client's full list
 
 	clock   learnClock
 	unsaved map[string]bool // memory keys changed since the last commit
@@ -138,7 +140,9 @@ func (d *Destination) Describe() Descriptor {
 
 // Structures reports the bounded state.
 func (d *Destination) Structures() []Structure {
-	return []Structure{d.clients.report(), d.once.report(), d.kept.report(), d.uses.report(), d.recent.report()}
+	recent := d.recent.report()
+	recent.Drops += d.crowded
+	return []Structure{d.clients.report(), d.once.report(), d.kept.report(), d.uses.report(), recent}
 }
 
 // Learning reports whether the detector is still learning what is usual.
@@ -202,13 +206,17 @@ func (d *Destination) lookup(r Record, domain string, raise func(Candidate)) {
 		recent.usual.mark(at / periodSeconds)
 		return
 	}
-	use := d.uses.Entry(id+stableHash(domain), func() newUse { return newUse{first: at, last: at} })
+	hash := stableHash(domain)
+	use := d.uses.Entry(id+hash, func() newUse { return newUse{first: at, last: at} })
+	before := use.last
 	use.first, use.last = min(use.first, at), max(use.last, at)
 	use.asked.mark(at / hourSeconds)
 	if client.idleAt(hourOfDay(at), past.First) {
 		use.idle.mark(at / hourSeconds)
 	}
-	if c, ok := d.judge(r, domain, *client, *past, *use); ok {
+	d.begin(id, recent, started{arrival{domain, past.First}, hash})
+	if c, ok := d.judge(r, domain, *client, *past, *use); ok && d.speaks(id, client, recent, hash, at, before) {
+		c.Evidence = append(c.Evidence, d.group(id, hash, at)...)
 		raise(c)
 	}
 }
@@ -223,15 +231,31 @@ func (d *Destination) isNew(p *domainPast, at int64) bool {
 	return d.learned(p.First) && at-p.First < int64(destinationNew/time.Second) && p.Count <= destinationUsers
 }
 
+// hoursOf is what the hours of one new domain say about a client.
+type hoursOf struct {
+	asked, idle int
+	steady      bool
+}
+
+func (d *Destination) hours(client *clientPast, past *domainPast, use *newUse) hoursOf {
+	if !d.knows(client, past.First) {
+		return hoursOf{}
+	}
+	last := use.last / hourSeconds
+	return hoursOf{
+		asked:  bits.OnesCount32(use.asked.until(last)),
+		idle:   bits.OnesCount32(use.idle.until(last) &^ client.Usual.until(last)),
+		steady: client.steady(past.First),
+	}
+}
+
+// reach reports whether the hours that count are at least n.
+func (h hoursOf) reach(n int) bool { return h.asked >= n && (h.idle >= n || h.steady) }
+
 // judge decides whether the hours of one new domain are out of the ordinary for this client.
 func (d *Destination) judge(r Record, domain string, client clientPast, past domainPast, use newUse) (Candidate, bool) {
-	if !d.knows(&client, past.First) {
-		return Candidate{}, false
-	}
-	asked := bits.OnesCount32(use.asked.until(use.last / hourSeconds))
-	idle := bits.OnesCount32(use.idle.until(use.last/hourSeconds) &^ client.Usual.until(use.last/hourSeconds))
-	quiet, steady := idle >= d.cfg.MinHours, client.steady(past.First)
-	if asked < d.cfg.MinHours || !quiet && !steady {
+	h := d.hours(&client, &past, &use)
+	if !h.reach(d.cfg.MinHours) {
 		return Candidate{}, false
 	}
 	c := Candidate{
@@ -240,15 +264,15 @@ func (d *Destination) judge(r Record, domain string, client clientPast, past dom
 		FirstSeen:     time.Unix(use.first, 0).UTC(), LastSeen: r.At,
 		Severity: "low", Confidence: "low",
 		Evidence: []Evidence{
-			{Metric: "distinct_hours", Value: float64(asked), Threshold: float64(d.cfg.MinHours), Comparator: ">="},
+			{Metric: "distinct_hours", Value: float64(h.asked), Threshold: float64(d.cfg.MinHours), Comparator: ">="},
 			d.age(&past, use.last),
 			{Metric: "clients", Value: float64(past.Count), Threshold: destinationUsers, Comparator: "<="},
 		},
 	}
-	if quiet {
-		c.Evidence = append(c.Evidence, Evidence{Metric: "usually_idle_hours", Value: float64(idle), Threshold: float64(d.cfg.MinHours), Comparator: ">="})
+	if h.idle >= d.cfg.MinHours {
+		c.Evidence = append(c.Evidence, Evidence{Metric: "usually_idle_hours", Value: float64(h.idle), Threshold: float64(d.cfg.MinHours), Comparator: ">="})
 	}
-	if steady {
+	if h.steady {
 		c.Evidence = append(c.Evidence, client.before(past.First))
 	}
 	return c, true
@@ -261,17 +285,19 @@ func (d *Destination) age(p *domainPast, at int64) Evidence {
 
 // Enrich raises the confidence of findings that support each other: another detector's about a
 // client and a domain that is new to the deployment, and this detector's when another one named
-// the same client and domain in the pass. It changes no severity.
+// the same client and domain in the pass, or a domain that began together with it. It changes no
+// severity.
 func (d *Destination) Enrich(raised []Candidate) {
-	type subject struct{ client, domain string }
-	agreeing := map[subject]int{}
+	type subject struct{ client, hash string }
+	agreeing := map[subject][]string{} // the other detectors, by what they named
 	for i := range raised {
 		c := &raised[i]
 		_, domain, ok := registeredName(c.Domain)
 		if !ok || c.Detector == destinationName {
 			continue
 		}
-		agreeing[subject{c.ClientID, domain}]++
+		on := subject{c.ClientID, stableHash(domain)}
+		agreeing[on] = append(agreeing[on], c.Detector)
 		past, known := d.known(stableHash(domain))
 		if known && d.isNew(&past, d.clock.Last) && slices.Contains(past.Users[:], stableHash64(c.ClientID)) {
 			c.support(d.age(&past, d.clock.Last))
@@ -279,8 +305,18 @@ func (d *Destination) Enrich(raised []Candidate) {
 	}
 	for i := range raised {
 		c := &raised[i]
-		if n := agreeing[subject{c.ClientID, c.Domain}]; n > 0 && c.Detector == destinationName {
-			c.support(Evidence{Metric: "agreeing_detectors", Value: float64(n), Threshold: 1, Comparator: ">="})
+		if c.Detector != destinationName || c.Domain == "" {
+			continue
+		}
+		hash, by := stableHash(c.Domain), map[string]bool{}
+		_, others := d.together(stableHash(c.ClientID), hash, c.LastSeen.Unix())
+		for _, h := range append(others, hash) {
+			for _, name := range agreeing[subject{c.ClientID, h}] {
+				by[name] = true
+			}
+		}
+		if len(by) > 0 {
+			c.support(Evidence{Metric: "agreeing_detectors", Value: float64(len(by)), Threshold: 1, Comparator: ">="})
 		}
 	}
 }

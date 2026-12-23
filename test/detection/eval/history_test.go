@@ -127,6 +127,10 @@ func TestNewDestinationsAreFound(t *testing.T) {
 				t.Errorf("named %d of %d servers with a new destination", b.Named, b.Clients)
 			case (b.Name == "history-burst-weekend" || b.Name == "history-burst-server") && b.Named != b.Clients:
 				t.Errorf("named %d of %d machines with many new domains at once", b.Named, b.Clients)
+			case b.Name == "history-server-blocklists" && b.Subjects != b.Clients:
+				t.Errorf("%d findings for %d services with twenty domains", b.Subjects, b.Clients)
+			case b.Name == "history-server-beside" && b.Subjects < 2*b.Clients:
+				t.Errorf("%d findings for %d machines with a new service and a program that calls home", b.Subjects, b.Clients)
 			case b.Name == "history-research" && b.Named != 0:
 				t.Errorf("named %d of %d people who read on many new sites", b.Named, b.Clients)
 			case b.Name == "history-office" && b.Named != 0:
