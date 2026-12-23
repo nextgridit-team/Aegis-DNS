@@ -46,7 +46,7 @@ func enumOf(desc string, values ...string) map[string]any {
 
 func enumArray(desc string) map[string]any {
 	return map[string]any{"type": "array", "description": desc,
-		"items": map[string]any{"type": "string", "enum": []string{"read", "respond", "admin"}}}
+		"items": map[string]any{"type": "string", "enum": []string{"read", "respond", "admin", "evidence"}}}
 }
 
 func strArray(desc string) map[string]any {

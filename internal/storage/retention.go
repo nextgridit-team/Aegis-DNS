@@ -31,6 +31,7 @@ const (
 	TargetQueryLog = "query_log"
 	TargetAuditLog = "audit_log"
 	TargetFindings = "findings"
+	TargetEvidence = "evidence"
 )
 
 // rollbackTx ends the transaction when its caller returns without committing. Rollback
@@ -423,6 +424,10 @@ type RetentionState struct {
 	// both mean the window has not produced a boundary yet. Open and acknowledged findings
 	// never age out, so they do not appear in this boundary at all.
 	FindingsOldest *time.Time `json:"findings_oldest_at,omitempty"`
+	// EvidenceOldest is the oldest stored_at the evidence table still keeps. The boundary
+	// is this product's clock, so the number says where the window cut, not what any
+	// source claims about when its events happened.
+	EvidenceOldest *time.Time `json:"evidence_oldest_at,omitempty"`
 	// Anchors is how many prune anchors the audit chain carries.
 	Anchors int `json:"audit_anchors"`
 	// Last is the most recent recorded pass per target.
@@ -445,10 +450,13 @@ func (s *Store) RetentionState(ctx context.Context) (RetentionState, error) {
 	if out.FindingsOldest, err = oldestClosedFinding(ctx, s.db); err != nil {
 		return RetentionState{}, err
 	}
+	if out.EvidenceOldest, err = oldestEvidence(ctx, s.db); err != nil {
+		return RetentionState{}, err
+	}
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_anchors`).Scan(&out.Anchors); err != nil {
 		return RetentionState{}, fmt.Errorf("storage: retention state: %w", err)
 	}
-	for _, target := range []string{TargetQueryLog, TargetAuditLog, TargetFindings} {
+	for _, target := range []string{TargetQueryLog, TargetAuditLog, TargetFindings, TargetEvidence} {
 		var (
 			p          RetentionPrune
 			cutoff     string

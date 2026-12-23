@@ -75,6 +75,7 @@ func probeHarness(t *testing.T, engine app.EngineView) (*app.Services, *storage.
 		Feeds: store, Policies: store, Audit: store, Queries: store, Tokens: store,
 		System: store, Auth: auth.NewManager(store, "", now), Approvals: store,
 		Webhooks:    store,
+		Evidence:    store,
 		ApprovalTTL: time.Hour, Now: now, CompilerVersion: "0.1.0", Engine: engine,
 	})
 	if err != nil {
@@ -366,6 +367,7 @@ func probeHarnessTable(t *testing.T, table app.Prober) (*app.Services, *storage.
 		Feeds: store, Policies: store, Audit: store, Queries: store, Tokens: store,
 		System: store, Auth: auth.NewManager(store, "", now), Approvals: store,
 		Webhooks:    store,
+		Evidence:    store,
 		ApprovalTTL: time.Hour, Now: now, CompilerVersion: "0.1.0", Prober: table,
 	})
 	if err != nil {
@@ -515,6 +517,7 @@ func TestAForgedAnswerStampsNothing(t *testing.T) {
 		Feeds: store, Policies: store, Audit: store, Queries: store, Tokens: store,
 		System: store, Auth: auth.NewManager(store, "", now), Approvals: store,
 		Webhooks:    store,
+		Evidence:    store,
 		ApprovalTTL: time.Hour, Now: now, CompilerVersion: "0.1.0", Prober: client,
 		VerifyCounters: func() (int64, int64, int64) {
 			return int64(client.Answered()), int64(client.Failed()), int64(client.Dropped())

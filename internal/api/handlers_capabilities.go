@@ -77,11 +77,18 @@ func (s *Server) capabilities() capabilityManifest {
 		Service:         "aegisd",
 		ContractVersion: ContractVersion,
 		APIPrefix:       "/api/v1",
-		Scopes:          []string{string(app.ScopeRead), string(app.ScopeRespond), string(app.ScopeAdmin)},
+		// The authority ladder is read ⊂ respond ⊂ admin. Evidence is deliberately not
+		// a rung on it: a submitter of events must be able to feed without learning what
+		// anyone queried, so evidence implies nothing - not even read - and only admin
+		// implies it, because admin is every mutating surface. The admin row shows the
+		// evidence scope because that is what an admin credential can call; the evidence
+		// row shows nothing else because that is the point of the scope.
+		Scopes: []string{string(app.ScopeRead), string(app.ScopeRespond), string(app.ScopeAdmin), string(app.ScopeEvidence)},
 		ScopeLattice: map[string][]string{
-			string(app.ScopeRead):    {string(app.ScopeRead)},
-			string(app.ScopeRespond): {string(app.ScopeRead), string(app.ScopeRespond)},
-			string(app.ScopeAdmin):   {string(app.ScopeRead), string(app.ScopeRespond), string(app.ScopeAdmin)},
+			string(app.ScopeRead):     {string(app.ScopeRead)},
+			string(app.ScopeRespond):  {string(app.ScopeRead), string(app.ScopeRespond)},
+			string(app.ScopeAdmin):    {string(app.ScopeRead), string(app.ScopeRespond), string(app.ScopeAdmin), string(app.ScopeEvidence)},
+			string(app.ScopeEvidence): {string(app.ScopeEvidence)},
 		},
 		Routes:   routes,
 		MCPTools: s.mcpToolCatalog(),
