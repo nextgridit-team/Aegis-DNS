@@ -66,6 +66,10 @@ type (
 	PolicyReader interface {
 		ListPolicies(ctx context.Context, f app.PolicyFilter) (app.PolicyPage, error)
 	}
+	// FindingReader answers the open-findings table.
+	FindingReader interface {
+		ListFindings(ctx context.Context, f app.FindingFilter) (app.FindingPage, error)
+	}
 	// EventStreamer answers the live list, and the retained window a reconnecting page catches
 	// up from.
 	EventStreamer interface {
@@ -78,6 +82,7 @@ type (
 type Server struct {
 	queries  QueryReader
 	policies PolicyReader
+	findings FindingReader
 	bus      EventStreamer
 	log      *slog.Logger
 	now      func() time.Time
@@ -95,11 +100,11 @@ func (s *Server) Close() {
 	s.stopOnce.Do(func() { close(s.closing) })
 }
 
-// New wires the dashboard. The three services are the only things it may ask, and a nil one is
+// New wires the dashboard. The four services are the only things it may ask, and a nil one is
 // a wiring mistake made at startup rather than a page that fails when a visitor arrives.
-func New(queries QueryReader, policies PolicyReader, bus EventStreamer, log *slog.Logger) (*Server, error) {
-	if queries == nil || policies == nil || bus == nil {
-		return nil, fmt.Errorf("web: dashboard needs the query, policy and event services; a nil one would fail when a visitor arrives")
+func New(queries QueryReader, policies PolicyReader, findings FindingReader, bus EventStreamer, log *slog.Logger) (*Server, error) {
+	if queries == nil || policies == nil || findings == nil || bus == nil {
+		return nil, fmt.Errorf("web: dashboard needs the query, policy, finding and event services; a nil one would fail when a visitor arrives")
 	}
 	if log == nil {
 		log = slog.Default()
@@ -111,6 +116,7 @@ func New(queries QueryReader, policies PolicyReader, bus EventStreamer, log *slo
 	return &Server{
 		queries:  queries,
 		policies: policies,
+		findings: findings,
 		bus:      bus,
 		log:      log,
 		now:      func() time.Time { return time.Now().UTC() },
@@ -181,6 +187,7 @@ type dashboardData struct {
 	Dropped       string
 	TopBlocked    []app.NameCount
 	Policies      []policyRow
+	Findings      []findingRow
 	PageSize      int
 }
 
@@ -192,6 +199,19 @@ type policyRow struct {
 	Mode        string
 	State       string
 	Enforcement string
+}
+
+// findingRow is one open finding as the page shows it: what behaviour it names, how bad it
+// stands, and the span it covers. The client identifier and the detector name are operator
+// text and domain names, so the template escapes them like every other field — a finding's
+// subject comes from observed traffic, not from anything the page chose.
+type findingRow struct {
+	Detector    string
+	Domain      string
+	Severity    string
+	Occurrences int64
+	FirstSeen   string
+	LastSeen    string
 }
 
 // pagePrincipal is the identity the page reads as: the process owner, holding the read scope and
@@ -217,6 +237,13 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, "list policies", err)
 		return
 	}
+	// Open findings only: the page is triage over what is happening now, and the acknowledged
+	// and closed history belongs to the tools that page and filter it.
+	open, err := s.findings.ListFindings(ctx, app.FindingFilter{Status: "open", Limit: PageSize})
+	if err != nil {
+		s.fail(w, r, "list findings", err)
+		return
+	}
 	data := dashboardData{
 		Now:           s.now().Format(time.RFC3339),
 		WindowSeconds: stats.WindowSeconds,
@@ -234,6 +261,16 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 			Mode:        p.Spec.Mode.String(),
 			State:       p.State.String(),
 			Enforcement: p.Enforcement.State.String(),
+		})
+	}
+	for _, f := range open.Findings {
+		data.Findings = append(data.Findings, findingRow{
+			Detector:    f.Detector,
+			Domain:      f.Domain,
+			Severity:    f.Severity,
+			Occurrences: int64(f.Occurrences),
+			FirstSeen:   f.FirstSeen.Format(time.RFC3339),
+			LastSeen:    f.LastSeen.Format(time.RFC3339),
 		})
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -487,6 +524,19 @@ code{font-size:.9em}
 <tr><td>{{.Name}}</td><td>{{.Mode}}</td><td>{{.State}}</td><td>{{.Enforcement}}</td></tr>
 {{- else}}
 <tr><td colspan="4">No policy is defined.</td></tr>
+{{- end}}
+</tbody>
+</table>
+</section>
+<section aria-labelledby="findings">
+<table>
+<caption id="findings">Open findings, first {{.PageSize}} newest first</caption>
+<thead><tr><th scope="col">Detector</th><th scope="col">Domain</th><th scope="col">Severity</th><th scope="col">Occurrences</th><th scope="col">First seen</th><th scope="col">Last seen</th></tr></thead>
+<tbody>
+{{- range .Findings}}
+<tr><td><code>{{.Detector}}</code></td><td><code>{{.Domain}}</code></td><td>{{.Severity}}</td><td class="num">{{count .Occurrences}}</td><td>{{.FirstSeen}}</td><td>{{.LastSeen}}</td></tr>
+{{- else}}
+<tr><td colspan="6">No finding is open.</td></tr>
 {{- end}}
 </tbody>
 </table>

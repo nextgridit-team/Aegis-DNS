@@ -64,10 +64,27 @@ const (
 	// whose republish was refused did not change enforcement, so it emits nothing.
 	TypePolicyDeleted = "policy.deleted"
 
+	// TypeFindingRaised is emitted when a detection pass opens a finding: a candidate
+	// crossed a detector's thresholds and no live finding held its key. Payload is
+	// detection's FindingRaisedEvent: the id, what judged it (detector, version), whom it
+	// is about (client fields, domain), how bad (severity, confidence), the evidence array
+	// with the measured values and thresholds, and first_seen. A repeat is an update, not a
+	// raising, and emits nothing on this type.
+	TypeFindingRaised = "finding.raised"
+
+	// TypeFindingUpdated is emitted when a pass merges repeats into a live finding and the
+	// finding's update gate allows it through: at most one per finding per configured window,
+	// so a finding that repeats every pass does not occupy the bus every pass. Payload is
+	// detection's FindingUpdatedEvent: the id, the occurrence count after the merge, the
+	// severity that stands and last_seen. A pass that merged nothing emits nothing, so this
+	// event means "the behaviour continued".
+	TypeFindingUpdated = "finding.updated"
+
 	// TypeFindingClosed is emitted when a finding ends: closed by an operator's triage
-	// decision or, once the detection pass exists, by a quiet interval with no repeats.
-	// Payload is app.FindingClosedEvent: the finding's id, the reason it ended and when.
-	// A finding that opens, repeats or is merely acknowledged emits nothing on this type.
+	// decision, or by the detection pass that closes a finding after an interval with no
+	// repeats. Payload is detection's FindingClosedEvent: the finding's id, the reason it
+	// ended and when. A finding that opens, repeats or is merely acknowledged emits nothing
+	// on this type.
 	TypeFindingClosed = "finding.closed"
 
 	// TypeRetentionPruned is emitted once per pass that removed rows, per table. The payload
@@ -98,6 +115,9 @@ func KnownTypes() []string {
 		TypePolicyPublished,
 		TypePolicyReverted,
 		TypePolicyDeleted,
+		TypeFindingRaised,
+		TypeFindingUpdated,
+		TypeFindingClosed,
 		TypeRetentionPruned,
 		TypeRetentionPruneFailed,
 		TypeRetentionDisabled,

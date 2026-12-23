@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nextgridit-team/aegis-dns/internal/audit"
+	"github.com/nextgridit-team/aegis-dns/internal/detection"
 	"github.com/nextgridit-team/aegis-dns/internal/events"
 	"github.com/nextgridit-team/aegis-dns/internal/storage"
 )
@@ -68,14 +69,10 @@ type FindingPage struct {
 }
 
 // FindingClosedEvent is the payload of finding.closed: which finding ended, why — quiet or
-// operator — and when. The quiet reason is published by the detection pass that closes a
-// finding after an interval with no repeats; the operator reason by this service, the moment
-// a triage decision lands.
-type FindingClosedEvent struct {
-	ID     string    `json:"id"`
-	Reason string    `json:"reason"`
-	Closed time.Time `json:"closed_at"`
-}
+// operator — and when. It is the detection pass's own structure, aliased here so the
+// operator's close and the quiet close a pass publishes are one payload, written once,
+// instead of two copies that could drift on the wire.
+type FindingClosedEvent = detection.FindingClosedEvent
 
 type findingService struct{ base }
 

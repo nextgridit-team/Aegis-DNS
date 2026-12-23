@@ -146,8 +146,9 @@ type CursorStore interface {
 	AdvanceDetectionCursor(ctx context.Context, to int64) error
 }
 
-// FindingStore commits what a pass raised together with its read position, in one transaction.
+// FindingStore commits what a pass raised together with its read position, in one transaction,
+// and reports what the commit changed: the openings, merges and quiet closes the pass made.
 // *storage.Store satisfies it.
 type FindingStore interface {
-	CommitFindingPass(ctx context.Context, p storage.FindingPass) error
+	CommitFindingPass(ctx context.Context, p storage.FindingPass) (storage.FindingPassResult, error)
 }

@@ -305,11 +305,13 @@ func run() error {
 
 	// The detector runtime. It reads rows the drain already committed, through the
 	// storage seam only, in its own goroutine; nothing in the answer or ingest path waits
-	// on it. What a pass finds is stored for an operator to read; nothing here acts on it.
+	// on it. What a pass finds is stored for an operator to read, and announced on the bus
+	// at the pace the update gate allows; nothing here acts on it.
 	detectors := &detection.Runtime{
 		Rows:      store,
 		Cursor:    store,
 		Findings:  store,
+		Events:    bus,
 		Dropped:   queryLogDropped,
 		Detectors: registeredDetectors,
 		Config:    detectionCfg,
@@ -478,7 +480,7 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		dash, err = web.New(services.Queries, services.Policies, services.Events, logger)
+		dash, err = web.New(services.Queries, services.Policies, services.Findings, services.Events, logger)
 		if err != nil {
 			return err
 		}
