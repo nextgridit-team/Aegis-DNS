@@ -18,7 +18,7 @@ import (
 	"github.com/nextgridit-team/aegis-dns/internal/policy"
 )
 
-// fakeService is the three services the dashboard asks, answering from memory. It is a fake
+// fakeService is the services the dashboard asks, answering from memory. It is a fake
 // rather than a real service layer because the page's job is to render what it is given: a test
 // that built a database to check a table row would be testing the wrong package.
 // fakeMaxPageSize is the service's default clamp (app.Services.MaxPageSize when unset).
@@ -26,16 +26,26 @@ const fakeMaxPageSize = 100
 
 type fakeService struct {
 	// beforeList, when set, runs inside ListEvents before the retained window is read.
-	beforeList func()
-	stats      app.Stats
-	statsErr   error
-	policies   app.PolicyPage
-	policyErr  error
-	bus        *events.Bus
-	subErr     error
+	beforeList       func()
+	stats            app.Stats
+	statsErr         error
+	policies         app.PolicyPage
+	policyErr        error
+	findings         app.FindingPage
+	findingErr       error
+	gotFindingFilter app.FindingFilter
+	bus              *events.Bus
+	subErr           error
 
 	mu       sync.Mutex
 	startsFn int
+}
+
+func (f *fakeService) ListFindings(_ context.Context, flt app.FindingFilter) (app.FindingPage, error) {
+	f.mu.Lock()
+	f.gotFindingFilter = flt
+	f.mu.Unlock()
+	return f.findings, f.findingErr
 }
 
 func (f *fakeService) Stats(ctx context.Context, _ app.StatsFilter) (app.Stats, error) {
@@ -84,7 +94,7 @@ func (f *fakeService) Subscribe(ctx context.Context) (*events.Subscription, erro
 
 func newServer(t *testing.T, f *fakeService) *Server {
 	t.Helper()
-	s, err := New(f, f, f, nil)
+	s, err := New(f, f, f, f, nil)
 	if err != nil {
 		t.Fatalf("new dashboard: %v", err)
 	}
@@ -158,6 +168,81 @@ func TestDashboardEscapesBlockedNames(t *testing.T) {
 	}
 	if !strings.Contains(body, "&lt;script&gt;") {
 		t.Fatal("the hostile name is missing from the page entirely; the test proves nothing")
+	}
+}
+
+// openFindingsPage builds a service answer from JSON rather than by naming the storage package,
+// which this directory's tests may not import: the row's shape is the service's answer, and
+// unmarshalling it is how the fake gives one without reaching past the service seam.
+func openFindingsPage(t *testing.T, rows string) app.FindingPage {
+	t.Helper()
+	var page app.FindingPage
+	if err := json.Unmarshal([]byte(rows), &page); err != nil {
+		t.Fatalf("parse the findings answer: %v", err)
+	}
+	return page
+}
+
+// TestDashboardListsOpenFindings checks that the open-findings table shows what the service
+// returned — detector, domain, severity, the evidence that crossed, occurrences and the span —
+// and asks for open findings only, because the page is triage over what is happening now.
+func TestDashboardListsOpenFindings(t *testing.T) {
+	first := time.Date(2026, 12, 22, 4, 0, 0, 0, time.UTC)
+	last := first.Add(3 * time.Hour)
+	f := &fakeService{
+		stats:    app.Stats{WindowSeconds: 60},
+		findings: openFindingsPage(t, `{"findings":[{"detector":"tunnel.test","domain":"tunnel.example","severity":"high","occurrences":4200,"first_seen":"`+first.Format(time.RFC3339)+`","last_seen":"`+last.Format(time.RFC3339)+`","status":"open","evidence":[{"metric":"labels","value":40,"threshold":16,"comparator":">","examples":["aqb1zq.tunnel.example"]}]}]}`),
+	}
+	rec := httptest.NewRecorder()
+	newServer(t, f).Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	body := rec.Body.String()
+	for _, want := range []string{
+		"Open findings", "tunnel.test", "tunnel.example", "high", "4,200",
+		"labels 40 &gt; 16", "<code>aqb1zq.tunnel.example</code>",
+		first.Format(time.RFC3339), last.Format(time.RFC3339),
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page is missing %q from the findings table", want)
+		}
+	}
+	if f.gotFindingFilter.Status != "open" {
+		t.Errorf("the page asked for status %q, want open only", f.gotFindingFilter.Status)
+	}
+	if f.gotFindingFilter.Limit != PageSize {
+		t.Errorf("the page asked for %d findings, want the page size %d", f.gotFindingFilter.Limit, PageSize)
+	}
+}
+
+// TestDashboardEscapesHostileFindingNames checks that a finding's subject — a domain name or
+// client tag observed in traffic, not chosen by the page — reaches the browser as text, and
+// that the evidence examples, which quote parts of query names, do too.
+func TestDashboardEscapesHostileFindingNames(t *testing.T) {
+	f := &fakeService{
+		stats:    app.Stats{WindowSeconds: 60},
+		findings: openFindingsPage(t, `{"findings":[{"detector":"<script>alert(\"d\")</script>","domain":"<script>alert(\"x\")</script>","status":"open","evidence":[{"metric":"labels","value":40,"threshold":16,"comparator":">","examples":["<script>alert(\"e\")</script>"]}]}]}`),
+	}
+	rec := httptest.NewRecorder()
+	newServer(t, f).Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	body := rec.Body.String()
+	if n := strings.Count(body, "&lt;script&gt;"); n < 3 {
+		t.Fatalf("the detector, domain and evidence example must all reach the page as text; got %d escaped copies", n)
+	}
+	if strings.Contains(body, "<script>alert") {
+		t.Fatal("a finding's detector, domain or evidence example reached the page as markup; the template did not escape it")
+	}
+}
+
+// TestDashboardReportsAFindingReadFailure checks that a failing findings read is an error
+// status rather than a page with an empty table on it, which would read as a quiet network.
+func TestDashboardReportsAFindingReadFailure(t *testing.T) {
+	f := &fakeService{statsErr: nil, findingErr: errors.New("the findings store is gone")}
+	rec := httptest.NewRecorder()
+	newServer(t, f).Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "No finding is open") {
+		t.Fatal("a findings table was rendered after the read failed")
 	}
 }
 
@@ -749,13 +834,16 @@ func TestCloseEndsAHeldStream(t *testing.T) {
 // is wired, not where it is first used.
 func TestDashboardNeedsEveryService(t *testing.T) {
 	f := &fakeService{bus: events.NewBus(4)}
-	if _, err := New(nil, f, f, nil); err == nil {
+	if _, err := New(nil, f, f, f, nil); err == nil {
 		t.Error("a nil query service was accepted")
 	}
-	if _, err := New(f, nil, f, nil); err == nil {
+	if _, err := New(f, nil, f, f, nil); err == nil {
 		t.Error("a nil policy service was accepted")
 	}
-	if _, err := New(f, f, nil, nil); err == nil {
+	if _, err := New(f, f, nil, f, nil); err == nil {
+		t.Error("a nil findings service was accepted")
+	}
+	if _, err := New(f, f, f, nil, nil); err == nil {
 		t.Error("a nil event service was accepted")
 	}
 }

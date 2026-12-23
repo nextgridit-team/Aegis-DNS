@@ -26,19 +26,41 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.92` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| REST and MCP contract | `1.0.93` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
 | store schema | head `18` | `ls internal/storage/migrations \| tail -1` prints `00018_finding_marks.sql`; a running instance reports `"store_migrated":"ok: schema 18"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.92
+1.0.93
 $ ls internal/storage/migrations | tail -1
 00018_finding_marks.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
     ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
+
+## 2026-12-22 — findings announce themselves, and the dashboard lists the open ones (this tree; in no published image)
+
+**Before:** a finding lived in the store and in the tools that read it. The bus carried only `finding.closed`, and only
+when an operator closed one by hand — a quiet close ended a finding without a word, and nothing on the event stream
+said a finding had opened or was continuing. The dashboard, in the other direction, showed traffic figures, blocked
+names and policies, but not the findings those numbers produce.
+
+**Now:** a committed pass announces what it changed. `finding.raised` names the finding, what raised it and its
+version, the client, the domain, the severity, the confidence, the evidence that crossed and when the behaviour
+started. `finding.updated` names the finding, the occurrence count after the merge, the standing severity and the
+newest behaviour — and it is rate-limited: at most one update per finding per update window (five minutes by default,
+`-detection-update-event-window`), so a finding that repeats every pass still reaches subscribers at the window's
+pace instead of the pass's. `finding.closed` now also fires when a quiet interval ends a finding, reason `quiet`,
+not only when an operator does. The status read reports each pass's openings, merges, closes and refused updates, and
+the update gate's own bounded state. The read-only dashboard lists the open findings — detector, domain, severity,
+the evidence that crossed with the examples quoted, occurrences and the span, one page newest first — through the
+service layer, with the same escaping every other table gets.
+
+**What you must do:** nothing. A subscriber that never wanted the new events simply sees them in the stream it
+already reads; the payloads are documented in the SSE route's description. Contract 1.0.93: the publish-status
+response gains the pass's findings counts and the update gate's state.
 
 ## 2026-12-22 — findings can be marked as expected (this tree; in no published image)
 

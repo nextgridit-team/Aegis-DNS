@@ -168,6 +168,9 @@ func run() error {
 		detectionQuiet = flag.Duration("detection-quiet-close",
 			env.duration("AEGIS_DETECTION_QUIET_CLOSE", detection.DefaultConfig().QuietClose),
 			"how long a finding's behaviour must stay away before the finding closes itself (env AEGIS_DETECTION_QUIET_CLOSE)")
+		detectionUpdateWindow = flag.Duration("detection-update-event-window",
+			env.duration("AEGIS_DETECTION_UPDATE_EVENT_WINDOW", detection.DefaultConfig().UpdateEventWindow),
+			"how often one finding may announce finding.updated, however often its behaviour repeats (env AEGIS_DETECTION_UPDATE_EVENT_WINDOW)")
 		detectorSettings = registerDetectorFlags(env)
 
 		// The resolver's own configuration file, read here for one reason: its clients[]
@@ -223,13 +226,14 @@ func run() error {
 	// reason as the retention policy: a bound that does not apply is a pass that runs
 	// unbounded, and that failure belongs at start-up, not on the first tick.
 	detectionCfg := detection.Config{
-		Enabled:    *detectionEnabled,
-		Interval:   *detectionEvery,
-		Batch:      *detectionBatch,
-		WarmupRows: *detectionWarmup,
-		MaxClients: *detectionMaxClients,
-		MaxDomains: *detectionMaxDomains,
-		QuietClose: *detectionQuiet,
+		Enabled:           *detectionEnabled,
+		Interval:          *detectionEvery,
+		Batch:             *detectionBatch,
+		WarmupRows:        *detectionWarmup,
+		MaxClients:        *detectionMaxClients,
+		MaxDomains:        *detectionMaxDomains,
+		QuietClose:        *detectionQuiet,
+		UpdateEventWindow: *detectionUpdateWindow,
 	}
 	if err := detectionCfg.Validate(); err != nil {
 		return err
@@ -338,11 +342,13 @@ func run() error {
 
 	// The detector runtime. It reads rows the drain already committed, through the
 	// storage seam only, in its own goroutine; nothing in the answer or ingest path waits
-	// on it. What a pass finds is stored for an operator to read; nothing here acts on it.
+	// on it. What a pass finds is stored for an operator to read, and announced on the bus
+	// at the pace the update gate allows; nothing here acts on it.
 	detectors := &detection.Runtime{
 		Rows:      store,
 		Cursor:    store,
 		Findings:  store,
+		Events:    bus,
 		Memory:    store,
 		Dropped:   queryLogDropped,
 		Detectors: registeredDetectors,
@@ -522,7 +528,7 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		dash, err = web.New(services.Queries, services.Policies, services.Events, logger)
+		dash, err = web.New(services.Queries, services.Policies, services.Findings, services.Events, logger)
 		if err != nil {
 			return err
 		}

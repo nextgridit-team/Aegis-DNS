@@ -40,9 +40,12 @@ func TestMemoryIsWrittenWithThePass(t *testing.T) {
 // TestARefusedPassLeavesMemoryAndPositionAlone pins that the three writes are one.
 func TestARefusedPassLeavesMemoryAndPositionAlone(t *testing.T) {
 	s, _ := testStore(t)
-	err := s.CommitFindingPass(context.Background(), FindingPass{Cursor: 5, At: passAt,
-		Raised: []FindingRow{proposal("det_1", nil)},
-		Memory: []MemoryRow{{Detector: "a", Key: "k1", Value: []byte("one")}, {Detector: "a", Key: "", Value: []byte("refused")}}})
+	err := func() error {
+		_, err := s.CommitFindingPass(context.Background(), FindingPass{Cursor: 5, At: passAt,
+			Raised: []FindingRow{proposal("det_1", nil)},
+			Memory: []MemoryRow{{Detector: "a", Key: "k1", Value: []byte("one")}, {Detector: "a", Key: "", Value: []byte("refused")}}})
+		return err
+	}()
 	if err == nil {
 		t.Fatal("a row without a key was accepted")
 	}

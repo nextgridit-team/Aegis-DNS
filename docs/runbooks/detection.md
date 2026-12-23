@@ -30,6 +30,7 @@ The pass runs inside `aegisd`, and takes these from flags with an environment fo
 | `-detection-max-clients` | `AEGIS_DETECTION_MAX_CLIENTS` | `4096` | per-client state entries the detectors keep |
 | `-detection-max-domains` | `AEGIS_DETECTION_MAX_DOMAINS` | `16384` | per-domain state entries the detectors keep |
 | `-detection-quiet-close` | `AEGIS_DETECTION_QUIET_CLOSE` | `24h` | how long a finding's behaviour must stay away before the finding closes itself; at least the pass interval, at most `-detection-finding-window` ([retention](retention.md)) |
+| `-detection-update-event-window` | `AEGIS_DETECTION_UPDATE_EVENT_WINDOW` | `5m` | how often one finding may announce `finding.updated`, however often its behaviour repeats; at least the pass interval |
 
 Each detector adds an enable switch and its thresholds:
 
@@ -355,10 +356,19 @@ The composite status read (`GET /api/v1/status`, MCP `status`) carries a `detect
 when the process runs detection, and no section at all when it does not — a process that
 does not detect and a process that has detected nothing must not read the same. The section
 carries the configuration in effect, how far behind the present the cursor is, the last
-pass (rows, candidates, faults, outcome, error), the restart replay, and per-detector:
+pass (rows, candidates, faults, what it changed in the findings store — opened, updated,
+closed — and how many update events the window refused, outcome, error), the update
+gate's own bounded state, the restart replay, and per-detector:
 window, warming, bounded structures with their caps and evictions, and fault counts.
 
 What the detectors raised is in the findings: `GET /api/v1/findings`, MCP `findings.list`.
+A pass also announces what it changed on the event stream (`GET /api/v1/events`, or the
+dashboard's live list): `finding.raised` when it opens one, `finding.updated` when a live
+finding's behaviour continues — at most one per finding per update window, so a finding
+repeating every pass reaches the stream at the window's pace, not the pass's — and
+`finding.closed` when a quiet interval ends one (reason `quiet`) or an operator does (the
+reason they gave). The stream is a convenience, not a second source of truth: the findings
+listing is the record, and an announcement the bus missed does not lose a finding.
 
 ## Findings
 

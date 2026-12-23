@@ -57,20 +57,26 @@ type Config struct {
 	// QuietClose is how long a finding's behaviour must stay away before the finding
 	// closes itself.
 	QuietClose time.Duration `json:"quiet_close"`
+	// UpdateEventWindow is how often one finding may announce finding.updated, however
+	// often its behaviour repeats: at most one update event per finding per window. A
+	// finding that repeats every pass still reaches subscribers, at this pace instead of
+	// the pass's.
+	UpdateEventWindow time.Duration `json:"update_event_window"`
 }
 
 // DefaultConfig is the shipped runtime: a pass a minute, five thousand rows at a time,
 // a replay of fifty thousand rows at most, four thousand clients and sixteen thousand
-// domains of state.
+// domains of state, and one finding.updated per finding every five minutes.
 func DefaultConfig() Config {
 	return Config{
-		Enabled:    true,
-		Interval:   time.Minute,
-		Batch:      5000,
-		WarmupRows: 50000,
-		MaxClients: 4096,
-		MaxDomains: 16384,
-		QuietClose: 24 * time.Hour,
+		Enabled:           true,
+		Interval:          time.Minute,
+		Batch:             5000,
+		WarmupRows:        50000,
+		MaxClients:        4096,
+		MaxDomains:        16384,
+		QuietClose:        24 * time.Hour,
+		UpdateEventWindow: 5 * time.Minute,
 	}
 }
 
@@ -94,6 +100,9 @@ func (c Config) Validate() error {
 	if c.QuietClose < c.Interval {
 		return errors.New("detection: the quiet-close interval must be at least the pass interval")
 	}
+	if c.UpdateEventWindow < c.Interval {
+		return errors.New("detection: the update-event window must be at least the pass interval")
+	}
 	return nil
 }
 
@@ -110,6 +119,10 @@ type Runtime struct {
 	// Findings stores what a pass raised and moves the cursor with it. Nil counts the
 	// candidates and drops them, and only the cursor is written.
 	Findings FindingStore
+	// Events is the bus a committed pass announces its findings on. Nil announces nothing:
+	// the findings are stored either way, and a runtime wired without a publisher holds no
+	// gate to rate-limit announcements it never makes.
+	Events Publisher
 	// Memory reads back what learning detectors stored with the findings. Nil starts them empty.
 	Memory MemoryStore
 	// Dropped is the running count of recorded queries lost before they reached the query
@@ -141,11 +154,17 @@ type Runtime struct {
 	// structures is each detector's bounded state as of the last time the pass fed it. A
 	// detector takes no lock, so the status read never calls into one.
 	structures [][]Structure
+	// updateGateReport is the finding.updated rate limiter as of the last pass, snapshotted
+	// the same way the detector structures are.
+	updateGateReport UpdateGateStatus
 	// learning is whether each detector was still learning then.
 	learning []bool
 
-	// losses belongs to the pass goroutine alone.
+	// the two below belong to the pass goroutine alone.
+	// losses remembers when recorded queries were lost.
 	losses lossLog
+	// updates rate-limits finding.updated per finding. It is built on first announcement.
+	updates *updateGate
 }
 
 // detectorFaults is one detector's panic record, for the status read.
@@ -162,9 +181,17 @@ type PassStatus struct {
 	Rows       int       `json:"rows"`
 	Candidates int       `json:"candidates"`
 	// Faults is how many detectors faulted in this pass.
-	Faults  int    `json:"faults"`
-	Outcome string `json:"outcome"` // ran, idle, failed
-	Error   string `json:"error,omitempty"`
+	Faults int `json:"faults"`
+	// FindingsOpened, FindingsUpdated and FindingsClosed are what the pass changed in the
+	// findings store; a pass that merged nothing reports zero updates.
+	FindingsOpened  int `json:"findings_opened"`
+	FindingsUpdated int `json:"findings_updated"`
+	FindingsClosed  int `json:"findings_closed"`
+	// UpdateEventsSuppressed is how many finding.updated events this pass's announcement
+	// was refused by the per-finding window.
+	UpdateEventsSuppressed int    `json:"update_events_suppressed"`
+	Outcome                string `json:"outcome"` // ran, idle, failed
+	Error                  string `json:"error,omitempty"`
 }
 
 // WarmupStatus is the restart replay's own report: what it read and whether that
@@ -215,6 +242,9 @@ type Status struct {
 	LastPass    *PassStatus      `json:"last_pass,omitempty"`
 	Warmup      WarmupStatus     `json:"warmup"`
 	Detectors   []DetectorStatus `json:"detectors"`
+	// UpdateGate is the finding.updated rate limiter's own bounded state: the window it
+	// enforces, how full its map is, and what a full map or the window refused.
+	UpdateGate UpdateGateStatus `json:"update_gate"`
 	// StartError names a failure that stopped the runtime before its first pass.
 	StartError string `json:"start_error,omitempty"`
 }
@@ -329,6 +359,8 @@ func (r *Runtime) Tick(ctx context.Context) error {
 // passCounts is what one pass did, in numbers.
 type passCounts struct {
 	rows, candidates, faults int
+	// what the pass changed in the findings store, and what the announcement was refused.
+	opened, updated, closed, suppressed int
 }
 
 // runDetectors feeds one batch to every detector and returns the pass's counts and
@@ -391,14 +423,17 @@ func (r *Runtime) snapshotStructures() {
 }
 
 // commit writes the pass's findings and the durable cursor in one transaction, then moves the
-// runtime's own position past the batch. A failed pass wrote nothing and re-reads the same
-// rows.
+// runtime's own position past the batch and announces what the pass changed. A failed pass
+// wrote nothing, announced nothing, and re-reads the same rows.
 func (r *Runtime) commit(ctx context.Context, rows []storage.QueryRow, raised []Candidate, counts passCounts, started time.Time) error {
 	last := rows[len(rows)-1]
-	if err := r.store(ctx, rows, raised, started); err != nil {
+	res, err := r.store(ctx, rows, raised, started)
+	if err != nil {
 		r.recordPass(started, counts, "failed", err)
 		return err
 	}
+	counts.opened, counts.updated, counts.closed = len(res.Opened), len(res.Updated), len(res.Closed)
+	counts.suppressed = r.announce(res, started)
 	r.mu.Lock()
 	r.cursor = last.ID
 	at := last.At
@@ -427,8 +462,10 @@ func (r *Runtime) observe(d Detector, records []Record, now time.Time) (raised [
 	return d.Observe(records, now), nil
 }
 
-// recordPass stores a pass's outcome for the status read.
+// recordPass stores a pass's outcome for the status read, and refreshes the update gate's
+// snapshot with it: both are the pass goroutine's own state, written between passes.
 func (r *Runtime) recordPass(started time.Time, counts passCounts, outcome string, err error) {
+	r.snapshotGate()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.lastPass = &PassStatus{
@@ -437,7 +474,12 @@ func (r *Runtime) recordPass(started time.Time, counts passCounts, outcome strin
 		Rows:       counts.rows,
 		Candidates: counts.candidates,
 		Faults:     counts.faults,
-		Outcome:    outcome,
+
+		FindingsOpened:         counts.opened,
+		FindingsUpdated:        counts.updated,
+		FindingsClosed:         counts.closed,
+		UpdateEventsSuppressed: counts.suppressed,
+		Outcome:                outcome,
 	}
 	if err != nil {
 		r.lastPass.Error = err.Error()
@@ -540,9 +582,10 @@ func (r *Runtime) Status() Status {
 	defer r.mu.Unlock()
 	now := r.now()
 	s := Status{
-		Config:    r.Config,
-		Warmup:    r.warmup,
-		Detectors: make([]DetectorStatus, 0, len(r.Detectors)),
+		Config:     r.Config,
+		Warmup:     r.warmup,
+		Detectors:  make([]DetectorStatus, 0, len(r.Detectors)),
+		UpdateGate: r.updateGateReport,
 	}
 	if r.cursorErr != nil {
 		s.StartError = r.cursorErr.Error()

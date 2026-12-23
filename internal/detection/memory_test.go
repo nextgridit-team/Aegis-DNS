@@ -94,9 +94,9 @@ type refusing struct {
 	refuses bool
 }
 
-func (r *refusing) CommitFindingPass(ctx context.Context, p storage.FindingPass) error {
+func (r *refusing) CommitFindingPass(ctx context.Context, p storage.FindingPass) (storage.FindingPassResult, error) {
 	if r.refuses {
-		return errors.New("disk full")
+		return storage.FindingPassResult{}, errors.New("disk full")
 	}
 	return r.store.CommitFindingPass(ctx, p)
 }

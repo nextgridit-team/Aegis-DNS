@@ -287,10 +287,24 @@ Dotted lowercase names on the existing bus, payload the producer's own structure
 - `finding.raised` — a new finding opened (not on repeats; a repeat is an update).
   Payload: id, detector, version, client fields, domain, severity, confidence,
   evidence array, first_seen.
-- `finding.updated` — one per pass that merged occurrences into an open finding:
-  id, last_seen, occurrences, severity. A pass that merged nothing emits nothing,
-  so this event means "the behaviour continued".
-- `finding.closed` — id, reason (`quiet` or `operator`), closed_at.
+- `finding.updated` — id, last_seen, occurrences, severity. A pass that merged
+  nothing emits nothing, so this event means "the behaviour continued". The event
+  is rate-limited per finding: at most one update per finding per update window,
+  however often its behaviour repeats, so a finding repeating every pass reaches
+  subscribers at the window's pace instead of the pass's. The window is a flag
+  (`-detection-update-event-window`, five minutes by default) and the status read
+  reports the gate's own bounded state and how many updates it refused.
+- `finding.closed` — id, reason (`quiet` or `operator`), closed_at. The quiet
+  reason is published by the pass whose quiet interval ended the finding; the
+  operator reason by the triage service, the moment a decision lands. The two
+  writers share one payload structure, so the wire shape cannot drift between
+  them.
+
+The pass's transaction is the record: a publisher that refuses does not fail the
+pass, and a commit whose answer was lost announces nothing — the replay of the
+same rows stores nothing new, so it announces nothing either. The finding itself
+is in the store and the dashboard's open-findings table either way; an
+announcement is a convenience for subscribers, not a second source of truth.
 
 ### Configuration
 
@@ -303,6 +317,7 @@ retention settings' pattern:
 | `-detection-batch` | `AEGIS_DETECTION_BATCH` | `5000` | Most rows one pass reads |
 | `-detection-enabled` | `AEGIS_DETECTION_ENABLED` | `true` | Master switch; off stops the pass and clears warm state |
 | `-detection-quiet-close` | `AEGIS_DETECTION_QUIET_CLOSE` | `24h` | How long without repeats before a finding closes itself |
+| `-detection-update-event-window` | `AEGIS_DETECTION_UPDATE_EVENT_WINDOW` | `5m` | How often one finding may announce `finding.updated`, however often its behaviour repeats; at least the pass interval |
 | `-detection-finding-window` | `AEGIS_DETECTION_FINDING_WINDOW` | `720h` | How long a closed finding is kept after `closed_at`; open and acknowledged findings are never pruned |
 | `-detection-max-clients` | `AEGIS_DETECTION_MAX_CLIENTS` | `4096` | Per-detector cap on entries keyed by client: each detector's per-client structures hold at most this many clients, evicted and counted separately per detector |
 | `-detection-max-domains` | `AEGIS_DETECTION_MAX_DOMAINS` | `16384` | Per-detector cap on entries keyed by parent domain, likewise separate per detector |
@@ -310,8 +325,9 @@ retention settings' pattern:
 Of these, the runtime merge shipped `-detection-enabled`, `-detection-interval`,
 `-detection-batch`, `-detection-max-clients`, `-detection-max-domains` and
 `-detection-warmup-rows` — the warm-up replay's row bound, which the table above left
-implicit. `-detection-finding-window` came with the findings store and `-detection-quiet-close`
-with the merge. `docs/runbooks/detection.md` is the operator runbook for what shipped.
+implicit. `-detection-finding-window` came with the findings store, `-detection-quiet-close`
+with the merge, and `-detection-update-event-window` with the finding announcements.
+`docs/runbooks/detection.md` is the operator runbook for what shipped.
 
 Per-detector thresholds and enable switches are flags of the same shape
 (`-detection-tunnel-enabled` and so on), defaulted per detector in the
@@ -359,7 +375,9 @@ query row.
 ### Status
 
 `GET /api/v1/status` gains a `detection` section: enabled, the cursor's age (how
-far behind now the last processed record is), the last pass's timing, and per
+far behind now the last processed record is), the last pass's timing — including
+what it changed in the findings store, and how many update events the window
+refused — the update gate's own bounded state, and per
 detector the warm-up state, caps, evictions and drop counters. An operator reading
 it can tell "quiet" from "stopped" from "backed up" — the same three-way answer the
 retention section gives for pruning.

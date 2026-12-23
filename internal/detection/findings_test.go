@@ -85,12 +85,13 @@ type lostAnswer struct {
 	calls int
 }
 
-func (l *lostAnswer) CommitFindingPass(ctx context.Context, p storage.FindingPass) error {
+func (l *lostAnswer) CommitFindingPass(ctx context.Context, p storage.FindingPass) (storage.FindingPassResult, error) {
 	l.calls++
-	if err := l.store.CommitFindingPass(ctx, p); err != nil || l.calls > 1 {
-		return err
+	res, err := l.store.CommitFindingPass(ctx, p)
+	if err != nil || l.calls > 1 {
+		return res, err
 	}
-	return errors.New("the answer was lost on purpose")
+	return res, errors.New("the answer was lost on purpose")
 }
 
 func TestQuietFindingsClose(t *testing.T) {
@@ -272,7 +273,7 @@ func BenchmarkCommitFindings(b *testing.B) {
 			}
 			for i := 0; b.Loop(); i++ {
 				p := storage.FindingPass{Cursor: int64(i) + 1, At: findingsStart, Raised: raised}
-				if err := store.CommitFindingPass(context.Background(), p); err != nil {
+				if _, err := store.CommitFindingPass(context.Background(), p); err != nil {
 					b.Fatal(err)
 				}
 			}

@@ -24,14 +24,16 @@ func proposal(id string, mutate func(*FindingRow)) FindingRow {
 	return r
 }
 
-func commitPass(t *testing.T, s *Store, p FindingPass) {
+func commitPass(t *testing.T, s *Store, p FindingPass) FindingPassResult {
 	t.Helper()
 	if p.At.IsZero() {
 		p.At = passAt
 	}
-	if err := s.CommitFindingPass(context.Background(), p); err != nil {
+	res, err := s.CommitFindingPass(context.Background(), p)
+	if err != nil {
 		t.Fatalf("CommitFindingPass: %v", err)
 	}
+	return res
 }
 
 func allFindings(t *testing.T, s *Store) []FindingRow {
@@ -112,7 +114,7 @@ func TestAFailedPassWritesNothing(t *testing.T) {
 	ctx := context.Background()
 	commitPass(t, s, FindingPass{Cursor: 1, Raised: []FindingRow{proposal("det_1", nil)}})
 	before := allFindings(t, s)
-	err := s.CommitFindingPass(ctx, FindingPass{
+	_, err := s.CommitFindingPass(ctx, FindingPass{
 		Cursor: 2, At: passAt, QuietBefore: passAt.Add(time.Hour),
 		Raised: []FindingRow{
 			proposal("det_2", func(r *FindingRow) { r.ClientID = "client-b" }),
@@ -137,5 +139,58 @@ func TestACommittedPassIsNotAppliedAgain(t *testing.T) {
 	commitPass(t, s, p)
 	if got := allFindings(t, s); len(got) != 1 || got[0].Occurrences != 1 {
 		t.Fatalf("the same pass twice left %+v, want one finding seen once", got)
+	}
+}
+
+// TestAPassReportsWhatItChanged pins the result a caller announces: a pass that opens,
+// merges and closes reports each of those, and a pass the store had already applied — the
+// commit whose answer was lost — reports nothing, so no caller announces a change twice.
+func TestAPassReportsWhatItChanged(t *testing.T) {
+	s, _ := testStore(t)
+	opened := commitPass(t, s, FindingPass{Cursor: 1, Raised: []FindingRow{proposal("det_1", nil)}})
+	if len(opened.Opened) != 1 || opened.Opened[0].ID != "det_1" || opened.Opened[0].Occurrences != 1 {
+		t.Fatalf("first pass opened %+v, want det_1 with one occurrence", opened.Opened)
+	}
+	if len(opened.Updated) != 0 || len(opened.Closed) != 0 {
+		t.Fatalf("first pass also reported updates %+v and closes %+v", opened.Updated, opened.Closed)
+	}
+	merged := commitPass(t, s, FindingPass{Cursor: 2, At: passAt.Add(time.Hour), Raised: []FindingRow{
+		proposal("det_2", func(r *FindingRow) { r.Severity, r.LastSeen = "high", passAt.Add(time.Hour) }),
+	}})
+	if len(merged.Updated) != 1 || merged.Updated[0].ID != "det_1" || merged.Updated[0].Occurrences != 2 ||
+		merged.Updated[0].Severity != "high" || !merged.Updated[0].LastSeen.Equal(passAt.Add(time.Hour)) {
+		t.Fatalf("second pass merged into %+v, want det_1 at two occurrences, high, span grown", merged.Updated)
+	}
+	if len(merged.Opened) != 0 || len(merged.Closed) != 0 {
+		t.Fatalf("second pass also reported openings %+v and closes %+v", merged.Opened, merged.Closed)
+	}
+	quiet := commitPass(t, s, FindingPass{Cursor: 3, At: passAt.Add(48 * time.Hour),
+		QuietBefore: passAt.Add(40 * time.Hour)})
+	if len(quiet.Closed) != 1 || quiet.Closed[0] != "det_1" {
+		t.Fatalf("the quiet pass closed %+v, want det_1", quiet.Closed)
+	}
+	replay, err := s.CommitFindingPass(context.Background(), FindingPass{
+		Cursor: 3, At: passAt.Add(49 * time.Hour), Raised: []FindingRow{proposal("det_9", nil)}})
+	if err != nil {
+		t.Fatalf("replaying the committed position: %v", err)
+	}
+	if len(replay.Opened) != 0 || len(replay.Updated) != 0 || len(replay.Closed) != 0 {
+		t.Fatalf("a pass behind the stored position reported %+v, want nothing", replay)
+	}
+}
+
+func TestARepeatAMarkSuppressesReportsNothing(t *testing.T) {
+	s, _ := testStore(t)
+	opened := commitPass(t, s, FindingPass{Cursor: 1, Raised: []FindingRow{proposal("det_1", nil)}})
+	if len(opened.Opened) != 1 || opened.Opened[0].ID != "det_1" {
+		t.Fatalf("first pass opened %+v, want det_1", opened.Opened)
+	}
+	mark(t, s, "exp_1", "det_1")
+	later := passAt.Add(2 * time.Hour)
+	suppressed := commitPass(t, s, FindingPass{Cursor: 2, At: later, Raised: []FindingRow{
+		proposal("det_2", func(r *FindingRow) { r.LastSeen = later }),
+	}})
+	if len(suppressed.Opened) != 0 || len(suppressed.Updated) != 0 || len(suppressed.Closed) != 0 {
+		t.Fatalf("a pass a mark suppressed reported %+v, want nothing to announce", suppressed)
 	}
 }

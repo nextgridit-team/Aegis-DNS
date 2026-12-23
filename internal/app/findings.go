@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nextgridit-team/aegis-dns/internal/audit"
+	"github.com/nextgridit-team/aegis-dns/internal/detection"
 	"github.com/nextgridit-team/aegis-dns/internal/storage"
 )
 
@@ -70,22 +71,23 @@ type FindingStatusChange struct {
 	Note   string `json:"note,omitempty"`
 }
 
+// FindingRow is one finding as the service layer hands it to a reader: the store's row, named
+// here so a view can hold the type without reaching past the service layer into the store's
+// own package.
+type FindingRow = storage.FindingRow
+
 // FindingPage is one page of findings. The row is the storage row: its wire shape is the
 // finding itself, and a second copy here would only drift from it.
 type FindingPage struct {
-	Findings []storage.FindingRow `json:"findings"`
-	Next     string               `json:"next,omitempty"`
+	Findings []FindingRow `json:"findings"`
+	Next     string       `json:"next,omitempty"`
 }
 
 // FindingClosedEvent is the payload of finding.closed: which finding ended, why — quiet or
-// operator — and when. The quiet reason is published by the detection pass that closes a
-// finding after an interval with no repeats; the operator reason by this service, the moment
-// a triage decision lands.
-type FindingClosedEvent struct {
-	ID     string    `json:"id"`
-	Reason string    `json:"reason"`
-	Closed time.Time `json:"closed_at"`
-}
+// operator — and when. It is the detection pass's own structure, aliased here so the
+// operator's close and the quiet close a pass publishes are one payload, written once,
+// instead of two copies that could drift on the wire.
+type FindingClosedEvent = detection.FindingClosedEvent
 
 type findingService struct{ base }
 

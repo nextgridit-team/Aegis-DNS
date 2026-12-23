@@ -104,18 +104,19 @@ type recordingFindings struct {
 	errors int
 }
 
-func (c *recordingFindings) CommitFindingPass(ctx context.Context, p storage.FindingPass) error {
+func (c *recordingFindings) CommitFindingPass(ctx context.Context, p storage.FindingPass) (storage.FindingPassResult, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.errors > 0 {
 		c.errors--
-		return fmt.Errorf("commit failed on purpose")
+		return storage.FindingPassResult{}, fmt.Errorf("commit failed on purpose")
 	}
-	if err := c.store.CommitFindingPass(ctx, p); err != nil {
-		return err
+	res, err := c.store.CommitFindingPass(ctx, p)
+	if err != nil {
+		return res, err
 	}
 	c.got = append(c.got, p.Raised...)
-	return nil
+	return res, nil
 }
 
 func openDetectionStore(t testing.TB) *storage.Store {
@@ -605,6 +606,7 @@ func TestConfigValidate(t *testing.T) {
 		{Enabled: true, Interval: time.Minute, Batch: 1, WarmupRows: -1, MaxClients: 1, MaxDomains: 1},
 		{Enabled: true, Interval: time.Minute, Batch: 1, MaxClients: 0, MaxDomains: 1},
 		{Enabled: true, Interval: time.Minute, Batch: 1, MaxClients: 1, MaxDomains: 0},
+		{Enabled: true, Interval: time.Minute, Batch: 1, MaxClients: 1, MaxDomains: 1, UpdateEventWindow: 30 * time.Second},
 	} {
 		if err := cfg.Validate(); err == nil {
 			t.Fatalf("config %+v validated, want rejection", cfg)

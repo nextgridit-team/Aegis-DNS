@@ -16,18 +16,20 @@ import (
 	"github.com/nextgridit-team/aegis-dns/internal/storage"
 )
 
-// store commits one pass that read rows.
+// store commits one pass that read rows. It returns what the committed pass changed, for
+// the announcement the caller makes; a runtime wired without a findings store has nothing to
+// report.
 //
 // Findings close by the log's time: one last seen a quiet interval before the oldest row of this
 // batch had ended by then. The clock may be far ahead of a pass that is behind, and the rows it
 // has not read yet may continue the finding. Only a pass with nothing left to read closes by the
 // clock; see idle.
-func (r *Runtime) store(ctx context.Context, rows []storage.QueryRow, raised []Candidate, now time.Time) error {
+func (r *Runtime) store(ctx context.Context, rows []storage.QueryRow, raised []Candidate, now time.Time) (storage.FindingPassResult, error) {
 	last, learners := rows[len(rows)-1].ID, r.learners()
 	if r.Findings == nil {
 		// Nothing is stored, so nothing may pile up waiting for it.
 		saved(learners)
-		return r.Cursor.AdvanceDetectionCursor(ctx, last)
+		return storage.FindingPassResult{}, r.Cursor.AdvanceDetectionCursor(ctx, last)
 	}
 	oldest := rows[0].At
 	if oldest.After(now) {
@@ -44,11 +46,12 @@ func (r *Runtime) store(ctx context.Context, rows []storage.QueryRow, raised []C
 			p.Memory = append(p.Memory, m)
 		}
 	}
-	if err := r.Findings.CommitFindingPass(ctx, p); err != nil {
-		return err
+	res, err := r.Findings.CommitFindingPass(ctx, p)
+	if err != nil {
+		return res, err
 	}
 	saved(learners)
-	return nil
+	return res, nil
 }
 
 func saved(learners []Learner) {
@@ -113,16 +116,21 @@ func guard(f func()) (fault error) {
 	return nil
 }
 
-// idle ends a pass that found no new rows. Behaviour that stopped still has to close.
+// idle ends a pass that found no new rows. Behaviour that stopped still has to close, so the
+// quiet closes of an idle pass are announced the same way a busy pass's are.
 func (r *Runtime) idle(ctx context.Context, now time.Time) error {
+	var res storage.FindingPassResult
 	if r.Findings != nil {
 		p := storage.FindingPass{At: now, QuietBefore: now.Add(-r.Config.QuietClose)}
-		if err := r.Findings.CommitFindingPass(ctx, p); err != nil {
+		var err error
+		if res, err = r.Findings.CommitFindingPass(ctx, p); err != nil {
 			r.recordPass(now, passCounts{}, "failed", err)
 			return err
 		}
 	}
-	r.recordPass(now, passCounts{}, "idle", nil)
+	counts := passCounts{closed: len(res.Closed)}
+	counts.suppressed = r.announce(res, now)
+	r.recordPass(now, counts, "idle", nil)
 	return nil
 }
 

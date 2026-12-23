@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Aegis DNS management API",
-    "version": "1.0.92",
+    "version": "1.0.93",
     "description": "The REST face of the single app.Services layer (ADR-0003, D68(a)). Every route here has exactly one service method behind it, and MCP exposes the same methods."
   },
   "servers": [
@@ -2297,9 +2297,38 @@
               "$ref": "#/components/schemas/DetectionDetector"
             }
           },
+          "update_gate": {
+            "$ref": "#/components/schemas/DetectionUpdateGate"
+          },
           "start_error": {
             "type": "string",
             "description": "why the runtime did not start, when it could not read its durable position"
+          }
+        }
+      },
+      "DetectionUpdateGate": {
+        "type": "object",
+        "description": "The finding.updated rate limiter's own bounded state.",
+        "properties": {
+          "window_seconds": {
+            "type": "integer",
+            "description": "how often one finding may announce finding.updated, however often its behaviour repeats"
+          },
+          "cap": {
+            "type": "integer",
+            "description": "per-finding entries the gate keeps"
+          },
+          "len": {
+            "type": "integer",
+            "description": "entries the gate holds now"
+          },
+          "evictions": {
+            "type": "integer",
+            "description": "entries a full gate removed to make room, since start-up"
+          },
+          "suppressed": {
+            "type": "integer",
+            "description": "finding.updated events the window refused since start-up"
           }
         }
       },
@@ -2334,6 +2363,10 @@
           "quiet_close": {
             "type": "integer",
             "description": "how long a finding's behaviour must stay away before the finding closes itself, in nanoseconds (a Go duration as JSON)"
+          },
+          "update_event_window": {
+            "type": "integer",
+            "description": "how often one finding may announce finding.updated, in nanoseconds (a Go duration as JSON): at most one update event per finding per window"
           }
         }
       },
@@ -2360,6 +2393,22 @@
           "faults": {
             "type": "integer",
             "description": "detectors that faulted in this pass"
+          },
+          "findings_opened": {
+            "type": "integer",
+            "description": "findings the pass opened"
+          },
+          "findings_updated": {
+            "type": "integer",
+            "description": "live findings the pass merged repeats into"
+          },
+          "findings_closed": {
+            "type": "integer",
+            "description": "live findings the pass closed after a quiet interval"
+          },
+          "update_events_suppressed": {
+            "type": "integer",
+            "description": "finding.updated events this pass's announcement was refused by the per-finding window"
           },
           "outcome": {
             "type": "string",
@@ -5038,7 +5087,7 @@
       "get": {
         "operationId": "streamEvents",
         "summary": "Stream events (SSE); resume with Last-Event-ID or ?since",
-        "description": "Server-Sent Events. The first frame is `aegis.stream` (no id) reporting truncated/latest/dropped and whether the caller is following. Each event carries `id: <sequence>` so a reconnect can send Last-Event-ID. ?follow=0 returns the retained backlog and closes. Event types are `feed.stale` (a feed has not synced recently), `policy.expired` (a temporary policy's deadline passed; payload names the policy, the enforcement generation it was last stamped with and incident_id), `policy.published` (a new generation reached the data plane; payload names the generation, rule count, content hash, cause and the incident_id when the change came from a temporary policy), `policy.reverted` (the rule set was reverted to an earlier generation; payload names the generation and cause `revert`) and `policy.deleted` (a policy was removed from enforcement and the following compile landed a generation without its rule; payload names that generation, cause `delete` and the incident_id when a temporary policy answered one). `finding.closed` (a finding ended, by an operator's triage decision or, once the detection pass ships, a quiet interval with no repeats; payload names the finding, the reason it ended and when it closed). A policy delete that lands no changed generation emits nothing, because no generation moved.",
+        "description": "Server-Sent Events. The first frame is `aegis.stream` (no id) reporting truncated/latest/dropped and whether the caller is following. Each event carries `id: <sequence>` so a reconnect can send Last-Event-ID. ?follow=0 returns the retained backlog and closes. Event types are `feed.stale` (a feed has not synced recently), `policy.expired` (a temporary policy's deadline passed; payload names the policy, the enforcement generation it was last stamped with and incident_id), `policy.published` (a new generation reached the data plane; payload names the generation, rule count, content hash, cause and the incident_id when the change came from a temporary policy), `policy.reverted` (the rule set was reverted to an earlier generation; payload names the generation and cause `revert`), `policy.deleted` (a policy was removed from enforcement and the following compile landed a generation without its rule; payload names that generation, cause `delete` and the incident_id when a temporary policy answered one), `finding.raised` (a detection pass opened a new finding; payload names the finding, what raised it and its version, the client, the domain, the severity, the confidence, the evidence that crossed and when the behaviour started), `finding.updated` (a live finding's behaviour continued; payload names the finding, the occurrence count after the merge, the standing severity and the newest behaviour — rate-limited to at most one per finding per update window, however often the behaviour repeats) and `finding.closed` (a finding ended, by an operator's triage decision or a quiet interval with no repeats; payload names the finding, the reason it ended and when it closed). A policy delete that lands no changed generation emits nothing, because no generation moved, and a pass that merged nothing or merged only inside a finding's update window emits nothing for it either.",
         "tags": [
           "events"
         ],
