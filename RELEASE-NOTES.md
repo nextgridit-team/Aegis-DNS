@@ -70,6 +70,16 @@ $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table
 $ python3 -c 'import json;print([x["name"] for x in json.load(open("docs/openapi.json"))["paths"]["/api/v1/policies"]["get"]["parameters"]])'
 ['state', 'source', 'client_id', 'enforcement', 'cursor', 'limit']
 ```
+## 2026-12-22 — subdomain breadth notices a walk over numbered hosts (this tree; in no published image)
+
+**Before:** `breadth.parent_labels` took `srv01`, `srv02`, `srv03` for one server farm, so a client guessing
+numbered names raised nothing.
+
+**Now:** when at least a quarter of the numbers of one name do not exist, they count. A farm whose numbers
+resolve is still one name. The evidence says how many names were numbered, and the severity is `medium` when
+at least half of all names do not exist, as before. An inventory tool going through numbered machines that are
+often switched off can now be named. The detector's version is `2`; no flag changed.
+
 ## 2026-12-22 — detectors store what they find (this tree; in no published image)
 
 **Before:** the status read counted what the detectors raised, and nothing said about whom. The findings
