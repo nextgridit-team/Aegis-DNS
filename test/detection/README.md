@@ -151,6 +151,14 @@ windows of a few hours are scored here too, and what they name among these clien
 | `history-server-backup` | a server copies its data to a new service of three domains every night |
 | `history-server-timer` | attack: a program on a server calls a new domain every hour, to within a few seconds |
 | `history-camera-replaced` | attack: a program on a camera ends the maker's software and calls its own domain every three hours |
+| `history-inventory` | a server checks the same forty hosts every night |
+| `history-inventory-large` | the same with a hundred and fifty hosts |
+| `history-inventory-grows` | the same with thirty hosts, and one or two more every night |
+| `history-audit-weekly` | an audit of sixty hosts every Monday |
+| `history-walk-office` | attack: a person's machine goes through forty names of a network it never asked about |
+| `history-walk-inventory` | attack: a server with a nightly inventory tries forty other names of the same network |
+| `history-inventory-parts` | a server checks a hundred and eighty hosts, a third of them each night |
+| `history-walk-within` | attack: a server with a nightly inventory tries thirty other names during the sweep |
 
 The rules of the challenge split apply. The clients ask for about sixteen names a working day, far
 less than real ones, so that two weeks fit into the size limit. The split therefore cannot say what
