@@ -77,6 +77,12 @@ var historyBehaviours = []behaviour{
 	{name: "history-researcher", attack: false, emit: emitHistoryResearcher},
 	{name: "history-mail-server", attack: false, emit: emitHistoryMailServer},
 	{name: "history-conference", attack: false, emit: emitHistoryConference},
+	// Added after the rule for many new domains was settled.
+	{name: "history-burst-weekend", attack: true, emit: emitHistoryBurstWeekend},
+	{name: "history-burst-busy", attack: true, emit: emitHistoryBurstBusy},
+	{name: "history-feed-import", attack: false, emit: emitHistoryFeedImport},
+	{name: "history-shopping", attack: false, emit: emitHistoryShopping},
+	{name: "history-link-check", attack: false, emit: emitHistoryLinkCheck},
 }
 
 // generateHistory builds the history clients, one for each behaviour unless they share names.

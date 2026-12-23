@@ -97,3 +97,63 @@ func emitHistoryConference(rng *rand.Rand, start time.Time, span time.Duration) 
 	visits := spread(rng, from, 3*time.Hour, len(list), func(i int) query { return lookupAt("www."+list[i], from) })
 	return records(append(office(rng, start, span), visits...))
 }
+
+func emitHistoryBurstWeekend(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// An office machine left on. On the first Saturday after the two weeks it asks for eighteen
+	// new domains in ninety minutes.
+	from := start.Add(historyLearning + 11*time.Hour)
+	for from.Weekday() != time.Saturday && from.Before(start.Add(span-day)) {
+		from = from.Add(day)
+	}
+	list := ownDomains(rng, 18)
+	calls := spread(rng, from, 90*time.Minute, len(list), func(i int) query { return lookupAt(list[i], from) })
+	return records(append(office(rng, start, span), calls...))
+}
+
+func emitHistoryBurstBusy(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// The same kind of program while the user is at work: a usual site about every four minutes.
+	own := ownDomains(rng, 8)
+	from := start.Add(historyLearning + day + 13*time.Hour)
+	list := ownDomains(rng, 24)
+	calls := spread(rng, from, 2*time.Hour, len(list), func(i int) query { return lookupAt(list[i], from) })
+	usual := spread(rng, from, 2*time.Hour, 30, func(int) query { return lookupAt(hostOf(rng, oneOf(rng, own)), from) })
+	return records(append(append(officeDays(rng, own, start, start.Add(span)), calls...), usual...))
+}
+
+func emitHistoryFeedImport(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// A feed reader gets a list of twenty-five feeds and fetches all of them at once, every hour
+	// of the working day.
+	first := start.Add(historyLearning + 2*day + 10*time.Hour)
+	feeds := ownDomains(rng, 25)
+	qs := office(rng, start, span)
+	for hour := range 6 {
+		run := first.Add(time.Duration(hour) * time.Hour)
+		qs = append(qs, spread(rng, run, time.Minute, len(feeds), func(i int) query { return lookupAt("feeds."+feeds[i], run) })...)
+	}
+	return records(qs)
+}
+
+func emitHistoryShopping(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// Ten shops compared, seven minutes each. Every third one comes from a new search.
+	from := start.Add(historyLearning + day + 12*time.Hour)
+	qs := office(rng, start, span)
+	for i, shop := range ownDomains(rng, 10) {
+		at := from.Add(time.Duration(i)*7*time.Minute + between(rng, 0, 2*time.Minute))
+		if i%3 == 0 {
+			qs = append(qs, lookupAt("www."+commonDomains[0], at.Add(-20*time.Second)))
+		}
+		qs = append(qs, lookupAt("www."+shop, at), lookupAt(hostOf(rng, oneOf(rng, contentDomains)), at.Add(time.Second)))
+	}
+	return records(qs)
+}
+
+func emitHistoryLinkCheck(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// A web server checks the links of its site every seven days, slowly. Fifteen of them lead
+	// to domains nobody used before.
+	qs := server(rng, start, span)
+	for d := start.Add(day + 3*time.Hour); d.Before(start.Add(span - day)); d = d.Add(7 * day) {
+		links := ownDomains(rng, 15)
+		qs = append(qs, spread(rng, d, 90*time.Minute, len(links), func(i int) query { return lookupAt(links[i], d) })...)
+	}
+	return records(qs)
+}

@@ -124,6 +124,11 @@ windows of a few hours are scored here too, and what they name among these clien
 | `history-researcher` | the same hour every Monday and Thursday |
 | `history-mail-server` | a mail server that looks up new senders all day, and more on Mondays |
 | `history-conference` | twelve new sites from a conference programme in three hours |
+| `history-burst-weekend` | attack: eighteen new domains in ninety minutes on a day the machine is not used |
+| `history-burst-busy` | attack: twenty-four new domains in two hours while the user browses the usual sites |
+| `history-feed-import` | a reader with twenty-five new feeds fetches them all in a minute, every hour |
+| `history-shopping` | ten new shops compared in seventy minutes, with a search now and then |
+| `history-link-check` | a server checks the new links of a site once a week |
 
 The rules of the challenge split apply. The clients ask for about sixteen names a working day, far
 less than real ones, so that two weeks fit into the size limit. The split therefore cannot say what
