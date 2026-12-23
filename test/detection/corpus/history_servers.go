@@ -95,3 +95,43 @@ func emitHistoryServerImages(rng *rand.Rand, start time.Time, span time.Duration
 		return lookupAt([]string{"registry.", "blobs."}[i/2%2]+hosts[i/2], from)
 	})...))
 }
+
+func emitHistoryBurstMidnight(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// A server that took up two new domains a week before. Around midnight a program on it goes
+	// through twenty more in half an hour.
+	from := start.Add(historyLearning + 2*day - 15*time.Minute)
+	earlier := start.Add(historyLearning - 5*day + 10*time.Hour)
+	qs := append(server(rng, start, span), oneByOne(rng, earlier, time.Hour, 2)...)
+	return records(append(qs, oneByOne(rng, from, 30*time.Minute, 20)...))
+}
+
+func emitHistoryServerBlocklists(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// A server begins to fetch twenty public lists from twenty domains, all within a minute,
+	// every six hours.
+	lists := ownDomains(rng, 20)
+	qs := server(rng, start, span)
+	for run := start.Add(historyLearning + 9*time.Hour); run.Before(start.Add(span)); run = run.Add(6 * time.Hour) {
+		qs = append(qs, spread(rng, run, time.Minute, len(lists), func(i int) query { return lookupAt("lists."+lists[i], run) })...)
+	}
+	return records(qs)
+}
+
+func emitHistoryServerPreviews(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// A chat server begins to show previews of the links people post: a new site about every
+	// twenty-five minutes of the working day.
+	qs := server(rng, start, span)
+	for d := start.Add(historyLearning + 9*time.Hour); d.Before(start.Add(span)); d = d.Add(day) {
+		qs = append(qs, oneByOne(rng, d, 9*time.Hour, 22)...)
+	}
+	return records(qs)
+}
+
+func emitHistoryServerPartners(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// An administrator enters the addresses of fifteen partners one after another, in half an
+	// hour. The server checks each at once, and all of them every morning.
+	from := start.Add(historyLearning + day + 13*time.Hour)
+	partners := ownDomains(rng, 15)
+	qs := append(server(rng, start, span), spread(rng, from, 30*time.Minute, len(partners), func(i int) query { return lookupAt("api."+partners[i], from) })...)
+	morning := from.Add(18 * time.Hour)
+	return records(append(qs, spread(rng, morning, time.Minute, len(partners), func(i int) query { return lookupAt("api."+partners[i], morning) })...))
+}
