@@ -91,11 +91,15 @@ var historyBehaviours = []behaviour{
 	{name: "history-camera-firmware", attack: false, emit: emitHistoryCameraFirmware},
 	{name: "history-server-install", attack: false, emit: emitHistoryServerInstall},
 	{name: "history-server-images", attack: false, emit: emitHistoryServerImages},
-	// Added after that rule was settled.
+	// Added after the first version of that rule. The previews changed it.
 	{name: "history-burst-midnight", attack: true, emit: emitHistoryBurstMidnight},
 	{name: "history-server-blocklists", attack: false, emit: emitHistoryServerBlocklists},
 	{name: "history-server-previews", attack: false, emit: emitHistoryServerPreviews},
 	{name: "history-server-partners", attack: false, emit: emitHistoryServerPartners},
+	// Added after that rule was settled.
+	{name: "history-burst-rounds", attack: true, emit: emitHistoryBurstRounds},
+	{name: "history-server-patch-day", attack: false, emit: emitHistoryServerPatchDay},
+	{name: "history-server-digests", attack: false, emit: emitHistoryServerDigests},
 }
 
 // generateHistory builds the history clients, one for each behaviour unless they share names.

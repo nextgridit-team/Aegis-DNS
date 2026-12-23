@@ -135,3 +135,36 @@ func emitHistoryServerPartners(rng *rand.Rand, start time.Time, span time.Durati
 	morning := from.Add(18 * time.Hour)
 	return records(append(qs, spread(rng, morning, time.Minute, len(partners), func(i int) query { return lookupAt("api."+partners[i], morning) })...))
 }
+
+func emitHistoryBurstRounds(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// A program on a camera tries four new domains at a time, every fifteen minutes, five times.
+	from := start.Add(historyLearning + 2*day + between(rng, 0, 20*time.Hour))
+	qs := camera(rng, start, span)
+	for i := range 5 {
+		qs = append(qs, oneByOne(rng, from.Add(time.Duration(i)*15*time.Minute), 30*time.Second, 4)...)
+	}
+	return records(qs)
+}
+
+func emitHistoryServerPatchDay(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// Three applications on a server are updated in turn within an hour. Each brings three new
+	// domains within a minute, and asks for them again when it starts.
+	from := start.Add(historyLearning + 2*day + 21*time.Hour)
+	qs := server(rng, start, span)
+	for i := range 3 {
+		run, hosts := from.Add(time.Duration(i)*20*time.Minute), ownDomains(rng, 3)
+		qs = append(qs, spread(rng, run, 6*time.Minute, 6, func(i int) query { return lookupAt("update."+hosts[i%3], run) })...)
+	}
+	return records(qs)
+}
+
+func emitHistoryServerDigests(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// A server begins to check the links in a digest that arrives every half an hour through
+	// one afternoon: three new sites at a time.
+	from := start.Add(historyLearning + day + 13*time.Hour)
+	qs := server(rng, start, span)
+	for i := range 8 {
+		qs = append(qs, oneByOne(rng, from.Add(time.Duration(i)*30*time.Minute), 20*time.Second, 3)...)
+	}
+	return records(qs)
+}

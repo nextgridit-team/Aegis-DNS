@@ -140,6 +140,9 @@ windows of a few hours are scored here too, and what they name among these clien
 | `history-server-blocklists` | a server begins to fetch twenty new lists within a minute, every six hours |
 | `history-server-previews` | a chat server begins to open the links people post, about one new site every twenty-five minutes |
 | `history-server-partners` | an administrator enters fifteen new partner addresses on a server in half an hour |
+| `history-burst-rounds` | attack: a program on a camera tries four new domains every fifteen minutes, five times |
+| `history-server-patch-day` | three applications on a server are updated within an hour, each from three new domains |
+| `history-server-digests` | a server checks three new links every half an hour through one afternoon |
 
 The rules of the challenge split apply. The clients ask for about sixteen names a working day, far
 less than real ones, so that two weeks fit into the size limit. The split therefore cannot say what
