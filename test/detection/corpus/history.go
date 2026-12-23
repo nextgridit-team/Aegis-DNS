@@ -69,6 +69,14 @@ var historyBehaviours = []behaviour{
 	{name: "history-time-zone", attack: false, emit: emitHistoryTimeZone},
 	{name: "history-till-new", attack: true, emit: emitHistoryTillNew},
 	{name: "history-tablet-holiday", attack: false, emit: emitHistoryTabletHoliday},
+	// Added before the detector looked at many new domains together; see history_bursts.go.
+	{name: "history-burst-slow", attack: true, emit: emitHistoryBurstSlow},
+	{name: "history-burst-server", attack: true, emit: emitHistoryBurstServer},
+	{name: "history-burst-night", attack: true, emit: emitHistoryBurstNight},
+	{name: "history-research", attack: false, emit: emitHistoryResearch},
+	{name: "history-researcher", attack: false, emit: emitHistoryResearcher},
+	{name: "history-mail-server", attack: false, emit: emitHistoryMailServer},
+	{name: "history-conference", attack: false, emit: emitHistoryConference},
 }
 
 // generateHistory builds the history clients, one for each behaviour unless they share names.

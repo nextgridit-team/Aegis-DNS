@@ -117,6 +117,13 @@ windows of a few hours are scored here too, and what they name among these clien
 | `history-time-zone` | a traveller whose working hours move by eight hours, with one new site |
 | `history-till-new` | attack: a shop's till, silent after closing, asks for a new domain through two nights |
 | `history-tablet-holiday` | a tablet used in the evening is used all morning in the holidays, with a new game |
+| `history-burst-slow` | attack: thirty new domains, one about every twelve minutes |
+| `history-burst-server` | attack: a server asks for twenty-five new domains in half an hour |
+| `history-burst-night` | attack: twenty new domains in forty minutes, at night |
+| `history-research` | an hour of reading on fourteen new sites, the first in two weeks |
+| `history-researcher` | the same hour every Monday and Thursday |
+| `history-mail-server` | a mail server that looks up new senders all day, and more on Mondays |
+| `history-conference` | twelve new sites from a conference programme in three hours |
 
 The rules of the challenge split apply. The clients ask for about sixteen names a working day, far
 less than real ones, so that two weeks fit into the size limit. The split therefore cannot say what
