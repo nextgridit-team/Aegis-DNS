@@ -104,35 +104,37 @@ func (b base) auditResult(ctx context.Context, p Principal, o op, outcome, reaso
 	return nil
 }
 
-// ListAudit pages entries. Actor and outcome filters are applied to the fetched page; the
-// cursor is the last seq returned, so an unfiltered listing pages exactly.
+// ListAudit pages entries with every filter the wire accepts applied where the rows are, so
+// the cursor is the last seq returned and a filtered listing pages exactly like an
+// unfiltered one.
 func (s *auditService) ListAudit(ctx context.Context, f audit.Filter) (audit.Page, error) {
 	if _, err := s.authorize(ctx, op{action: "audit.list", objectType: "audit", need: ScopeRead}); err != nil {
 		return audit.Page{}, err
 	}
 	limit := s.limit(f.Limit)
-	raw, err := s.deps.Audit.ListAudit(ctx, f.Cursor, limit+1)
+	// The filter is the store's, not this layer's: the entries that come back already match
+	// every field, so the page is filled from the first matching entries the cursor can
+	// reach and one extra entry is the whole "is there a next page" probe.
+	raw, err := s.deps.Audit.ListAudit(ctx, storage.AuditListFilter{
+		ActorID:    f.ActorID,
+		Action:     f.Action,
+		ObjectType: f.ObjectType,
+		ObjectID:   f.ObjectID,
+		Outcome:    f.Outcome,
+		From:       f.From,
+		To:         f.To,
+		Cursor:     f.Cursor,
+	}, limit+1)
 	if err != nil {
 		return audit.Page{}, Internal(err.Error())
 	}
 	page := audit.Page{Entries: []audit.Entry{}}
 	for _, e := range raw {
-		if f.ActorID != "" && e.ActorID != f.ActorID {
-			continue
-		}
-		if f.Outcome != "" && e.Outcome != f.Outcome {
-			continue
-		}
-		if f.Action != "" && e.Action != f.Action {
-			continue
-		}
-		page.Entries = append(page.Entries, e)
 		if len(page.Entries) == limit {
+			page.Next = strconv.FormatInt(page.Entries[len(page.Entries)-1].Seq, 10)
 			break
 		}
-	}
-	if len(page.Entries) == limit {
-		page.Next = strconv.FormatInt(page.Entries[len(page.Entries)-1].Seq, 10)
+		page.Entries = append(page.Entries, e)
 	}
 	return page, nil
 }

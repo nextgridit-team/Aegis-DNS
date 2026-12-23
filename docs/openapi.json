@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Aegis DNS management API",
-    "version": "1.0.88",
+    "version": "1.0.89",
     "description": "The REST face of the single app.Services layer (ADR-0003, D68(a)). Every route here has exactly one service method behind it, and MCP exposes the same methods."
   },
   "servers": [
@@ -3327,6 +3327,24 @@
             }
           },
           {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "description": "Keep only policies from this origin: manual, temporary (an expiry the responder set), or feed.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "client_id",
+            "in": "query",
+            "required": false,
+            "description": "Keep only policies scoped to this client, plus the unscoped ones.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "enforcement",
             "in": "query",
             "required": false,
@@ -3905,6 +3923,15 @@
             }
           },
           {
+            "name": "rcode",
+            "in": "query",
+            "required": false,
+            "description": "Keep only queries with this DNS response code.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
             "name": "cursor",
             "in": "query",
             "required": false,
@@ -4287,6 +4314,24 @@
             "in": "query",
             "required": false,
             "description": "",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "object_type",
+            "in": "query",
+            "required": false,
+            "description": "Keep only audit entries about this kind of object.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "object_id",
+            "in": "query",
+            "required": false,
+            "description": "Keep only audit entries about this object.",
             "schema": {
               "type": "string"
             }
