@@ -122,6 +122,16 @@ var challengeBehaviours = []behaviour{
 	{name: "login-storm", attack: false, emit: emitLoginStorm},
 	{name: "scheduled-scan", attack: false, emit: emitScheduledScan},
 	{name: "sync-client", attack: false, emit: emitSyncClient},
+	// Numbered host names; see challenge_numbered.go.
+	{name: "walk-fleet", attack: true, single: true, emit: emitWalkFleet},
+	{name: "walk-middle", attack: true, single: true, emit: emitWalkMiddle},
+	{name: "farm-retired", attack: false, single: true, emit: emitFarmRetired},
+	{name: "flaky-shards", attack: false, single: true, emit: emitFlakyShards},
+	{name: "random-probes", attack: false, single: true, emit: emitRandomProbes},
+	{name: "desk-inventory", attack: false, single: true, emit: emitDeskInventory},
+	{name: "walk-short-names", attack: true, single: true, emit: emitWalkShortNames},
+	{name: "farm-large", attack: false, single: true, emit: emitFarmLarge},
+	{name: "farms-mixed", attack: false, single: true, emit: emitFarmsMixed},
 }
 
 // generateChallenge builds the challenge clients, numbered after the main corpus's.

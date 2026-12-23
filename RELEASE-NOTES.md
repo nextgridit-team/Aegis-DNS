@@ -45,6 +45,16 @@ $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.imag
 **Before:** a client sending at ten times its usual query rate, or several a minute around the clock, raised nothing.
 
 **Now:** `frequency.client_rate` is registered and on by default. It raises when a client's recent per-minute rate is far from its own baseline — the baseline is that client's previous hour, reduced to a median and a median deviation, so one burst neither poisons it nor hides in it — or, at medium severity, when the rate is high enough on its own, which is how a client busy since before the detector started watching is found. A wake burst — a hundred queries in the first minute after login — does not raise, because it is wide, not deep. Eight `-detection-frequency-*` flags tune it or switch it off. It blocks nothing; its candidates are stored as findings like every other detector's. `docs/runbooks/detection.md` says what ordinary traffic it can still name, and what it cannot see: a tunnel throttled below the floor, or a rate that rises slowly enough that each window is only a little above the fifty before it.
+## 2026-12-22 — subdomain breadth notices a walk over numbered hosts (this tree; in no published image)
+
+**Before:** `breadth.parent_labels` took `srv01`, `srv02`, `srv03` for one server farm, so a client guessing
+numbered names raised nothing.
+
+**Now:** when at least a quarter of the numbers of one name do not exist, they count. A farm whose numbers
+resolve is still one name. The evidence says how many names were numbered, and the severity is `medium` when
+at least half of all names do not exist, as before. An inventory tool going through numbered machines that are
+often switched off can now be named. The detector's version is `2`; no flag changed.
+
 ## 2026-12-22 — detectors store what they find (this tree; in no published image)
 
 **Before:** the status read counted what the detectors raised, and nothing said about whom. The findings

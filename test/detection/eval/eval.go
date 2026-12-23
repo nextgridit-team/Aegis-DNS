@@ -68,7 +68,7 @@ type BehaviourScore struct {
 }
 
 // Run scores one detector over one split. batchSize is how many records each
-// Observe call receives; the runtime's default batch is a sensible choice.
+// Observe call receives at most; the runtime's default batch is a sensible choice.
 // The pass time handed to the detector is the batch's newest record: the
 // detector sees each batch as one pass that just happened, which is the
 // runtime's shape.
@@ -132,20 +132,18 @@ func labelSets(clients []corpus.Client) (attack, benign map[string]bool) {
 }
 
 // feed hands one split's records to one detector the way the runtime would:
-// ordered batches of batchSize records, one pass time per batch — the batch's
-// newest record — and labels each candidate by the client it names. It
+// ordered batches of at most batchSize records and passSpan, one pass time per
+// batch — the batch's newest record — and labels each candidate by the client it names. It
 // returns the attack and benign clients that were named (once each), plus
 // the raw candidate count.
 func feed(d detection.Detector, recs []detection.Record, batchSize int, attack, benign map[string]bool) (truePositives, falsePositives []string, candidates int) {
 	if batchSize < 1 {
 		batchSize = 1
 	}
-	for start := 0; start < len(recs); start += batchSize {
-		end := start + batchSize
-		if end > len(recs) {
-			end = len(recs)
-		}
-		batch := recs[start:end]
+	for len(recs) > 0 {
+		n := passLen(recs, batchSize)
+		batch := recs[:n]
+		recs = recs[n:]
 		now := batch[len(batch)-1].At
 		for _, cand := range d.Observe(batch, now) {
 			candidates++
@@ -160,10 +158,23 @@ func feed(d detection.Detector, recs []detection.Record, batchSize int, attack, 
 	return truePositives, falsePositives, candidates
 }
 
+// passSpan is the longest time one pass covers. The runtime reads new rows every minute, so one
+// pass never holds a night and the morning after it; in a sparse split, batchSize alone would
+// put a day or more into one.
+const passSpan = time.Hour
+
+// passLen returns how many of the ordered records the next pass takes: at most batchSize, and
+// none more than passSpan after the first.
+func passLen(recs []detection.Record, batchSize int) int {
+	recs = recs[:min(batchSize, len(recs))]
+	end := recs[0].At.Add(passSpan)
+	return sort.Search(len(recs), func(i int) bool { return recs[i].At.After(end) })
+}
+
 // Splits is the order results are reported in: the split thresholds are tuned
-// on, the split that confirms them, then the unseen shapes.
+// on, the split that confirms them, the unseen shapes, then the clients with weeks of history.
 func Splits() []corpus.Split {
-	return []corpus.Split{corpus.Tuning, corpus.HeldOut, corpus.Challenge}
+	return []corpus.Split{corpus.Tuning, corpus.HeldOut, corpus.Challenge, corpus.History}
 }
 
 // RunAll scores every detector over every split, one row per detector per
