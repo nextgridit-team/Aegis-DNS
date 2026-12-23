@@ -1,6 +1,7 @@
 package detection
 
 import (
+	"strconv"
 	"testing"
 	"time"
 )
@@ -264,5 +265,17 @@ func TestFrequencyValidate(t *testing.T) {
 		if err := c.Validate(); err == nil {
 			t.Errorf("%s: validated", name)
 		}
+	}
+}
+
+// BenchmarkFrequencyPerRecord offers the queries of 1000 clients that ask five times a minute
+// without a pause: every minute of every client is measured, and none is quiet.
+func BenchmarkFrequencyPerRecord(b *testing.B) {
+	d := NewFrequency(StateFactory{MaxClients: 4096, MaxDomains: 16384}, DefaultFrequencyConfig())
+	r := Record{ClientTag: "staff", Name: "www.example.", QType: 1, Action: "allow"}
+	b.ReportAllocs()
+	for i := range b.N {
+		r.At, r.ClientID = entropyStart.Add(time.Duration(i/1000)*12*time.Second), strconv.Itoa(i%1000)
+		d.Observe([]Record{r}, r.At)
 	}
 }

@@ -214,12 +214,12 @@ A detector whose baseline needs more history than the replay could supply — be
 the row cap hit, or because retention already pruned the rows — enters **warm-up**:
 it records state, reports `warming` in the status read, and raises no findings until
 its minimum baseline age is present.
-**Two baselines are stored.** The new-destination detector learns for a week or more, which no replay can
+**Three baselines are stored.** The new-destination detector learns for a week or more, which no replay can
 cover. What it learned is written to `detection_memory` in the transaction that moves the cursor, so the
 two always match, and read back before the replay. The rows are bounded by the detector's caps, and an entry
 is rewritten about once a day for a domain and once an hour for an active client. The subdomain breadth
 detector stores the names of sweeps it raised, because a sweep that comes back every night or week is
-otherwise new each time.
+otherwise new each time. The query frequency detector stores the hours at which a client was busy.
 A detector that cannot yet see its baseline is a detector that would fire on
 ordinary traffic, so warm-up is a safety property, not an inconvenience.
 
@@ -548,16 +548,17 @@ rolling baseline, computed with robust statistics (median and median absolute
 deviation, not mean and variance) so one burst neither poisons the baseline nor
 hides in it. The finding's `domain` is empty — the detector measures the client,
 not any name — so each client holds one frequency finding. State: a fixed bucket
-ring per client, bounded by the client cap, not by query volume.
+ring per client and a ring of busy hours, bounded by the client cap, not by query volume.
 
 - *Boot and wake bursts* (a machine starting, a browser opening many tabs, a
   laptop resuming and re-resolving for every application) are wide, not deep:
   many distinct domains, few queries each. The rate test measures depth, not
   breadth — most of the window's minutes must each carry the traffic — so a
   wake burst reads as a burst, not a rate, and does not raise.
-- *Scheduled jobs* (backups, indexers) spike on schedule; the baseline learns a
-  repeating schedule within its window rather than treating every occurrence as
-  an anomaly.
+- *Scheduled jobs* (backups, indexers) spike on schedule. The busiest rate of each hour is kept for fifteen
+  days, and a rise the client also had at about this time on several of the last days, or in both of the last
+  two weeks, is usual. The first ones raise. A client that is busy most of the day has no schedule and is
+  not excused by its own past.
 - *Day one*: a client with no baseline is in warm-up and raises nothing.
 
 ### New destinations (`destination.new_for_client`)

@@ -303,9 +303,19 @@ minute after login — is wide but not deep, and reads as a burst, not a rate. A
 observed life is shorter than the window plus the history reads `warming`: a baseline is the
 client's own past, and a client without one has nothing to compare against.
 
-Expect it to name **a vulnerability scanner on a schedule** and **a software updater or backup that
-runs at full speed for a quarter of an hour**: while those run, the rate is real, and the detector
-cannot see the schedule, only the minutes. It also names, once and at low severity, **a laptop that
+**A routine raises the first times only.** For each client that was ever busy, the busiest rate of every hour is
+kept for fifteen days. A rise raises nothing when the client was at least half as busy at the same time of day, give
+or take an hour, on three of the last seven days, or on the same weekday one and two weeks ago. A client that is busy
+in more than twelve hours of a day has no routine and keeps raising. A finding that has such an earlier day, but not
+enough of them, is `low` with `low` confidence; its evidence has `same_hours_queries_per_minute`, the busiest earlier
+rate at that time, and `earlier_days_as_busy`, how many of the last seven days count.
+
+So expect **a vulnerability scanner, updater or backup on a schedule** to be named on its first three days, or in its
+first two weeks when it runs weekly. One that runs every third night or once a month is named each time; mark it as
+expected. Read the first findings before you close them: a program that is busy at the same time every night becomes
+usual too, and one that is no more than twice as busy as a routine in the same hours is not seen by this detector.
+
+It also names, once and at low severity, **a laptop that
 sleeps and wakes**: a client quiet past its whole history that comes back above the floor reads as
 changed against the quiet it resumes from, at low confidence because the baseline holds nothing,
 and stays one finding while the rate holds, until the resumed minutes become its own baseline. It
@@ -314,18 +324,17 @@ is the floor's whole job — nor a rate that rises slowly enough that each windo
 above the fifty before it. A client that has always been busy names nothing until its rate changes,
 which is the point of comparing a client with itself.
 
-The history split of the evaluation corpus measures the day-scale shape of this: **a Monday
-morning's rush after an idle weekend** reads exactly like the laptop that wakes — the baseline it
-resumes from is a weekend of quiet, and it is named once, at low severity, for the same reason. The
-split's night-rate attack runs at the same four lookups a minute as the Monday rush; what separates
-them is the hour of the day, which the detector does not model — it cannot see the schedule, only
-the minutes — so no threshold names one without the other. A client's burst of new destinations in a
-single hour is mostly below the active-minute bar as well, for the wide-not-deep reason above.
+The history split of the evaluation corpus measures the day-scale shape of this: **a Monday morning's rush after an
+idle weekend** and an attack at the same rate at two in the morning are the same rise. The rush is named once, and
+is usual when it was there on both Mondays before; the attack has no earlier day and is named. A client's burst of new
+destinations in a single hour is mostly below the active-minute bar, for the wide-not-deep reason above.
 
-Its state is one per-client ring of per-minute counts, capped by `-detection-max-clients`; a ring
-holds the window and the history plus the minute in progress. After a restart the replay needs a
-window and a history of the client's rows before the ring is full, and until then the client reads
-`warming`.
+Its state is one ring of per-minute counts per client and one ring of busy hours per client that was ever busy
+(`usual_hours` in the status), each capped by `-detection-max-clients`. A ring of counts holds the window and the
+history plus the minute in progress. The busy hours take about 3 MB when full; they are stored in the database with
+the read position, by a hash of the client id, and removed after fifteen days without a busy hour. After a restart
+the replay needs a window and a history of the client's rows before the ring of counts is full, and until then the
+client reads `warming`. The usual hours are known again at once.
 
 ## The new-destination detector
 
