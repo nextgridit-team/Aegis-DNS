@@ -67,7 +67,7 @@ crossed thresholds it can name. Its fields:
 | `detector_version` | Version string of the detector logic and threshold set that produced it, so a finding names the code that judged it |
 | `client_id` | The binding id recorded with the query; empty for an unbound source — a case no planned detector produces (see below) |
 | `client_tag` | The client tag recorded with the query; empty for an unbound source, likewise not produced by the planned detectors |
-| `domain` | The registered name the finding is about: the parent domain for a domain-level detector (`tunnel.label_shape`, `breadth.parent_labels`, `destination.new_for_client`), the exact name for a name-level detector (`beacon.fixed_interval`), and **empty** for a detector that measures the client as a whole (`dga.nxdomain_run`, `frequency.client_rate`). Empty is one finding per client, never one per name — a run of distinct random names must not become one finding per name |
+| `domain` | The registered name the finding is about: the parent domain for a domain-level detector (`tunnel.label_shape`, `breadth.parent_labels`, `destination.new_for_client`), the exact name for a name-level detector (`beacon.fixed_interval`), and **empty** for a detector that measures the client as a whole (`dga.nxdomain_run`, `frequency.client_rate`, and `destination.new_for_client` for many new domains at once). Empty is one finding per client, never one per name — a run of distinct random names must not become one finding per name |
 | `window_seconds` | Length of the evaluation window the measurements cover |
 | `first_seen`, `last_seen` | When the behaviour was first and last observed, taken from the records |
 | `occurrences` | How many passes merged into this finding (see below) |
@@ -560,7 +560,9 @@ and confidence, because a beacon to a never-before-seen name is the compound cas
   When a domain in use is evicted all the same, the detector learns again instead of calling it new later.
 - *Warm-up* applies: for the first week everything is new, and nothing is reported. The same holds for a client
   that is new itself.
-- *A burst of many new domains* is not found. It needs a comparison with how many the client usually opens.
+- *Many new domains in a short time* are judged for the client as a whole, against its own earlier days. Periods
+  are counted and not domains, because one page loads content from dozens. A period with a lookup for a domain in
+  normal use does not count, because a person returns to a search page and a program does not.
 
 ### Shared handling
 
