@@ -40,6 +40,19 @@ $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.imag
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
 
+## 2026-12-22 — a detector for new destinations (this tree; in no published image)
+
+**Before:** nothing said that a client had begun to use a domain nobody on the network used before.
+
+**Now:** `destination.new_for_client` is registered and on by default. It learns for a week, and then raises when a
+client asks for such a domain in at least four separate hours of a day while it is normally idle, or at any hour
+when it is a machine that runs around the clock and hardly ever takes up new domains. Severity is always `low`. A finding of
+another detector about the same client and new domain gains a step of confidence. Three `-detection-destination-*`
+flags tune it or switch it off. `docs/runbooks/detection.md` says what it names wrongly and what it misses.
+
+**What you must do:** nothing. Migration 16 adds the table `detection_memory`, where the detector keeps what it
+learned across restarts. It holds hashes of client ids and domain names, for up to 35 days after their last use.
+
 ## 2026-12-22 — subdomain breadth notices a walk over numbered hosts (this tree; in no published image)
 
 **Before:** `breadth.parent_labels` took `srv01`, `srv02`, `srv03` for one server farm, so a client guessing

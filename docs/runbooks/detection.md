@@ -62,6 +62,9 @@ Each detector adds an enable switch and its thresholds:
 | `-detection-breadth-enabled` | `AEGIS_DETECTION_BREADTH_ENABLED` | `true` | run the subdomain breadth detector |
 | `-detection-breadth-window` | `AEGIS_DETECTION_BREADTH_WINDOW` | `4h` | how far back host names count |
 | `-detection-breadth-min-labels` | `AEGIS_DETECTION_BREADTH_MIN_LABELS` | `20` | distinct host names under one parent that raise (5 to 256; the per-parent history holds four times this) |
+| `-detection-destination-enabled` | `AEGIS_DETECTION_DESTINATION_ENABLED` | `true` | run the new-destination detector |
+| `-detection-destination-learning` | `AEGIS_DETECTION_DESTINATION_LEARNING` | `168h` | how long it learns which domains are in use, for the deployment and for each client, before it raises (96h to 336h) |
+| `-detection-destination-min-hours` | `AEGIS_DETECTION_DESTINATION_MIN_HOURS` | `4` | separate hours of one day in which a client must ask for a new domain (2 to 24) |
 
 They are `aegisd` settings rather than resolver settings because `aegisd` is the process
 that reads the query log: the resolver neither records nor detects, and a bound it cannot
@@ -262,6 +265,37 @@ It does not see a walk over numbered hosts that nearly all exist, one slower tha
 for every name three times with pauses, or two clients walking the same list. Its state is two maps
 capped by `-detection-max-domains`; completely full at the defaults they hold about 210 MB.
 
+## The new-destination detector
+
+`destination.new_for_client` raises when one client keeps asking for a domain that nobody on the network
+used before, in at least 4 separate hours of a day. New alone is not enough, because people open new sites
+every day. The hours count only when the client's own past says they are unusual:
+
+- **The client is normally idle then**, and asks for none of its usual domains in those hours. The evidence
+  has `usually_idle_hours`.
+- **The client runs around the clock and hardly ever takes up new domains**, as a server or an appliance
+  does. Then every hour counts, and the evidence has `new_domains_before`.
+
+A domain is new for seven days after its first lookup, and only while at most two clients ask for it. Lookups
+that found nothing or that policy refused do not count. Severity is always `low`.
+
+**It learns for a week before it raises anything.** The status shows it as `warming` until then. It also
+judges no client it has known for less than that. What it learned is stored in the database with the read
+position, so a restart does not start the week again. It does start again after four days without any lookup,
+and when a domain in use had to be forgotten because `-detection-max-domains` is too small; evictions of
+`domains` in the status show that. The stored rows hold hashes of client ids and domains, not the names.
+Hashes of known names can still be recognised, so treat the table like the query log. It has no retention
+setting: what nobody asked for during 35 days is removed.
+
+**It supports the other detectors.** A finding of another detector about a client and a domain that is new in
+this sense gets `domain_age_hours` in its evidence and one step more confidence. When another detector names
+the same client and domain in the same pass, this detector's finding gets `agreeing_detectors` and one step
+more. Severity does not change.
+
+Expect it to name a server that takes up a new service for hours at a time, and a program that begins to work at
+night on a machine that was never on at night. It does not see a new domain used only in the client's working hours, a
+burst of many new domains, a few single lookups, or a client whose machine was always busy at night.
+
 ## Restart: state is replayed, findings are not
 
 After a restart, the pass replays recent rows — the ones behind the cursor that a previous
@@ -271,7 +305,8 @@ the widest window any detector declared and no more than `-detection-warmup-rows
 Candidates raised during the replay are discarded: their findings were produced before the
 restart, and re-raising them would double every finding on every restart. If the row budget
 ends the replay early, the affected detectors report `warming` in status until their windows
-fill again from live rows.
+fill again from live rows. What the new-destination detector learned over days is read back from the
+database first.
 
 ## Faults
 
