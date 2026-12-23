@@ -2,6 +2,7 @@ package eval
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -117,7 +118,14 @@ func TestAPassDoesNotSpanANight(t *testing.T) {
 
 // TestNewDestinationsAreFound is the regression floor for the new-destination detector, on the
 // clearest attacks and the plainest ordinary clients.
+//
+// The last group of attacks looks like a machine's new service in one way each. An exception for
+// such services would lose at least one of them.
 func TestNewDestinationsAreFound(t *testing.T) {
+	likeAService := []string{
+		"history-server-rotation", "history-camera-loader", "history-server-shadow",
+		"history-server-timer", "history-camera-replaced",
+	}
 	for _, s := range RunSeeds(7, 5, Detectors, 500) {
 		if s.Detector != "destination.new_for_client" {
 			continue
@@ -128,6 +136,8 @@ func TestNewDestinationsAreFound(t *testing.T) {
 				t.Errorf("named %d of %d servers with a new destination", b.Named, b.Clients)
 			case (b.Name == "history-burst-weekend" || b.Name == "history-burst-server") && b.Named != b.Clients:
 				t.Errorf("named %d of %d machines with many new domains at once", b.Named, b.Clients)
+			case slices.Contains(likeAService, b.Name) && b.Named != b.Clients:
+				t.Errorf("%s: named %d of %d machines with a program that calls home", b.Name, b.Named, b.Clients)
 			case b.Name == "history-research" && b.Named != 0:
 				t.Errorf("named %d of %d people who read on many new sites", b.Named, b.Clients)
 			case b.Name == "history-office" && b.Named != 0:
