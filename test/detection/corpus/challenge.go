@@ -114,6 +114,14 @@ var challengeBehaviours = []behaviour{
 	{name: "uptime-checker", attack: false, single: true, emit: emitUptimeChecker},
 	{name: "feed-reader", attack: false, single: true, emit: emitFeedReader},
 	{name: "few-sites", attack: false, single: true, emit: emitFewSites},
+	// Query rate; see challenge_frequency.go.
+	{name: "frequency-ramp", attack: true, emit: emitFrequencyRamp},
+	{name: "frequency-duty-cycle", attack: true, emit: emitFrequencyDutyCycle},
+	{name: "frequency-slow-exfil", attack: true, emit: emitFrequencySlowExfil},
+	{name: "frequency-pulse", attack: true, emit: emitFrequencyPulse},
+	{name: "login-storm", attack: false, emit: emitLoginStorm},
+	{name: "scheduled-scan", attack: false, emit: emitScheduledScan},
+	{name: "sync-client", attack: false, emit: emitSyncClient},
 	// Numbered host names; see challenge_numbered.go.
 	{name: "walk-fleet", attack: true, single: true, emit: emitWalkFleet},
 	{name: "walk-middle", attack: true, single: true, emit: emitWalkMiddle},
