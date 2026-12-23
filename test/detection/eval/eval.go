@@ -73,9 +73,12 @@ type BehaviourScore struct {
 // detector sees each batch as one pass that just happened, which is the
 // runtime's shape.
 func Run(c *corpus.Corpus, split corpus.Split, d detection.Detector, batchSize int) Score {
-	attack, benign := labelSets(c.Split(split))
+	return score(c, split, c.Records(split), d, batchSize)
+}
 
-	recs := c.Records(split)
+// score is Run over records already put in order, which costs more than most detectors do.
+func score(c *corpus.Corpus, split corpus.Split, recs []detection.Record, d detection.Detector, batchSize int) Score {
+	attack, benign := labelSets(c.Split(split))
 	desc := d.Describe()
 	s := Score{
 		Detector:      desc.Name,
@@ -179,15 +182,17 @@ func Splits() []corpus.Split {
 
 // RunAll scores every detector over every split, one row per detector per
 // split, in split order then detector order. It calls detectors once per split,
-// so no state crosses from one split to the next.
+// so no state crosses from one split to the next. The detectors read the same records, as
+// they do in the runtime.
 func RunAll(c *corpus.Corpus, detectors func() []detection.Detector, batchSize int) []Score {
 	// out starts non-nil so the machine-readable output is an empty array,
 	// not null, when no detector is registered yet: the first registered
 	// detector changes the array's length, never its JSON type.
 	out := []Score{}
 	for _, split := range Splits() {
+		recs := c.Records(split)
 		for _, d := range detectors() {
-			out = append(out, Run(c, split, d, batchSize))
+			out = append(out, score(c, split, recs, d, batchSize))
 		}
 	}
 	return out

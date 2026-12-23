@@ -364,10 +364,11 @@ const (
 	budgetTime      = time.Minute
 	budgetCorpora   = 60
 	budgetDetectors = 7
-	// budgetPerRecord is what one detector may take for one record. It is twice the 2.4
-	// microseconds that BenchmarkScorePerRecord in test/detection/eval gave on a desktop
-	// core on 2026-12-22, because a laptop's core is assumed to be half as fast.
-	budgetPerRecord = 4800 * time.Nanosecond
+	// budgetPerRecord is what one detector may take for one record. BenchmarkScorePerRecord in
+	// test/detection/eval gave 0.6 to 0.94 microseconds on a busy desktop core on 2026-12-22,
+	// with five and with six detectors. This is twice 1.2, which leaves room for a slower
+	// detector, because a laptop's core is assumed to be half as fast.
+	budgetPerRecord = 2400 * time.Nanosecond
 
 	maxRecords = int(budgetTime / (budgetCorpora * budgetDetectors * budgetPerRecord))
 )

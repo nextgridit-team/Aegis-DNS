@@ -26,8 +26,10 @@
 package corpus
 
 import (
+	"cmp"
 	"fmt"
 	"math/rand"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -167,30 +169,26 @@ func Generate(seed int64) *Corpus {
 // sequence is also chronological. Per-client order is preserved.
 func (c *Corpus) Records(s Split) []detection.Record {
 	clients := c.Split(s)
-	type stamped struct {
-		at    time.Time
-		order int // client index, then record index: keeps per-client order
-		idx   int
-		rec   detection.Record
+	// place says where a record is and when it was asked. Sorting places instead of records
+	// moves a fifth of the memory. No two are equal, so the order is total.
+	type place struct {
+		at             int64 // Unix nanoseconds
+		client, record int32
 	}
-	var flat []stamped
+	var places []place
 	for ci, cl := range clients {
 		for ri, r := range cl.Records {
-			flat = append(flat, stamped{at: r.At, order: ci<<32 | ri, idx: len(flat), rec: r})
+			places = append(places, place{at: r.At.UnixNano(), client: int32(ci), record: int32(ri)}) // #nosec G115 -- far below the limit
 		}
 	}
-	sort.SliceStable(flat, func(i, j int) bool {
-		if !flat[i].at.Equal(flat[j].at) {
-			return flat[i].at.Before(flat[j].at)
-		}
-		return flat[i].order < flat[j].order
+	slices.SortFunc(places, func(a, b place) int {
+		return cmp.Or(cmp.Compare(a.at, b.at), cmp.Compare(a.client, b.client), cmp.Compare(a.record, b.record))
 	})
-	out := make([]detection.Record, len(flat))
-	for i, f := range flat {
-		f.rec.ID = int64(i + 1)
-		f.rec.ClientID = clients[f.order>>32].ID
-		f.rec.ClientTag = clients[f.order>>32].Tag
-		out[i] = f.rec
+	out := make([]detection.Record, len(places))
+	for i, p := range places {
+		cl := &clients[p.client]
+		out[i] = cl.Records[p.record]
+		out[i].ID, out[i].ClientID, out[i].ClientTag = int64(i+1), cl.ID, cl.Tag
 	}
 	return out
 }
