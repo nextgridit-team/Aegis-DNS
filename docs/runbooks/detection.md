@@ -264,15 +264,25 @@ then has `numbered_hosts`. Numbers from 1000 up are taken for identifiers. Servi
 
 Expect it to name these ordinary clients, and check the examples before acting:
 
-- **A monitor or inventory tool**, on its first sweeps of a set of hosts.
+- **A monitor or inventory tool**, on its first sweep of a set of hosts.
 - **An audit tool** calling every service of a cloud region once.
 - **A person opening many customer workspaces** that each have their own subdomain.
 - **A tool going through numbered machines** of which many are switched off or gone, and a client of a
   very large farm with retired hosts: about 100 hosts with one in five missing, or 200 with one in ten.
 
+**A routine sweep raises once.** When a client raises, the existing names it met are stored, and they do not count
+again in a later sweep, also after a restart. New names always count, so a walk by the same client still raises; the
+evidence then has `hosts_of_earlier_sweeps`, the number of names left out. Names that did not exist are never stored,
+so a list of guesses raises each time. The same walk over names that all exist raises only the first time: read that
+finding before you close it. Up to 512 names are kept for each client and parent, and a larger sweep raises again; `drops` of
+`swept_parents` in the status shows that. What no sweep repeats for 35 days is removed. The stored rows hold hashes,
+which need the same care as those of the new-destination detector below.
+
 It does not see a walk over numbered hosts that nearly all exist, one slower than its threshold per window, one that asks
 for every name three times with pauses, or two clients walking the same list. Its state is two maps
-capped by `-detection-max-domains`; completely full at the defaults they hold about 210 MB.
+capped by `-detection-max-domains`; completely full at the defaults they hold about 210 MB. The stored names are
+capped by `-detection-max-clients` and add up to 17 MB.
+
 ## The query frequency detector
 
 `frequency.client_rate` raises when one client's recent query rate is far from its own recent past,
@@ -393,8 +403,8 @@ the widest window any detector declared and no more than `-detection-warmup-rows
 Candidates raised during the replay are discarded: their findings were produced before the
 restart, and re-raising them would double every finding on every restart. If the row budget
 ends the replay early, the affected detectors report `warming` in status until their windows
-fill again from live rows. What the new-destination detector learned over days is read back from the
-database first.
+fill again from live rows. What the new-destination and subdomain breadth detectors learned over days is
+read back from the database first.
 
 ## Faults
 

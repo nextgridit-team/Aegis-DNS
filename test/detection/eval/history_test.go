@@ -76,8 +76,8 @@ func TestTheHistorySplitOutlastsALearningPeriod(t *testing.T) {
 				"history-team-tool": 3, "history-vendor-moved": 1, "history-server-upgrade": 1,
 				"history-server-rotation": 1, "history-camera-loader": 1, "history-server-shadow": 1,
 				"history-server-agent": 1, "history-server-backup": 1, "history-server-timer": 1,
-				"history-camera-replaced": 1,
-				"history-server-suite":    1, "history-server-two-services": 1, "history-server-beside": 1,
+				"history-camera-replaced": 1, "history-walk-office": 1,
+				"history-server-suite": 1, "history-server-two-services": 1, "history-server-beside": 1,
 				"history-server-within": 1, "history-camera-pair": 1,
 			}
 			if !reflect.DeepEqual(named, want) {
@@ -150,5 +150,34 @@ func TestNewDestinationsAreFound(t *testing.T) {
 				t.Errorf("named %d of %d ordinary office machines", b.Named, b.Clients)
 			}
 		}
+	}
+}
+
+// TestARoutineSweepIsReportedOnce pins on which days the breadth detector names a client that
+// sweeps the same hosts every night, and one that also walks others on the sixteenth day.
+func TestARoutineSweepIsReportedOnce(t *testing.T) {
+	c := corpus.Generate(7)
+	behaviour, days := map[string]string{}, map[string][]int{}
+	for _, cl := range c.Split(corpus.History) {
+		behaviour[cl.ID] = cl.Behaviour
+	}
+	d := detection.NewBreadth(detection.StateFactory{MaxClients: 1000, MaxDomains: 10000}, detection.DefaultBreadthConfig())
+	recs := c.Records(corpus.History)
+	first := recs[0].At.Truncate(24 * time.Hour)
+	for i := range recs {
+		for _, found := range d.Observe(recs[i:i+1], recs[i].At) {
+			name, day := behaviour[found.ClientID], 1+int(recs[i].At.Sub(first)/(24*time.Hour))
+			if !slices.Contains(days[name], day) {
+				days[name] = append(days[name], day)
+			}
+		}
+	}
+	want := map[string][]int{
+		"history-inventory": {1}, "history-inventory-large": {1}, "history-inventory-grows": {1},
+		"history-audit-weekly": {1}, "history-inventory-parts": {1, 2, 3},
+		"history-walk-inventory": {1, 16}, "history-walk-within": {1, 16}, "history-walk-office": {16},
+	}
+	if !reflect.DeepEqual(days, want) {
+		t.Errorf("named on days %v, want %v", days, want)
 	}
 }

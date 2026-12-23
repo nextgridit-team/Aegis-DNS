@@ -52,6 +52,16 @@ its own finding.
 **What you must do:** nothing. Open findings for the other domains of such a service get no more repeats and close by
 themselves.
 
+## 2026-12-22 — subdomain breadth: a routine sweep is reported once (this tree; in no published image)
+
+**Before:** an inventory or audit tool that asks for the same hosts every night or week was named again and again: always
+with more than 80 hosts, and after each restart with fewer.
+
+**Now:** the existing names a client met when it raised are stored, as hashes, and do not count in a later sweep. New
+names and names that do not exist always count. `docs/runbooks/detection.md` says what this can hide.
+
+**What you must do:** nothing. Each routine sweep raises once more after the upgrade.
+
 ## 2026-12-22 — a detector for query frequency (this tree; in no published image)
 
 **Before:** a client sending at ten times its usual query rate, or several a minute around the clock, raised nothing.

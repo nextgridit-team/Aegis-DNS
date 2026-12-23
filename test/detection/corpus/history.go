@@ -111,6 +111,16 @@ var historyBehaviours = []behaviour{
 	// Added after that measurement, against the two signals that looked useful in it.
 	{name: "history-server-timer", attack: true, emit: emitHistoryServerTimer},
 	{name: "history-camera-replaced", attack: true, emit: emitHistoryCameraReplaced},
+	// Added before the breadth detector knew the names of earlier sweeps; see history_sweeps.go.
+	{name: "history-inventory", attack: false, emit: emitHistoryInventory},
+	{name: "history-inventory-large", attack: false, emit: emitHistoryInventoryLarge},
+	{name: "history-inventory-grows", attack: false, emit: emitHistoryInventoryGrows},
+	{name: "history-audit-weekly", attack: false, emit: emitHistoryAuditWeekly},
+	{name: "history-walk-office", attack: true, emit: emitHistoryWalkOffice},
+	{name: "history-walk-inventory", attack: true, emit: emitHistoryWalkInventory},
+	// Added after that rule was settled.
+	{name: "history-inventory-parts", attack: false, emit: emitHistoryInventoryParts},
+	{name: "history-walk-within", attack: true, emit: emitHistoryWalkWithin},
 	// Added before a service with several domains became one finding; see history_groups.go.
 	{name: "history-server-suite", attack: false, emit: emitHistoryServerSuite},
 	{name: "history-server-two-services", attack: false, emit: emitHistoryServerTwoServices},
