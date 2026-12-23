@@ -26,15 +26,15 @@ on what you are running before comparing it with an entry below.
 
 | what | value in this tree | how to read it |
 | --- | --- | --- |
-| REST and MCP contract | `1.0.89` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
-| store schema | head `15` | `ls internal/storage/migrations \| tail -1` prints `00015_findings.sql`; a running instance reports `"store_migrated":"ok: schema 15"` |
+| REST and MCP contract | `1.0.90` | `python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'` |
+| store schema | head `17` | `ls internal/storage/migrations \| tail -1` prints `00017_evidence.sql`; a running instance reports `"store_migrated":"ok: schema 17"` |
 | image identity | tag `sha-<full commit>`, `revision` label equal to it, plus `latest` | `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' <image>` |
 
 ```
 $ python3 -c 'import json;print(json.load(open("docs/public-contract/route-table.json"))["contract_version"])'
-1.0.89
+1.0.90
 $ ls internal/storage/migrations | tail -1
-00015_findings.sql
+00017_evidence.sql
 $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
     ghcr.io/nextgridit-team/aegis-dns-resolver@sha256:b94e5425a767c1f26ab9455368f5b38a1abc149029018967343c3954c4af4966
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
@@ -45,6 +45,30 @@ $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.imag
 **Before:** a client sending at ten times its usual query rate, or several a minute around the clock, raised nothing.
 
 **Now:** `frequency.client_rate` is registered and on by default. It raises when a client's recent per-minute rate is far from its own baseline — the baseline is that client's previous hour, reduced to a median and a median deviation, so one burst neither poisons it nor hides in it — or, at medium severity, when the rate is high enough on its own, which is how a client busy since before the detector started watching is found. A wake burst — a hundred queries in the first minute after login — does not raise, because it is wide, not deep. Eight `-detection-frequency-*` flags tune it or switch it off. It blocks nothing; its candidates are stored as findings like every other detector's. `docs/runbooks/detection.md` says what ordinary traffic it can still name, and what it cannot see: a tunnel throttled below the floor, or a rate that rises slowly enough that each window is only a little above the fifty before it.
+## 2026-12-22 — an intake for external evidence (this tree; in no published image)
+
+**Before:** a record from another system - an EDR alert, a firewall block, a WAF observation - had
+nowhere to go. The finding-side correlation read only what this product's own detectors raised, so
+an operator answering a finding could not see the alerts the rest of the estate had already raised
+about the same client or domain.
+
+**Now:** `POST /api/v1/evidence` takes a batch of such records and answers with one verdict per
+record in one response: `accepted`, `duplicate` (a held `(source, source_event_id)` pair - the
+verdict names the row it already holds, and stores nothing), or `refused` naming the field that
+failed, so a record another submitter mis-authored does not sink the batch. Records come from
+`edr`, `firewall` or `waf`, in the three kinds `alert`, `block` and `observe`; entities are
+canonicalised on intake (domains case-folded and dot-trimmed, addresses normalised, URL hosts
+folded), and an entity naming a client the configuration knows is stamped with that client's id
+and tag at intake - never recomputed. The MCP tool `evidence.submit` carries the same surface. The
+scope is `evidence`, a satellite outside the authority ladder: a submitter can feed without
+learning what anyone queried, it implies nothing - not even read - and only admin widens into it.
+The intake is bounded: a per-credential rate (600 records/minute by default), a batch cap, a
+clock-skew bound on record times, and every refusal counter surfaces in `GET /api/v1/status`.
+Stored rows are kept for the retention window (720h by default, counted from when this product
+stored them) and then pruned in bounded batches like every other table that names clients. A
+`evidence.received` event fires for each stored row - a duplicate stores nothing and announces
+nothing. The contract is `1.0.90`: it adds the route, the tool and the scope. The store schema is
+`17` (`00017_evidence.sql`). `docs/runbooks/evidence.md` says how to point a source at it.
 ## 2026-12-22 — new destinations: many new domains in a short time (this tree; in no published image)
 
 **Before:** `destination.new_for_client` looked at one new domain at a time. A client that went through a list of

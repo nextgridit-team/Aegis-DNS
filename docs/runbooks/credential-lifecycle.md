@@ -1,7 +1,7 @@
 # Credentials — bootstrap, rotation and recovery
 
 This runbook is for the operator who has to hand a credential to an agent, take one away, or get
-back in after the last one is gone. It describes the three scopes and what each can do, the one
+back in after the last one is gone. It describes the four scopes and what each can do, the one
 supported way to mint the first credential, how to rotate without a gap, and how to recover when no
 admin credential is left.
 
@@ -14,13 +14,21 @@ named beside the block, and no field is written that the output does not carry. 
 
 ## The scopes
 
-There are three, and authority only widens: `admin` implies `respond` implies `read`.
+There are four. Three of them form a ladder where authority only widens: `admin` implies
+`respond` implies `read`. The fourth, `evidence`, is a satellite outside the ladder.
 
 | scope | may |
 |---|---|
 | `read` | list and get policies, approvals, tokens (admin only), feeds, queries, findings, stats, events; verify the audit chain; preview a policy |
 | `respond` | everything `read` can, plus create a **temporary** policy (`ttl` + `incident_id`) that expires on its own, and acknowledge or close a finding |
 | `admin` | everything `respond` can, plus permanent policy create/update/revert/delete, feeds, publish, token issue/revoke, and deciding an approval |
+| `evidence` | submit a batch of external records to `POST /api/v1/evidence` (or the `evidence.submit` MCP tool) — and nothing else |
+
+The `evidence` scope exists so a source outside this product — an EDR, a firewall, a WAF — can
+feed records in without learning anything about what this product observed: it implies nothing,
+not even `read`, and only `admin` widens into it (an admin credential's scopes list carries
+`evidence`). Pointing a source at the intake is described in `docs/runbooks/evidence.md`.
+`docs/runbooks/evidence.md` says how to mint a feeder credential.
 
 There is no separate approval scope: deciding is an `admin` operation, and the decider must be a
 principal other than the requester. A `respond` credential asking for a permanent change is refused
@@ -42,7 +50,7 @@ $ docker compose -p aegis-dns exec -T aegisd aegisctl token create --agent-id bo
   "token_id": "tok_…",
   "secret": "…",
   "agent_id": "bootstrap",
-  "scopes": ["read", "respond", "admin"]
+  "scopes": ["read", "respond", "admin", "evidence"]
 }
 ```
 *Complete: those four fields are the whole object; `aegisctl` prints it indented, as shown. A
@@ -271,7 +279,7 @@ $ docker compose -p aegis-dns exec -T aegisd aegisctl token create --agent-id bo
   "token_id": "tok_…",
   "secret": "…",
   "agent_id": "bootstrap",
-  "scopes": ["read", "respond", "admin"]
+  "scopes": ["read", "respond", "admin", "evidence"]
 }
 ```
 *Complete: those four fields are the whole object; `expires_at` is present only when a lifetime was

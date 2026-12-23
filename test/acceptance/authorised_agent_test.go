@@ -311,8 +311,8 @@ func TestAuthorisedAgentDrivesResolutionOnBothTransports(t *testing.T) {
 		t.Fatalf("bootstrap response carried no credential: %s", boot.body)
 	}
 	scopes, _ := bootJSON["scopes"].([]any)
-	if len(scopes) != 3 {
-		t.Fatalf("bootstrap credential scopes = %v, want read/respond/admin: %s", scopes, boot.body)
+	if len(scopes) != 4 {
+		t.Fatalf("bootstrap credential scopes = %v, want read/respond/admin/evidence: %s", scopes, boot.body)
 	}
 
 	// 4. APPLY: the agent creates the policy through REST, then asks for a generation.
