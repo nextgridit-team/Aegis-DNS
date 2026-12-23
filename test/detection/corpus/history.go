@@ -123,7 +123,7 @@ func officeDays(rng *rand.Rand, own []string, from, to time.Time) []query {
 			n = rng.Intn(4)
 		}
 		for range n {
-			domain := ""
+			var domain string
 			switch p := rng.Intn(100); {
 			case p < 40:
 				domain = oneOf(rng, commonDomains)
