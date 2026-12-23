@@ -61,11 +61,16 @@ type FindingStatusChange struct {
 	Note   string `json:"note,omitempty"`
 }
 
+// FindingRow is one finding as the service layer hands it to a reader: the store's row, named
+// here so a view can hold the type without reaching past the service layer into the store's
+// own package.
+type FindingRow = storage.FindingRow
+
 // FindingPage is one page of findings. The row is the storage row: its wire shape is the
 // finding itself, and a second copy here would only drift from it.
 type FindingPage struct {
-	Findings []storage.FindingRow `json:"findings"`
-	Next     string               `json:"next,omitempty"`
+	Findings []FindingRow `json:"findings"`
+	Next     string       `json:"next,omitempty"`
 }
 
 // FindingClosedEvent is the payload of finding.closed: which finding ended, why — quiet or

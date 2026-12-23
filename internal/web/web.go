@@ -227,6 +227,28 @@ type findingEvidenceRow struct {
 	Examples   []string
 }
 
+// findingRowFor maps one finding from the service layer to the page's row: the span as RFC 3339
+// text and each measured value with the threshold it crossed, in the shortest form that
+// round-trips.
+func findingRowFor(f app.FindingRow) findingRow {
+	row := findingRow{
+		Detector:    f.Detector,
+		Domain:      f.Domain,
+		Severity:    f.Severity,
+		Occurrences: int64(f.Occurrences),
+		FirstSeen:   f.FirstSeen.Format(time.RFC3339),
+		LastSeen:    f.LastSeen.Format(time.RFC3339),
+	}
+	for _, e := range f.Evidence {
+		row.Evidence = append(row.Evidence, findingEvidenceRow{
+			Metric: e.Metric, Value: formatMeasurement(e.Value),
+			Comparator: e.Comparator, Threshold: formatMeasurement(e.Threshold),
+			Examples: e.Examples,
+		})
+	}
+	return row
+}
+
 // pagePrincipal is the identity the page reads as: the process owner, holding the read scope and
 // nothing else. Reads are not audited, so this identity writes no audit line in normal use; the
 // transport is named because a refusal would be recorded, and the entry should say where the
@@ -277,22 +299,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	for _, f := range open.Findings {
-		row := findingRow{
-			Detector:    f.Detector,
-			Domain:      f.Domain,
-			Severity:    f.Severity,
-			Occurrences: int64(f.Occurrences),
-			FirstSeen:   f.FirstSeen.Format(time.RFC3339),
-			LastSeen:    f.LastSeen.Format(time.RFC3339),
-		}
-		for _, e := range f.Evidence {
-			row.Evidence = append(row.Evidence, findingEvidenceRow{
-				Metric: e.Metric, Value: formatMeasurement(e.Value),
-				Comparator: e.Comparator, Threshold: formatMeasurement(e.Threshold),
-				Examples: e.Examples,
-			})
-		}
-		data.Findings = append(data.Findings, row)
+		data.Findings = append(data.Findings, findingRowFor(f))
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
