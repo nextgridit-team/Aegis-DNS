@@ -377,7 +377,9 @@ func TestDestinationConfigIsValidated(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []DestinationConfig{
-		{Learning: 3 * day, MinHours: 4}, {Learning: 15 * day, MinHours: 4}, {Learning: 7 * day, MinHours: 1}, {Learning: 7 * day, MinHours: 25},
+		{Learning: 3 * day, MinHours: 4, MinPeriods: 8}, {Learning: 15 * day, MinHours: 4, MinPeriods: 8},
+		{Learning: 7 * day, MinHours: 1, MinPeriods: 8}, {Learning: 7 * day, MinHours: 25, MinPeriods: 8},
+		{Learning: 7 * day, MinHours: 4, MinPeriods: 2}, {Learning: 7 * day, MinHours: 4, MinPeriods: 25},
 	} {
 		if c.Validate() == nil {
 			t.Errorf("%+v was accepted", c)

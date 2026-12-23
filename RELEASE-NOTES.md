@@ -40,6 +40,19 @@ $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.imag
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
 
+## 2026-12-22 — new destinations: many new domains in a short time (this tree; in no published image)
+
+**Before:** `destination.new_for_client` looked at one new domain at a time. A client that went through a list of
+domains nobody on the network used before was named by nothing.
+
+**Now:** it also raises one finding for the client, without a domain, when new domains arrive in at least eight
+separate five-minute periods of two hours and that is far above what the client usually does. Severity and confidence
+are `low`. `-detection-destination-min-periods` tunes it. `docs/runbooks/detection.md` says what it names wrongly
+and what it misses.
+
+**What you must do:** nothing. What the detector learned is kept, but this rule counts for a week before it raises.
+Going back to an older build makes the detector learn for a week again.
+
 ## 2026-12-22 — a detector for new destinations (this tree; in no published image)
 
 **Before:** nothing said that a client had begun to use a domain nobody on the network used before.
