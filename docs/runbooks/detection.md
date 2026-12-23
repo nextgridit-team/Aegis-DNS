@@ -62,6 +62,14 @@ Each detector adds an enable switch and its thresholds:
 | `-detection-breadth-enabled` | `AEGIS_DETECTION_BREADTH_ENABLED` | `true` | run the subdomain breadth detector |
 | `-detection-breadth-window` | `AEGIS_DETECTION_BREADTH_WINDOW` | `4h` | how far back host names count |
 | `-detection-breadth-min-labels` | `AEGIS_DETECTION_BREADTH_MIN_LABELS` | `20` | distinct host names under one parent that raise (5 to 256; the per-parent history holds four times this) |
+| `-detection-frequency-enabled` | `AEGIS_DETECTION_FREQUENCY_ENABLED` | `true` | run the query frequency detector |
+| `-detection-frequency-window` | `AEGIS_DETECTION_FREQUENCY_WINDOW` | `10m` | the span the recent query rate is measured over, in whole minutes |
+| `-detection-frequency-history` | `AEGIS_DETECTION_FREQUENCY_HISTORY` | `50m` | the span before the window the client's own baseline is measured over, in whole minutes |
+| `-detection-frequency-min-rate` | `AEGIS_DETECTION_FREQUENCY_MIN_RATE` | `2.5` | queries per minute the recent rate must reach before any test applies |
+| `-detection-frequency-min-sustained-rate` | `AEGIS_DETECTION_FREQUENCY_MIN_SUSTAINED_RATE` | `3` | queries per minute that are abnormal on their own, whatever the client's history says |
+| `-detection-frequency-min-ratio` | `AEGIS_DETECTION_FREQUENCY_MIN_RATIO` | `3` | how many times its own baseline a changed rate must be |
+| `-detection-frequency-min-mad` | `AEGIS_DETECTION_FREQUENCY_MIN_MAD` | `3` | how many baseline deviations a changed rate must clear its baseline by |
+| `-detection-frequency-min-active-minutes` | `AEGIS_DETECTION_FREQUENCY_MIN_ACTIVE_MINUTES` | `6` | minutes of the window that must each carry at least half the floor's pace, so a burst does not read as a rate |
 | `-detection-destination-enabled` | `AEGIS_DETECTION_DESTINATION_ENABLED` | `true` | run the new-destination detector |
 | `-detection-destination-learning` | `AEGIS_DETECTION_DESTINATION_LEARNING` | `168h` | how long it learns which domains are in use, for the deployment and for each client, before it raises (96h to 336h) |
 | `-detection-destination-min-hours` | `AEGIS_DETECTION_DESTINATION_MIN_HOURS` | `4` | separate hours of one day in which a client must ask for a new domain (2 to 24) |
@@ -260,15 +268,68 @@ then has `numbered_hosts`. Numbers from 1000 up are taken for identifiers. Servi
 
 Expect it to name these ordinary clients, and check the examples before acting:
 
-- **A monitor or inventory tool**, on its first sweeps of a set of hosts.
+- **A monitor or inventory tool**, on its first sweep of a set of hosts.
 - **An audit tool** calling every service of a cloud region once.
 - **A person opening many customer workspaces** that each have their own subdomain.
 - **A tool going through numbered machines** of which many are switched off or gone, and a client of a
   very large farm with retired hosts: about 100 hosts with one in five missing, or 200 with one in ten.
 
+**A routine sweep raises once.** When a client raises, the existing names it met are stored, and they do not count
+again in a later sweep, also after a restart. New names always count, so a walk by the same client still raises; the
+evidence then has `hosts_of_earlier_sweeps`, the number of names left out. Names that did not exist are never stored,
+so a list of guesses raises each time. The same walk over names that all exist raises only the first time: read that
+finding before you close it. Up to 512 names are kept for each client and parent, and a larger sweep raises again; `drops` of
+`swept_parents` in the status shows that. What no sweep repeats for 35 days is removed. The stored rows hold hashes,
+which need the same care as those of the new-destination detector below.
+
 It does not see a walk over numbered hosts that nearly all exist, one slower than its threshold per window, one that asks
 for every name three times with pauses, or two clients walking the same list. Its state is two maps
-capped by `-detection-max-domains`; completely full at the defaults they hold about 210 MB.
+capped by `-detection-max-domains`; completely full at the defaults they hold about 210 MB. The stored names are
+capped by `-detection-max-clients` and add up to 17 MB.
+
+## The query frequency detector
+
+`frequency.client_rate` raises when one client's recent query rate is far from its own recent past,
+or high enough on its own. The rate is per minute, over the window; the baseline is the client's own
+per-minute counts over the history before the window, reduced to a median and a median deviation, so
+one burst neither poisons the baseline nor hides in it. Two findings come out:
+
+- **A changed rate**: at least `min-ratio` times the baseline median and at least `min-mad` median
+  deviations above it. Severity `low`, because a rate change cannot tell a payload from a backup.
+- **A sustained rate**: `min-sustained-rate` queries per minute whatever the history says. This is
+  what finds a client that has been busy since before the detector started watching. Severity
+  `medium`.
+
+Three guards keep ordinary clients out. The recent rate must first reach `min-rate`, so a quiet
+client's doubling from one query to two is not a change. At least `min-active-minutes` minutes of the
+window must each carry at least half the floor's pace, so a burst — a hundred queries in the first
+minute after login — is wide but not deep, and reads as a burst, not a rate. And a client whose
+observed life is shorter than the window plus the history reads `warming`: a baseline is the
+client's own past, and a client without one has nothing to compare against.
+
+Expect it to name **a vulnerability scanner on a schedule** and **a software updater or backup that
+runs at full speed for a quarter of an hour**: while those run, the rate is real, and the detector
+cannot see the schedule, only the minutes. It also names, once and at low severity, **a laptop that
+sleeps and wakes**: a client quiet past its whole history that comes back above the floor reads as
+changed against the quiet it resumes from, at low confidence because the baseline holds nothing,
+and stays one finding while the rate holds, until the resumed minutes become its own baseline. It
+does not see a tunnel throttled below the floor — that
+is the floor's whole job — nor a rate that rises slowly enough that each window is only a little
+above the fifty before it. A client that has always been busy names nothing until its rate changes,
+which is the point of comparing a client with itself.
+
+The history split of the evaluation corpus measures the day-scale shape of this: **a Monday
+morning's rush after an idle weekend** reads exactly like the laptop that wakes — the baseline it
+resumes from is a weekend of quiet, and it is named once, at low severity, for the same reason. The
+split's night-rate attack runs at the same four lookups a minute as the Monday rush; what separates
+them is the hour of the day, which the detector does not model — it cannot see the schedule, only
+the minutes — so no threshold names one without the other. A client's burst of new destinations in a
+single hour is mostly below the active-minute bar as well, for the wide-not-deep reason above.
+
+Its state is one per-client ring of per-minute counts, capped by `-detection-max-clients`; a ring
+holds the window and the history plus the minute in progress. After a restart the replay needs a
+window and a history of the client's rows before the ring is full, and until then the client reads
+`warming`.
 
 ## The new-destination detector
 
@@ -367,8 +428,8 @@ the widest window any detector declared and no more than `-detection-warmup-rows
 Candidates raised during the replay are discarded: their findings were produced before the
 restart, and re-raising them would double every finding on every restart. If the row budget
 ends the replay early, the affected detectors report `warming` in status until their windows
-fill again from live rows. What the new-destination detector learned over days is read back from the
-database first.
+fill again from live rows. What the new-destination and subdomain breadth detectors learned over days is
+read back from the database first.
 
 ## Faults
 

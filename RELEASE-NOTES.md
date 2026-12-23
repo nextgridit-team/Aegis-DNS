@@ -40,6 +40,7 @@ $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.imag
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
 
+<<<<<<< HEAD
 ## 2026-12-23 — blocked names that keep being asked for (this tree; in no published image)
 
 **Before:** a query the policy blocked was recorded, but no detector read it: every one of them
@@ -59,6 +60,23 @@ every two minutes, which is that split's judgement of the look-alike, not a tuni
 `docs/runbooks/detection.md` says what this names wrongly.
 
 **What you must do:** nothing.
+=======
+## 2026-12-22 — subdomain breadth: a routine sweep is reported once (this tree; in no published image)
+
+**Before:** an inventory or audit tool that asks for the same hosts every night or week was named again and again: always
+with more than 80 hosts, and after each restart with fewer.
+
+**Now:** the existing names a client met when it raised are stored, as hashes, and do not count in a later sweep. New
+names and names that do not exist always count. `docs/runbooks/detection.md` says what this can hide.
+
+**What you must do:** nothing. Each routine sweep raises once more after the upgrade.
+
+## 2026-12-22 — a detector for query frequency (this tree; in no published image)
+
+**Before:** a client sending at ten times its usual query rate, or several a minute around the clock, raised nothing.
+
+**Now:** `frequency.client_rate` is registered and on by default. It raises when a client's recent per-minute rate is far from its own baseline — the baseline is that client's previous hour, reduced to a median and a median deviation, so one burst neither poisons it nor hides in it — or, at medium severity, when the rate is high enough on its own, which is how a client busy since before the detector started watching is found. A wake burst — a hundred queries in the first minute after login — does not raise, because it is wide, not deep. Eight `-detection-frequency-*` flags tune it or switch it off. It blocks nothing; its candidates are stored as findings like every other detector's. `docs/runbooks/detection.md` says what ordinary traffic it can still name, and what it cannot see: a tunnel throttled below the floor, or a rate that rises slowly enough that each window is only a little above the fifty before it.
+>>>>>>> origin/main
 
 ## 2026-12-22 — findings can be marked as expected (this tree; in no published image)
 

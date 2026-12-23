@@ -31,18 +31,25 @@ type detectorFlags struct {
 	beaconDuration *time.Duration
 	beaconPercent  *int
 
-	tunnelEnabled      *bool
-	tunnelWindow       *time.Duration
-	tunnelLabels       *int
-	tunnelSubdomainLen *int
-	tunnelBits         *int
-	tunnelVolume       *int
-	tunnelTXTPercent   *int
-	tunnelNameLength   *int
-	breadthEnabled     *bool
-	breadthWindow      *time.Duration
-	breadthLabels      *int
-
+	tunnelEnabled       *bool
+	tunnelWindow        *time.Duration
+	tunnelLabels        *int
+	tunnelSubdomainLen  *int
+	tunnelBits          *int
+	tunnelVolume        *int
+	tunnelTXTPercent    *int
+	tunnelNameLength    *int
+	breadthEnabled      *bool
+	breadthWindow       *time.Duration
+	breadthLabels       *int
+	frequencyEnabled    *bool
+	frequencyWindow     *time.Duration
+	frequencyHistory    *time.Duration
+	frequencyFloor      *float64
+	frequencySustained  *float64
+	frequencyRatio      *float64
+	frequencyMad        *float64
+	frequencyActive     *int
 	destinationEnabled  *bool
 	destinationLearning *time.Duration
 	destinationHours    *int
@@ -62,6 +69,7 @@ func registerDetectorFlags(env *envReader) detectorFlags {
 	f.registerBeacon(env)
 	f.registerTunnel(env)
 	f.registerBreadth(env)
+	f.registerFrequency(env)
 	f.registerDestination(env)
 	f.registerBlockRetries(env)
 	return f
@@ -184,6 +192,35 @@ func (f *detectorFlags) registerBlockRetries(env *envReader) {
 		"span from the first to the last counted attempt a finding requires (env AEGIS_DETECTION_BLOCK_RETRIES_MIN_SPAN)")
 }
 
+// registerFrequency declares the frequency detector's flags.
+func (f *detectorFlags) registerFrequency(env *envReader) {
+	def := detection.DefaultFrequencyConfig()
+	f.frequencyEnabled = flag.Bool("detection-frequency-enabled",
+		env.bool("AEGIS_DETECTION_FREQUENCY_ENABLED", def.Enabled),
+		"run the query frequency detector (env AEGIS_DETECTION_FREQUENCY_ENABLED)")
+	f.frequencyWindow = flag.Duration("detection-frequency-window",
+		env.duration("AEGIS_DETECTION_FREQUENCY_WINDOW", def.Window),
+		"the span the recent query rate is measured over, in whole minutes (env AEGIS_DETECTION_FREQUENCY_WINDOW)")
+	f.frequencyHistory = flag.Duration("detection-frequency-history",
+		env.duration("AEGIS_DETECTION_FREQUENCY_HISTORY", def.History),
+		"the span before the window the client's own baseline is measured over, in whole minutes (env AEGIS_DETECTION_FREQUENCY_HISTORY)")
+	f.frequencyFloor = flag.Float64("detection-frequency-min-rate",
+		env.floating("AEGIS_DETECTION_FREQUENCY_MIN_RATE", def.FloorRate),
+		"queries per minute the recent rate must reach before any test applies (env AEGIS_DETECTION_FREQUENCY_MIN_RATE)")
+	f.frequencySustained = flag.Float64("detection-frequency-min-sustained-rate",
+		env.floating("AEGIS_DETECTION_FREQUENCY_MIN_SUSTAINED_RATE", def.SustainedRate),
+		"queries per minute that are abnormal on their own, whatever the client's history says (env AEGIS_DETECTION_FREQUENCY_MIN_SUSTAINED_RATE)")
+	f.frequencyRatio = flag.Float64("detection-frequency-min-ratio",
+		env.floating("AEGIS_DETECTION_FREQUENCY_MIN_RATIO", def.MinRatio),
+		"how many times its own baseline a changed rate must be (env AEGIS_DETECTION_FREQUENCY_MIN_RATIO)")
+	f.frequencyMad = flag.Float64("detection-frequency-min-mad",
+		env.floating("AEGIS_DETECTION_FREQUENCY_MIN_MAD", def.MinMadMultiples),
+		"how many baseline deviations a changed rate must clear its baseline by (env AEGIS_DETECTION_FREQUENCY_MIN_MAD)")
+	f.frequencyActive = flag.Int("detection-frequency-min-active-minutes",
+		env.integer("AEGIS_DETECTION_FREQUENCY_MIN_ACTIVE_MINUTES", def.MinActiveMinutes),
+		"minutes of the window that must each carry at least half the floor's pace, so a burst does not read as a rate (env AEGIS_DETECTION_FREQUENCY_MIN_ACTIVE_MINUTES)")
+}
+
 func (f *detectorFlags) registerDestination(env *envReader) {
 	def := detection.DefaultDestinationConfig()
 	f.destinationEnabled = flag.Bool("detection-destination-enabled",
@@ -261,6 +298,19 @@ func (f detectorFlags) build(cfg detection.Config) ([]detection.Detector, error)
 	if err := blockRetries.Validate(); err != nil {
 		return nil, err
 	}
+	frequency := detection.FrequencyConfig{
+		Enabled:          *f.frequencyEnabled,
+		Window:           *f.frequencyWindow,
+		History:          *f.frequencyHistory,
+		FloorRate:        *f.frequencyFloor,
+		SustainedRate:    *f.frequencySustained,
+		MinRatio:         *f.frequencyRatio,
+		MinMadMultiples:  *f.frequencyMad,
+		MinActiveMinutes: *f.frequencyActive,
+	}
+	if err := frequency.Validate(); err != nil {
+		return nil, err
+	}
 	destination := detection.DestinationConfig{Enabled: *f.destinationEnabled, Learning: *f.destinationLearning, MinHours: *f.destinationHours, MinPeriods: *f.destinationPeriods}
 	if err := destination.Validate(); err != nil {
 		return nil, err
@@ -281,6 +331,9 @@ func (f detectorFlags) build(cfg detection.Config) ([]detection.Detector, error)
 	}
 	if breadth.Enabled {
 		detectors = append(detectors, detection.NewBreadth(state, breadth))
+	}
+	if frequency.Enabled {
+		detectors = append(detectors, detection.NewFrequency(state, frequency))
 	}
 	if destination.Enabled {
 		detectors = append(detectors, detection.NewDestination(state, destination))

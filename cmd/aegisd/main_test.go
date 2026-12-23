@@ -175,6 +175,10 @@ func TestStartupRefusesADetectorThresholdThatDoesNotApply(t *testing.T) {
 	if code == 0 || !strings.Contains(output, "-detection-finding-window 24h0m0s must be at least -detection-quiet-close 48h0m0s") {
 		t.Fatalf("exit %d, output %q; want a refusal naming both settings", code, output)
 	}
+	code, output = runAegisd(t, "-detection-frequency-min-active-minutes", "0")
+	if code == 0 || !strings.Contains(output, "frequency active minutes") {
+		t.Fatalf("exit %d, output %q; want a refusal naming the active minutes", code, output)
+	}
 	t.Setenv("AEGIS_DETECTION_SUBDOMAIN_ENTROPY_WINDOW", "0s")
 	code, output = runAegisd(t)
 	if code == 0 || !strings.Contains(output, "subdomain entropy window") {
