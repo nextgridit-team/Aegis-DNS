@@ -171,22 +171,33 @@ func closeQuietFindings(ctx context.Context, tx *sql.Tx, before, at time.Time) (
 func mergeFinding(ctx context.Context, tx *sql.Tx, r FindingRow, at time.Time) (opened FindingRow, updated FindingUpdate, err error) {
 	live, err := liveFinding(ctx, tx, r)
 	if errors.Is(err, sql.ErrNoRows) {
-		expected, err := countExpected(ctx, tx, r, at)
-		if err != nil {
-			return FindingRow{}, FindingUpdate{}, err
-		}
-		if expected {
-			return FindingRow{}, FindingUpdate{}, nil
-		}
-		r.Occurrences, r.Status, r.OpenedAt, r.ClosedAt, r.CloseReason = 1, FindingOpen, at, nil, ""
-		if err := insertFinding(ctx, tx, r); err != nil {
-			return FindingRow{}, FindingUpdate{}, err
-		}
-		return r, FindingUpdate{}, nil
+		return openFinding(ctx, tx, r, at)
 	}
 	if err != nil {
 		return FindingRow{}, FindingUpdate{}, err
 	}
+	return foldIntoLive(ctx, tx, live, r)
+}
+
+// openFinding opens the first finding for its key — unless an operator's expected mark covers
+// the proposal, in which case it is counted on the mark and nothing is reported.
+func openFinding(ctx context.Context, tx *sql.Tx, r FindingRow, at time.Time) (FindingRow, FindingUpdate, error) {
+	expected, err := countExpected(ctx, tx, r, at)
+	if err != nil {
+		return FindingRow{}, FindingUpdate{}, err
+	}
+	if expected {
+		return FindingRow{}, FindingUpdate{}, nil
+	}
+	r.Occurrences, r.Status, r.OpenedAt, r.ClosedAt, r.CloseReason = 1, FindingOpen, at, nil, ""
+	if err := insertFinding(ctx, tx, r); err != nil {
+		return FindingRow{}, FindingUpdate{}, err
+	}
+	return r, FindingUpdate{}, nil
+}
+
+// foldIntoLive merges the proposal into the live finding and reports the update that landed.
+func foldIntoLive(ctx context.Context, tx *sql.Tx, live, r FindingRow) (FindingRow, FindingUpdate, error) {
 	if live.FirstSeen.Before(r.FirstSeen) {
 		r.FirstSeen = live.FirstSeen
 	}
