@@ -1,0 +1,97 @@
+package corpus
+
+// History behaviours for many new domains from machines that hardly ever take up one: an
+// intruder's program on a server, and the work an administrator does there.
+
+import (
+	"math/rand"
+	"time"
+
+	"github.com/nextgridit-team/aegis-dns/internal/detection"
+)
+
+// camera emits an appliance that asks for its maker's two names every four hours.
+func camera(rng *rand.Rand, start time.Time, span time.Duration) []query {
+	maker := ownDomains(rng, 1)[0]
+	qs := repeat(start.Add(between(rng, 0, time.Hour)), start.Add(span), "", func() time.Duration {
+		return between(rng, 230*time.Minute, 250*time.Minute)
+	})
+	for i := range qs {
+		qs[i].name = []string{"time.", "fw."}[i%2] + maker
+	}
+	return qs
+}
+
+// oneByOne asks for n new domains at even distances over a time.
+func oneByOne(rng *rand.Rand, from time.Time, over time.Duration, n int) []query {
+	list := ownDomains(rng, n)
+	return spread(rng, from, over, n, func(i int) query { return lookupAt(list[i], from) })
+}
+
+func emitHistoryBurstCamera(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// A camera is taken over and goes through fourteen new domains in twenty-five minutes.
+	from := start.Add(historyLearning + day + between(rng, 0, 20*time.Hour))
+	return records(append(camera(rng, start, span), oneByOne(rng, from, 25*time.Minute, 14)...))
+}
+
+func emitHistoryBurstServerFew(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// A program on a server tries six addresses in half an hour.
+	from := start.Add(historyLearning + 20*time.Hour)
+	return records(append(server(rng, start, span), oneByOne(rng, from, 30*time.Minute, 6)...))
+}
+
+func emitHistoryBurstServerFast(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// Another one goes through forty in six minutes.
+	from := start.Add(historyLearning + 3*time.Hour)
+	return records(append(server(rng, start, span), oneByOne(rng, from, 6*time.Minute, 40)...))
+}
+
+func emitHistoryServerMirrors(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// After an upgrade the package manager tries six new mirrors in twenty-five minutes, and
+	// keeps to one of them on the next two days.
+	from := start.Add(historyLearning + 10*time.Hour)
+	mirrors := ownDomains(rng, 6)
+	qs := append(server(rng, start, span), spread(rng, from, 25*time.Minute, 24, func(i int) query {
+		return lookupAt("mirror."+mirrors[i/4], from)
+	})...)
+	for d := 1; d <= 2; d++ {
+		qs = append(qs, lookupAt("mirror."+mirrors[0], from.Add(time.Duration(d)*day)))
+	}
+	return records(qs)
+}
+
+func emitHistoryCameraFirmware(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// New firmware moves a camera to a cloud service: five new names in the first quarter of an
+	// hour, then two of them once every four hours.
+	from := start.Add(historyLearning + day + 9*time.Hour)
+	cloud := ownDomains(rng, 5)
+	qs := append(camera(rng, start, span), spread(rng, from, 15*time.Minute, 10, func(i int) query { return lookupAt("api."+cloud[i/2], from) })...)
+	next := repeat(from.Add(4*time.Hour), start.Add(span), "", func() time.Duration { return between(rng, 230*time.Minute, 250*time.Minute) })
+	for i := range next {
+		next[i].name = "api." + cloud[i%2]
+	}
+	return records(append(qs, next...))
+}
+
+func emitHistoryServerInstall(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// A new application is built on a server: its parts come from fourteen domains in three
+	// minutes, and the build is repeated twice within the hour.
+	from := start.Add(historyLearning + 14*time.Hour)
+	parts := ownDomains(rng, 14)
+	qs := server(rng, start, span)
+	for i := range 3 {
+		run := from.Add(time.Duration(i) * 25 * time.Minute)
+		qs = append(qs, spread(rng, run, 3*time.Minute, len(parts), func(i int) query { return lookupAt("dl."+parts[i], run) })...)
+	}
+	return records(qs)
+}
+
+func emitHistoryServerImages(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// Four container images are pulled one after another in half an hour, each from a registry
+	// and its content network that nobody used before.
+	from := start.Add(historyLearning + 2*day + 11*time.Hour)
+	hosts := ownDomains(rng, 8)
+	return records(append(server(rng, start, span), spread(rng, from, 30*time.Minute, 16, func(i int) query {
+		return lookupAt([]string{"registry.", "blobs."}[i/2%2]+hosts[i/2], from)
+	})...))
+}

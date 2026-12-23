@@ -83,6 +83,14 @@ var historyBehaviours = []behaviour{
 	{name: "history-feed-import", attack: false, emit: emitHistoryFeedImport},
 	{name: "history-shopping", attack: false, emit: emitHistoryShopping},
 	{name: "history-link-check", attack: false, emit: emitHistoryLinkCheck},
+	// Added before servers were judged by a rule of their own; see history_servers.go.
+	{name: "history-burst-camera", attack: true, emit: emitHistoryBurstCamera},
+	{name: "history-burst-server-few", attack: true, emit: emitHistoryBurstServerFew},
+	{name: "history-burst-server-fast", attack: true, emit: emitHistoryBurstServerFast},
+	{name: "history-server-mirrors", attack: false, emit: emitHistoryServerMirrors},
+	{name: "history-camera-firmware", attack: false, emit: emitHistoryCameraFirmware},
+	{name: "history-server-install", attack: false, emit: emitHistoryServerInstall},
+	{name: "history-server-images", attack: false, emit: emitHistoryServerImages},
 }
 
 // generateHistory builds the history clients, one for each behaviour unless they share names.
