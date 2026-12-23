@@ -300,6 +300,14 @@ is the floor's whole job — nor a rate that rises slowly enough that each windo
 above the fifty before it. A client that has always been busy names nothing until its rate changes,
 which is the point of comparing a client with itself.
 
+The history split of the evaluation corpus measures the day-scale shape of this: **a Monday
+morning's rush after an idle weekend** reads exactly like the laptop that wakes — the baseline it
+resumes from is a weekend of quiet, and it is named once, at low severity, for the same reason. The
+split's night-rate attack runs at the same four lookups a minute as the Monday rush; what separates
+them is the hour of the day, which the detector does not model — it cannot see the schedule, only
+the minutes — so no threshold names one without the other. A client's burst of new destinations in a
+single hour is mostly below the active-minute bar as well, for the wide-not-deep reason above.
+
 Its state is one per-client ring of per-minute counts, capped by `-detection-max-clients`; a ring
 holds the window and the history plus the minute in progress. After a restart the replay needs a
 window and a history of the client's rows before the ring is full, and until then the client reads
