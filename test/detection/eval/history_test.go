@@ -74,7 +74,8 @@ func TestTheHistorySplitOutlastsALearningPeriod(t *testing.T) {
 				"history-new-by-day": 1, "history-appliance-new": 1, "history-till-new": 1,
 				"history-team-tool": 3, "history-vendor-moved": 1, "history-server-upgrade": 1,
 				"history-server-rotation": 1, "history-camera-loader": 1, "history-server-shadow": 1,
-				"history-server-agent": 1, "history-server-backup": 1,
+				"history-server-agent": 1, "history-server-backup": 1, "history-server-timer": 1,
+				"history-camera-replaced": 1,
 			}
 			if !reflect.DeepEqual(named, want) {
 				t.Errorf("learning for %s named %v, want %v", learn, named, want)

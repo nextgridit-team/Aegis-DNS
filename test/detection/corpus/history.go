@@ -108,6 +108,9 @@ var historyBehaviours = []behaviour{
 	{name: "history-server-agent", attack: false, emit: emitHistoryServerAgent},
 	{name: "history-camera-moved", attack: false, emit: emitHistoryCameraMoved},
 	{name: "history-server-backup", attack: false, emit: emitHistoryServerBackup},
+	// Added after that measurement, against the two signals that looked useful in it.
+	{name: "history-server-timer", attack: true, emit: emitHistoryServerTimer},
+	{name: "history-camera-replaced", attack: true, emit: emitHistoryCameraReplaced},
 }
 
 // generateHistory builds the history clients, one for each behaviour unless they share names.

@@ -87,3 +87,21 @@ func emitHistoryServerBackup(rng *rand.Rand, start time.Time, span time.Duration
 func oneAfterAnother(rng *rand.Rand, domains []string, from time.Time, over time.Duration) []query {
 	return spread(rng, from, over, len(domains), func(i int) query { return lookupAt(domains[i], from) })
 }
+
+func emitHistoryServerTimer(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// A program on a server calls home from a timer: every hour, to within a few seconds.
+	from, home := start.Add(historyLearning+between(rng, 0, 20*time.Hour)), ownDomains(rng, 1)[0]
+	return records(append(server(rng, start, span), repeat(from, start.Add(span), "cdn."+home, func() time.Duration {
+		return between(rng, time.Hour-3*time.Second, time.Hour+3*time.Second)
+	})...))
+}
+
+func emitHistoryCameraReplaced(rng *rand.Rand, start time.Time, span time.Duration) []detection.Record {
+	// A program on a camera ends the maker's software, so that nothing asks for the maker's
+	// names again, and calls its own domain about every three hours.
+	from := start.Add(historyLearning + between(rng, 0, 20*time.Hour))
+	qs := camera(rng, start, from.Sub(start))
+	return records(append(qs, repeat(from, start.Add(span), ownDomains(rng, 1)[0], func() time.Duration {
+		return between(rng, 160*time.Minute, 200*time.Minute)
+	})...))
+}
