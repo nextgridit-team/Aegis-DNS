@@ -41,7 +41,7 @@ type fakeService struct {
 	startsFn int
 }
 
-func (f *fakeService) ListFindings(ctx context.Context, flt app.FindingFilter) (app.FindingPage, error) {
+func (f *fakeService) ListFindings(_ context.Context, flt app.FindingFilter) (app.FindingPage, error) {
 	f.mu.Lock()
 	f.gotFindingFilter = flt
 	f.mu.Unlock()
@@ -194,7 +194,7 @@ func TestDashboardListsOpenFindings(t *testing.T) {
 		findings: openFindingsPage(t, `{"findings":[{"detector":"tunnel.test","domain":"tunnel.example","severity":"high","occurrences":4200,"first_seen":"`+first.Format(time.RFC3339)+`","last_seen":"`+last.Format(time.RFC3339)+`","status":"open"}]}`),
 	}
 	rec := httptest.NewRecorder()
-	newServer(t, f).Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	newServer(t, f).Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 	body := rec.Body.String()
 	for _, want := range []string{
 		"Open findings", "tunnel.test", "tunnel.example", "high", "4,200",
@@ -220,7 +220,7 @@ func TestDashboardEscapesHostileFindingNames(t *testing.T) {
 		findings: openFindingsPage(t, `{"findings":[{"detector":"<script>alert(\"d\")</script>","domain":"<script>alert(\"x\")</script>","status":"open"}]}`),
 	}
 	rec := httptest.NewRecorder()
-	newServer(t, f).Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	newServer(t, f).Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 	body := rec.Body.String()
 	if strings.Contains(body, "<script>alert") {
 		t.Fatal("a finding's detector or domain reached the page as markup; the template did not escape it")
@@ -235,7 +235,7 @@ func TestDashboardEscapesHostileFindingNames(t *testing.T) {
 func TestDashboardReportsAFindingReadFailure(t *testing.T) {
 	f := &fakeService{statsErr: nil, findingErr: errors.New("the findings store is gone")}
 	rec := httptest.NewRecorder()
-	newServer(t, f).Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	newServer(t, f).Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502", rec.Code)
 	}

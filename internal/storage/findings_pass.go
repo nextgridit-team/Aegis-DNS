@@ -131,20 +131,18 @@ func closeQuietFindings(ctx context.Context, tx *sql.Tx, before, at time.Time) (
 	if err != nil {
 		return nil, fmt.Errorf("storage: close quiet findings: %w", err)
 	}
+	defer func() { _ = rows.Close() }()
 	var ids []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			rows.Close()
 			return nil, fmt.Errorf("storage: close quiet findings: %w", err)
 		}
 		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
 		return nil, fmt.Errorf("storage: close quiet findings: %w", err)
 	}
-	rows.Close()
 	if len(ids) == 0 {
 		return nil, nil
 	}

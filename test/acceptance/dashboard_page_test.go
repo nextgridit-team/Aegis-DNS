@@ -267,13 +267,13 @@ func TestDashboardPageShowsTheServicesOwnFigures(t *testing.T) {
 	}
 
 	// 2. THE TABLES CARRY THE ROWS THE SERVICE PRODUCED, not just their captions — and they are
-	// still tables: two captions over two tables, so a page that kept its rows and lost the frame
-	// around them is not read as complete.
-	if got := strings.Count(body, "<table"); got != 2 {
-		t.Fatalf("the page has %d tables, want the blocked-name table and the policy table", got)
+	// still tables: three captions over three tables (blocked names, policies, open findings),
+	// so a page that kept its rows and lost the frame around them is not read as complete.
+	if got := strings.Count(body, "<table"); got != 3 {
+		t.Fatalf("the page has %d tables, want the blocked-name, policy and open-findings tables", got)
 	}
-	if got := strings.Count(body, "<caption"); got != 2 {
-		t.Fatalf("the page has %d table captions, want two", got)
+	if got := strings.Count(body, "<caption"); got != 3 {
+		t.Fatalf("the page has %d table captions, want three", got)
 	}
 	if !strings.Contains(body, blockedName) {
 		t.Fatalf("the page does not name %s, the name it counted 60 blocked queries for", blockedName)
@@ -299,6 +299,9 @@ func TestDashboardPageShowsTheServicesOwnFigures(t *testing.T) {
 	}
 	if !strings.Contains(scriptless, blockedName) || !strings.Contains(scriptless, policyName) {
 		t.Fatalf("the scriptless page dropped a table row that the service layer supplied")
+	}
+	if !strings.Contains(scriptless, "No finding is open") {
+		t.Fatalf("the scriptless page dropped the open-findings table's empty state")
 	}
 	for _, control := range []string{"<form", "<input", "<button", "<select", "<textarea"} {
 		if strings.Contains(scriptless, control) {

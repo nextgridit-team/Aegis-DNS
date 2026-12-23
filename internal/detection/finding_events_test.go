@@ -213,7 +213,7 @@ func TestALostAnswerAnnouncesNothing(t *testing.T) {
 // refusingPublisher fails every publish, as a bus that is closed or full would.
 type refusingPublisher struct{}
 
-func (refusingPublisher) Publish(typ string, payload any) (events.Event, error) {
+func (refusingPublisher) Publish(_ string, _ any) (events.Event, error) {
 	return events.Event{}, errors.New("the bus is gone")
 }
 
