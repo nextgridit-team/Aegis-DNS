@@ -128,7 +128,9 @@ func TestWhatIsNewBeginsAfterTheLearningPeriod(t *testing.T) {
 	for behaviour, want := range map[string]int{
 		"history-new-beacon": 1, "history-new-burst": 40, "history-new-few": 3, "history-new-at-night": 1,
 		"history-server-new": 1, "history-vendor-moved": 1, "history-office": 0, "history-night-rate": 0,
-		"history-monday-rush": 0, "history-rare-job": 0,
+		"history-monday-rush": 0, "history-rare-job": 0, "history-new-by-day": 1, "history-appliance-new": 1,
+		"history-late-night": 2, "history-server-upgrade": 1, "history-time-zone": 1,
+		"history-till-new": 1, "history-tablet-holiday": 1,
 	} {
 		if got := fresh(behaviour, 1); got != want {
 			t.Errorf("%s has %d new domains of its own, want %d", behaviour, got, want)

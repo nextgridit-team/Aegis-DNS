@@ -18,5 +18,6 @@ func Detectors() []detection.Detector {
 		detection.NewBeacon(state, detection.DefaultBeaconConfig()),
 		detection.NewTunnel(state, detection.DefaultTunnelConfig()),
 		detection.NewBreadth(state, detection.DefaultBreadthConfig()),
+		detection.NewDestination(state, detection.DefaultDestinationConfig()),
 	}
 }

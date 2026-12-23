@@ -30,6 +30,8 @@ type FindingPass struct {
 	// QuietBefore closes live findings last seen before it, ahead of the merge, so behaviour
 	// that resumes after a pause opens a new finding. A zero time closes nothing.
 	QuietBefore time.Time
+	// Memory is what detectors learned in the pass and need again after a restart.
+	Memory []MemoryRow
 }
 
 // FindingPassResult is what one committed pass changed: the findings it opened, the live
@@ -109,6 +111,9 @@ func applyFindingPass(ctx context.Context, tx *sql.Tx, p FindingPass) (FindingPa
 			continue
 		}
 		res.Updated = append(res.Updated, updated)
+	}
+	if err := writeMemory(ctx, tx, p.Memory); err != nil {
+		return FindingPassResult{}, err
 	}
 	return res, nil
 }

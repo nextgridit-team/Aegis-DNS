@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"math"
 	"slices"
 	"time"
@@ -24,8 +25,10 @@ import (
 // has not read yet may continue the finding. Only a pass with nothing left to read closes by the
 // clock; see idle.
 func (r *Runtime) store(ctx context.Context, rows []storage.QueryRow, raised []Candidate, now time.Time) (storage.FindingPassResult, error) {
-	last := rows[len(rows)-1].ID
+	last, learners := rows[len(rows)-1].ID, r.learners()
 	if r.Findings == nil {
+		// Nothing is stored, so nothing may pile up waiting for it.
+		saved(learners)
 		return storage.FindingPassResult{}, r.Cursor.AdvanceDetectionCursor(ctx, last)
 	}
 	oldest := rows[0].At
@@ -36,7 +39,81 @@ func (r *Runtime) store(ctx context.Context, rows []storage.QueryRow, raised []C
 	for _, c := range raised {
 		p.Raised = append(p.Raised, r.finding(c))
 	}
-	return r.Findings.CommitFindingPass(ctx, p)
+	for _, l := range learners {
+		name := l.Describe().Name
+		for _, m := range l.Unsaved() {
+			m.Detector = name
+			p.Memory = append(p.Memory, m)
+		}
+	}
+	res, err := r.Findings.CommitFindingPass(ctx, p)
+	if err != nil {
+		return res, err
+	}
+	saved(learners)
+	return res, nil
+}
+
+func saved(learners []Learner) {
+	for _, l := range learners {
+		l.Saved()
+	}
+}
+
+// learners returns the detectors that store what they learned.
+func (r *Runtime) learners() []Learner {
+	var out []Learner
+	for _, d := range r.Detectors {
+		if l, ok := d.(Learner); ok {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// restore hands every learner what it stored before a restart. One that cannot be read starts
+// to learn again, which keeps it silent and shows as warming.
+func (r *Runtime) restore(ctx context.Context) {
+	if r.Memory == nil {
+		return
+	}
+	for _, l := range r.learners() {
+		name := l.Describe().Name
+		rows, err := r.Memory.DetectionMemory(ctx, name)
+		if err != nil {
+			r.log().Warn("detector memory could not be read; it learns again", "detector", name, "error", err)
+			continue
+		}
+		l.Remember(rows)
+	}
+	r.snapshotStructures()
+}
+
+// enrich lets detectors support each other's findings, behind the same panic boundary as
+// Observe. It returns the number of faults.
+func (r *Runtime) enrich(raised []Candidate, now time.Time) (faults int) {
+	for i, d := range r.Detectors {
+		e, ok := d.(Enricher)
+		if !ok || len(raised) == 0 {
+			continue
+		}
+		if fault := guard(func() { e.Enrich(raised) }); fault != nil {
+			r.recordFault(i, d, fault, now)
+			faults++
+		}
+	}
+	return faults
+}
+
+// guard turns a panic into an error.
+func guard(f func()) (fault error) {
+	defer func() {
+		if p := recover(); p != nil {
+			fault = fmt.Errorf("%v", p)
+		}
+	}()
+	f()
+	return nil
 }
 
 // idle ends a pass that found no new rows. Behaviour that stopped still has to close, so the

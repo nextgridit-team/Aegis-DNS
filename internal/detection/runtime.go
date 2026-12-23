@@ -123,6 +123,8 @@ type Runtime struct {
 	// the findings are stored either way, and a runtime wired without a publisher holds no
 	// gate to rate-limit announcements it never makes.
 	Events Publisher
+	// Memory reads back what learning detectors stored with the findings. Nil starts them empty.
+	Memory MemoryStore
 	// Dropped is the running count of recorded queries lost before they reached the query
 	// log. Nil means nobody counts, and every finding then reads as complete.
 	Dropped func() int64
@@ -155,6 +157,8 @@ type Runtime struct {
 	// updateGateReport is the finding.updated rate limiter as of the last pass, snapshotted
 	// the same way the detector structures are.
 	updateGateReport UpdateGateStatus
+	// learning is whether each detector was still learning then.
+	learning []bool
 
 	// the two below belong to the pass goroutine alone.
 	// losses remembers when recorded queries were lost.
@@ -215,8 +219,8 @@ type DetectorStatus struct {
 	Version string `json:"version"`
 	// WindowSeconds is the detector's declared evaluation window.
 	WindowSeconds int `json:"window_seconds"`
-	// Warming is true while the detector's fed history is younger than its window:
-	// it has not seen its minimum baseline yet and raises nothing an operator should
+	// Warming is true while the detector's fed history is younger than its window, or
+	// while a detector that learns for longer is still learning: it has not seen its minimum baseline yet and raises nothing an operator should
 	// act on. The runtime measures what it fed, so it can only over-report warming,
 	// never under-report it.
 	Warming bool `json:"warming"`
@@ -309,6 +313,7 @@ func (r *Runtime) Run(ctx context.Context) {
 		r.log().Error("detection pass could not read its cursor; not running", "error", err)
 		return
 	}
+	r.restore(ctx)
 	r.warmUp(ctx)
 	r.log().Info("detection pass started",
 		"interval", r.Config.Interval.String(), "batch", r.Config.Batch,
@@ -396,6 +401,7 @@ func (r *Runtime) feedDetectors(records []Record, now time.Time) (raised []Candi
 			faults++
 		}
 	}
+	faults += r.enrich(raised, now)
 	r.snapshotStructures()
 	return raised, faults
 }
@@ -404,11 +410,15 @@ func (r *Runtime) feedDetectors(records []Record, now time.Time) (raised []Candi
 // goroutine that feeds the detectors calls it.
 func (r *Runtime) snapshotStructures() {
 	reports := make([][]Structure, len(r.Detectors))
+	learning := make([]bool, len(r.Detectors))
 	for i, d := range r.Detectors {
 		reports[i] = d.Structures()
+		if l, ok := d.(Learner); ok {
+			learning[i] = l.Learning()
+		}
 	}
 	r.mu.Lock()
-	r.structures = reports
+	r.structures, r.learning = reports, learning
 	r.mu.Unlock()
 }
 
@@ -610,6 +620,9 @@ func (r *Runtime) Status() Status {
 			ds.Warming = true
 		default:
 			ds.Warming = now.Sub(r.fedSince) < desc.Window
+		}
+		if i < len(r.learning) && r.learning[i] {
+			ds.Warming = true
 		}
 		s.Detectors = append(s.Detectors, ds)
 	}

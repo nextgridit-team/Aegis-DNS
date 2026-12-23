@@ -312,6 +312,7 @@ func run() error {
 		Cursor:    store,
 		Findings:  store,
 		Events:    bus,
+		Memory:    store,
 		Dropped:   queryLogDropped,
 		Detectors: registeredDetectors,
 		Config:    detectionCfg,
