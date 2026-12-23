@@ -40,6 +40,16 @@ $ docker image inspect --format '{{index .Config.Labels "org.opencontainers.imag
 53b876e0bcd721139bc22ce0efc8cd6fa5f441ad
 ```
 
+## 2026-12-22 — subdomain breadth: a routine sweep is reported once (this tree; in no published image)
+
+**Before:** an inventory or audit tool that asks for the same hosts every night or week was named again and again: always
+with more than 80 hosts, and after each restart with fewer.
+
+**Now:** the existing names a client met when it raised are stored, as hashes, and do not count in a later sweep. New
+names and names that do not exist always count. `docs/runbooks/detection.md` says what this can hide.
+
+**What you must do:** nothing. Each routine sweep raises once more after the upgrade.
+
 ## 2026-12-22 — findings can be marked as expected (this tree; in no published image)
 
 **Before:** a finding about a client that is known to be harmless had no lasting answer. Closed, it came back with the

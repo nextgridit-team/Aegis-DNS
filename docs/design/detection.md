@@ -214,10 +214,12 @@ A detector whose baseline needs more history than the replay could supply — be
 the row cap hit, or because retention already pruned the rows — enters **warm-up**:
 it records state, reports `warming` in the status read, and raises no findings until
 its minimum baseline age is present.
-**One baseline is stored.** The new-destination detector learns for a week or more, which no replay can
+**Two baselines are stored.** The new-destination detector learns for a week or more, which no replay can
 cover. What it learned is written to `detection_memory` in the transaction that moves the cursor, so the
 two always match, and read back before the replay. The rows are bounded by the detector's caps, and an entry
-is rewritten about once a day for a domain and once an hour for an active client.
+is rewritten about once a day for a domain and once an hour for an active client. The subdomain breadth
+detector stores the names of sweeps it raised, because a sweep that comes back every night or week is
+otherwise new each time.
 A detector that cannot yet see its baseline is a detector that would fire on
 ordinary traffic, so warm-up is a safety property, not an inconvenience.
 
@@ -530,6 +532,9 @@ broadest few clients.
   the numbers exist. When at least a quarter do not, the missing ones count by themselves and each
   vouches for one that exists. A walk over numbers that nearly all exist is missed: it looks like a
   farm.
+- *Routine sweeps* raise once. The existing names a client met when it raised are stored and do not count in a
+  later sweep, while new names always do. The rule is about names and not about the client or its usual number of
+  names, because an intruder on the inventory server would hide behind either.
 - *Generated labels* belong to subdomain entropy: a set whose text reads as generated on
   average does not raise here.
 - *Monitoring, inventory and audit tooling* that sweeps readable names once, and a person who
