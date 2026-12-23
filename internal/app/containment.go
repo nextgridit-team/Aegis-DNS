@@ -134,12 +134,10 @@ func (s *policyService) ContainFinding(ctx context.Context, findingID string, d 
 		return ContainmentResult{}, err
 	}
 	if strings.TrimSpace(d.Reason) == "" {
-		_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, "reason is required")
-		return ContainmentResult{}, Invalid("reason", "containing a finding must say why")
+		return ContainmentResult{}, s.auditRefusal(ctx, p, o, "reason is required", Invalid("reason", "containing a finding must say why"))
 	}
 	if d.TTL <= 0 {
-		_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, "ttl must be positive")
-		return ContainmentResult{}, Invalid("ttl", "a containment is temporary; ttl must be positive")
+		return ContainmentResult{}, s.auditRefusal(ctx, p, o, "ttl must be positive", Invalid("ttl", "a containment is temporary; ttl must be positive"))
 	}
 	f, err := s.containmentFinding(ctx, findingID)
 	if err != nil {
@@ -150,24 +148,17 @@ func (s *policyService) ContainFinding(ctx context.Context, findingID string, d 
 		return ContainmentResult{}, err
 	}
 	if err := s.containmentScoped(f, scope); err != nil {
-		_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, err.Error())
-		return ContainmentResult{}, err
+		return ContainmentResult{}, s.auditRefusal(ctx, p, o, err.Error(), err)
 	}
 	// The repeat check runs after validation so a refusal stays a refusal: a retried
 	// request with a missing reason or a non-positive ttl is told so, not handed the
 	// existing policy as if it had asked correctly.
-	if existing, err := s.activeContainment(ctx, findingID); err != nil {
+	existing, err := s.activeContainment(ctx, findingID)
+	if err != nil {
 		return ContainmentResult{}, err
-	} else if existing != nil {
-		held, err := toPolicy(*existing, s.now())
-		if err != nil {
-			return ContainmentResult{}, Internal(err.Error())
-		}
-		s.attachClientTags(&held, rowClientIDs(existing))
-		if err := s.auditResult(ctx, p, o, audit.OutcomeAllowed, "finding already contained by policy "+existing.ID); err != nil {
-			return ContainmentResult{}, err
-		}
-		return ContainmentResult{Policy: held, Created: false}, nil
+	}
+	if existing != nil {
+		return s.containmentRepeat(ctx, p, o, existing)
 	}
 	spec := containmentSpec(f, scope)
 	spec.TTL = d.TTL
@@ -177,6 +168,21 @@ func (s *policyService) ContainFinding(ctx context.Context, findingID string, d 
 		return ContainmentResult{}, err
 	}
 	return ContainmentResult{Policy: created, Created: true}, nil
+}
+
+// containmentRepeat answers a create whose finding is already contained: the policy
+// holding it, created false, and the audit entry that says the request was answered
+// from the existing containment rather than refused.
+func (s *policyService) containmentRepeat(ctx context.Context, p Principal, o op, existing *storage.PolicyRow) (ContainmentResult, error) {
+	held, err := toPolicy(*existing, s.now())
+	if err != nil {
+		return ContainmentResult{}, Internal(err.Error())
+	}
+	s.attachClientTags(&held, rowClientIDs(existing))
+	if err := s.auditResult(ctx, p, o, audit.OutcomeAllowed, "finding already contained by policy "+existing.ID); err != nil {
+		return ContainmentResult{}, err
+	}
+	return ContainmentResult{Policy: held, Created: false}, nil
 }
 
 // FindingContainments [read] [scope: read] returns every policy linked to a finding,

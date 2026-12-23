@@ -184,9 +184,40 @@ func (s *policyService) previewSpec(ctx context.Context, spec policy.PolicySpec)
 	if err != nil {
 		return policy.ImpactPreview{}, Invalid("rules", err.Error())
 	}
+	window, truncated, err := s.sampleWindow(ctx)
+	if err != nil {
+		return policy.ImpactPreview{}, err
+	}
+	// The diff is against the stored policy with the same name, so previewing an update
+	// shows the rules that would be removed; a name with no stored policy is a create and
+	// every rule is added. Ids are never compared (D65). Mode is treated the way the
+	// compiler treats it: a monitor candidate contributes no rules to the live set, so
+	// its diff is empty against nothing and reports only what leaves the set against an
+	// enforce policy.
+	current, err := s.currentRulesForName(ctx, spec.Name)
+	if err != nil {
+		return policy.ImpactPreview{}, err
+	}
+	diffRules := rules
+	if spec.Mode == policy.ModeMonitor {
+		diffRules = nil
+	}
+	preview := policy.Preview(set, window)
+	preview.ClientCoverage = s.tagCoverage(scope)
+	preview.Diff = policy.DiffRules(current, diffRules)
+	// Storage may have cut the window before the pure preview ever saw it; either cut
+	// makes the counts lower bounds, and the response says so once for both.
+	preview.HistoryTruncated = preview.HistoryTruncated || truncated
+	return preview, nil
+}
+
+// sampleWindow replays the last 24 hours of recorded queries the way a preview
+// counts them: the history every candidate is measured against. truncated says the
+// store cut the sample short, which the preview reports as a lower bound.
+func (s *policyService) sampleWindow(ctx context.Context) (policy.ImpactWindow, bool, error) {
 	sampleRows, truncated, err := s.deps.Queries.QuerySamples(ctx, s.now().Add(-24*time.Hour), policy.PreviewMaxSamples)
 	if err != nil {
-		return policy.ImpactPreview{}, Internal(err.Error())
+		return policy.ImpactWindow{}, false, Internal(err.Error())
 	}
 	window := policy.ImpactWindow{Hours: 24, Samples: make([]policy.QuerySample, 0, len(sampleRows))}
 	for _, row := range sampleRows {
@@ -215,27 +246,7 @@ func (s *policyService) previewSpec(ctx context.Context, spec policy.PolicySpec)
 			ClientTag: row.ClientTag, Hits: row.Hits, Sources: sources,
 		})
 	}
-	// The diff is against the stored policy with the same name, so previewing an update
-	// shows the rules that would be removed; a name with no stored policy is a create and
-	// every rule is added. Ids are never compared (D65). Mode is treated the way the
-	// compiler treats it: a monitor candidate contributes no rules to the live set, so
-	// its diff is empty against nothing and reports only what leaves the set against an
-	// enforce policy.
-	current, err := s.currentRulesForName(ctx, spec.Name)
-	if err != nil {
-		return policy.ImpactPreview{}, err
-	}
-	diffRules := rules
-	if spec.Mode == policy.ModeMonitor {
-		diffRules = nil
-	}
-	preview := policy.Preview(set, window)
-	preview.ClientCoverage = s.tagCoverage(scope)
-	preview.Diff = policy.DiffRules(current, diffRules)
-	// Storage may have cut the window before the pure preview ever saw it; either cut
-	// makes the counts lower bounds, and the response says so once for both.
-	preview.HistoryTruncated = preview.HistoryTruncated || truncated
-	return preview, nil
+	return window, truncated, nil
 }
 
 // sampleAddr picks the address a replayed sample asks from inside one prefix a
@@ -496,6 +507,16 @@ func (s *policyService) CreateTemporary(ctx context.Context, spec policy.TempPol
 	return s.createTemporary(ctx, p, o, spec)
 }
 
+// auditRefusal records a refused write and returns what the caller returns: the
+// denial itself, unless the record could not be written — a refusal nobody can
+// read is worse than a missing record, so the audit failure wins.
+func (s *policyService) auditRefusal(ctx context.Context, p Principal, o op, detail string, denial error) error {
+	if err := s.auditResult(ctx, p, o, audit.OutcomeFailed, detail); err != nil {
+		return err
+	}
+	return denial
+}
+
 // createTemporary is the one temporary-policy write path: everything after the
 // authorization. The authoring route authorizes as policy.create_temporary; the
 // containment service authorizes as finding.contain and then runs this same body, so
@@ -503,94 +524,82 @@ func (s *policyService) CreateTemporary(ctx context.Context, spec policy.TempPol
 // other temporary policy — the finding link is provenance it carries, not a second
 // enforcement path.
 func (s *policyService) createTemporary(ctx context.Context, p Principal, o op, spec policy.TempPolicySpec) (policy.Policy, error) {
-	if err := spec.Validate(); err != nil {
-		_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, err.Error())
-		return policy.Policy{}, fromPolicyError(err)
-	}
-	// Same scope gate as the permanent path: the fast path is exactly where a responder
-	// narrows a block to the client that is causing the incident, so an unresolvable
-	// client_ids here must not become a block on everyone.
-	scope, err := s.clientScope(spec.ClientIDs)
-	if err != nil {
-		_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, err.Error())
+	if err := s.validateTempSpec(ctx, p, o, spec); err != nil {
 		return policy.Policy{}, err
-	}
-	// As on the permanent path: a rule the policy's scope cannot carry is refused before the
-	// write, because a stored row the compiler refuses stops every publish.
-	if _, err := candidateRules(spec.PolicySpec, scope, s.deps.Clients.Tags()); err != nil {
-		_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, err.Error())
-		return policy.Policy{}, err
-	}
-	if spec.TTL <= 0 {
-		_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, "ttl must be positive")
-		return policy.Policy{}, Invalid("ttl", "ttl must be positive; omit it to create a permanent policy")
-	}
-	if strings.TrimSpace(spec.IncidentID) == "" {
-		_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, "incident_id is required")
-		return policy.Policy{}, Invalid("incident_id", "a temporary policy must name the incident it responds to")
-	}
-	// A finding link, when one is carried, must name a finding that exists: the link
-	// is provenance a reader follows, so it cannot point at an id nobody read. The
-	// authoring routes never set the field — only the containment service does, and it
-	// has the finding in hand — but this is the write path, so it holds the invariant
-	// regardless of who calls it.
-	if spec.FindingID != "" {
-		if s.deps.Findings == nil {
-			_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, "findings are not configured")
-			return policy.Policy{}, Internal("findings are not configured")
-		}
-		if _, err := s.deps.Findings.GetFinding(ctx, spec.FindingID); err != nil {
-			if errors.Is(err, storage.ErrNoFinding) {
-				_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, "finding_id names no finding")
-				return policy.Policy{}, Invalid("finding_id", "a containment must name a finding that exists")
-			}
-			return policy.Policy{}, Internal(err.Error())
-		}
 	}
 	// The active-name rule holds here too: a temporary policy is active, so it must not create a second
 	// active holder of the name. Same predicate, same 409, same audit.
 	if existing, err := s.activePolicyNamed(ctx, spec.Name, ""); err != nil {
 		return policy.Policy{}, Internal(err.Error())
 	} else if existing != nil {
-		_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, "name in use by active policy "+existing.ID)
-		return policy.Policy{}, nameConflict(spec.Name, existing.ID)
+		return policy.Policy{}, s.auditRefusal(ctx, p, o, "name in use by active policy "+existing.ID, nameConflict(spec.Name, existing.ID))
 	}
-	ttl := spec.TTL
-	clamped := false
-	if ttl > s.deps.MaxTempTTL {
-		ttl = s.deps.MaxTempTTL
-		clamped = true
+	return s.storeTemporary(ctx, p, o, spec)
+}
+
+// validateTempSpec holds the gates every temporary-policy write passes before the
+// store is touched: the spec's own shape, the scope it names, the rules that scope
+// can carry, the ttl and incident it must carry, and — when the write is a
+// containment — the finding its link names.
+func (s *policyService) validateTempSpec(ctx context.Context, p Principal, o op, spec policy.TempPolicySpec) error {
+	if err := spec.Validate(); err != nil {
+		return s.auditRefusal(ctx, p, o, err.Error(), fromPolicyError(err))
 	}
-	now := s.now()
-	expires := now.Add(ttl)
-	row := storage.PolicyRow{
-		ID:          s.id("pol"),
-		Name:        spec.Name,
-		Description: spec.Description,
-		Mode:        spec.Mode.String(),
-		Priority:    spec.Priority,
-		ClientIDs:   strings.Join(spec.ClientIDs, ","),
-		Networks:    strings.Join(spec.Networks, ","),
-		RulesJSON:   mustRulesJSON(spec.Rules),
-		State:       policy.PolicyActive.String(),
-		Version:     1,
-		CreatedBy:   p.AgentID,
-		CreatedAt:   now,
-		UpdatedAt:   now,
-		ExpiresAt:   &expires,
-		IncidentID:  spec.IncidentID,
-		Reason:      spec.Reason,
-		FindingID:   spec.FindingID,
-		Enforcement: policy.EnforcementAccepted.String(),
+	// Same scope gate as the permanent path: the fast path is exactly where a responder
+	// narrows a block to the client that is causing the incident, so an unresolvable
+	// client_ids here must not become a block on everyone.
+	scope, err := s.clientScope(spec.ClientIDs)
+	if err != nil {
+		return s.auditRefusal(ctx, p, o, err.Error(), err)
 	}
+	// As on the permanent path: a rule the policy's scope cannot carry is refused before the
+	// write, because a stored row the compiler refuses stops every publish.
+	if _, err := candidateRules(spec.PolicySpec, scope, s.deps.Clients.Tags()); err != nil {
+		return s.auditRefusal(ctx, p, o, err.Error(), err)
+	}
+	if spec.TTL <= 0 {
+		return s.auditRefusal(ctx, p, o, "ttl must be positive", Invalid("ttl", "ttl must be positive; omit it to create a permanent policy"))
+	}
+	if strings.TrimSpace(spec.IncidentID) == "" {
+		return s.auditRefusal(ctx, p, o, "incident_id is required", Invalid("incident_id", "a temporary policy must name the incident it responds to"))
+	}
+	// A finding link, when one is carried, must name a finding that exists: the link
+	// is provenance a reader follows, so it cannot point at an id nobody read. The
+	// authoring routes never set the field — only the containment service does, and it
+	// has the finding in hand — but this is the write path, so it holds the invariant
+	// regardless of who calls it.
+	if spec.FindingID == "" {
+		return nil
+	}
+	if s.deps.Findings == nil {
+		return s.auditRefusal(ctx, p, o, "findings are not configured", Internal("findings are not configured"))
+	}
+	if _, err := s.deps.Findings.GetFinding(ctx, spec.FindingID); err != nil {
+		if errors.Is(err, storage.ErrNoFinding) {
+			return s.auditRefusal(ctx, p, o, "finding_id names no finding", Invalid("finding_id", "a containment must name a finding that exists"))
+		}
+		return Internal(err.Error())
+	}
+	return nil
+}
+
+// storeTemporary writes the validated spec as a temporary policy, publishes it, and
+// records the allowed outcome. The write is shared by the authoring route and the
+// containment service; only the op and the principal differ.
+func (s *policyService) storeTemporary(ctx context.Context, p Principal, o op, spec policy.TempPolicySpec) (policy.Policy, error) {
+	ttl, clamped := s.clampTempTTL(spec.TTL)
+	row := s.tempRow(spec, ttl, s.now(), p.AgentID)
 	created, err := s.deps.Policies.CreatePolicy(ctx, row)
 	if err != nil {
-		_ = s.auditResult(ctx, p, o, audit.OutcomeFailed, err.Error())
-		return policy.Policy{}, Internal(err.Error())
+		return policy.Policy{}, s.auditRefusal(ctx, p, o, err.Error(), Internal(err.Error()))
 	}
 	if res, perr := s.deps.Publisher.Compile(ctx); perr != nil {
 		detail := "stored; publish deferred: " + perr.Error()
-		_ = s.deps.Policies.SetEnforcement(ctx, created.ID, policy.EnforcementAccepted.String(), 0, s.now(), detail)
+		// The policy stands; the note says its publish was deferred. A note that could
+		// not be written joins the detail rather than failing a stored policy.
+		if serr := s.deps.Policies.SetEnforcement(ctx, created.ID, policy.EnforcementAccepted.String(), 0, s.now(), detail); serr != nil {
+			detail += "; status note failed: " + serr.Error()
+		}
 		created.EnfDetail = detail
 	} else {
 		s.publishCompiled(res, "apply", spec.IncidentID)
@@ -616,6 +625,42 @@ func (s *policyService) createTemporary(ctx context.Context, p Principal, o op, 
 		out.Enforcement.Detail = "ttl clamped to " + ttl.String()
 	}
 	return out, nil
+}
+
+// clampTempTTL caps a requested ttl at the deployment's maximum, reporting whether it
+// did: a responder asking for longer still gets a containment, and the answer says
+// what its ttl really is.
+func (s *policyService) clampTempTTL(ttl time.Duration) (time.Duration, bool) {
+	if ttl > s.deps.MaxTempTTL {
+		return s.deps.MaxTempTTL, true
+	}
+	return ttl, false
+}
+
+// tempRow is the stored shape of a validated temporary spec: active from its first
+// version, expiring on its own, the finding link carried as provenance.
+func (s *policyService) tempRow(spec policy.TempPolicySpec, ttl time.Duration, now time.Time, agent string) storage.PolicyRow {
+	expires := now.Add(ttl)
+	return storage.PolicyRow{
+		ID:          s.id("pol"),
+		Name:        spec.Name,
+		Description: spec.Description,
+		Mode:        spec.Mode.String(),
+		Priority:    spec.Priority,
+		ClientIDs:   strings.Join(spec.ClientIDs, ","),
+		Networks:    strings.Join(spec.Networks, ","),
+		RulesJSON:   mustRulesJSON(spec.Rules),
+		State:       policy.PolicyActive.String(),
+		Version:     1,
+		CreatedBy:   agent,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+		ExpiresAt:   &expires,
+		IncidentID:  spec.IncidentID,
+		Reason:      spec.Reason,
+		FindingID:   spec.FindingID,
+		Enforcement: policy.EnforcementAccepted.String(),
+	}
 }
 
 func (s *policyService) UpdatePolicy(ctx context.Context, id string, spec policy.PolicySpec) (policy.Policy, error) {

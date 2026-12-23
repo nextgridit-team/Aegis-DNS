@@ -34,6 +34,17 @@ func containFixture(t *testing.T, h *harness, id, client, domain string) storage
 	return row
 }
 
+// generation reads the compiler's current generation: a containment that publishes
+// moves it, and one that only returns an existing policy must not.
+func generation(t *testing.T, h *harness) uint64 {
+	t.Helper()
+	g, err := h.compiler.LatestGeneration(context.Background())
+	if err != nil {
+		t.Fatalf("latest generation: %v", err)
+	}
+	return g.Generation
+}
+
 // contain is one containment decision by a responder.
 func contain(t *testing.T, h *harness, finding, scope string) (app.ContainmentResult, error) {
 	t.Helper()
@@ -49,7 +60,7 @@ func contain(t *testing.T, h *harness, finding, scope string) (app.ContainmentRe
 func TestContainFindingDerivesTheClientsTemporaryPolicy(t *testing.T) {
 	h := newHarnessWithClients(t, twoClients())
 	f := containFixture(t, h, "fnd_contain", "c-lab", "tunnel.example.com")
-	genBefore, _ := h.compiler.LatestGeneration(context.Background())
+	genBefore := generation(t, h)
 
 	result, err := contain(t, h, f.ID, "")
 	if err != nil {
@@ -100,9 +111,9 @@ func TestContainFindingDerivesTheClientsTemporaryPolicy(t *testing.T) {
 	if len(rules[0].Clients) != 1 || rules[0].Clients[0] != "lab" {
 		t.Fatalf("compiled rule clients = %v, want the finding's client as its tag", rules[0].Clients)
 	}
-	genAfter, _ := h.compiler.LatestGeneration(context.Background())
-	if genAfter.Generation <= genBefore.Generation {
-		t.Fatalf("containment did not publish: %d -> %d", genBefore.Generation, genAfter.Generation)
+	genAfter := generation(t, h)
+	if genAfter <= genBefore {
+		t.Fatalf("containment did not publish: %d -> %d", genBefore, genAfter)
 	}
 
 	if !hasAudit(t, h, "finding.contain", f.ID, "allowed", "") {
@@ -132,7 +143,7 @@ func TestContainFindingIsIdempotentOnTheFinding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first contain: %v", err)
 	}
-	genAfterFirst, _ := h.compiler.LatestGeneration(context.Background())
+	genAfterFirst := generation(t, h)
 
 	second, err := contain(t, h, f.ID, "")
 	if err != nil {
@@ -152,10 +163,9 @@ func TestContainFindingIsIdempotentOnTheFinding(t *testing.T) {
 	if len(page.Policies) != 1 {
 		t.Fatalf("stored policies = %d, want the one containment", len(page.Policies))
 	}
-	genAfterSecond, _ := h.compiler.LatestGeneration(context.Background())
-	if genAfterSecond.Generation != genAfterFirst.Generation {
-		t.Fatalf("the repeat published a new generation: %d -> %d",
-			genAfterFirst.Generation, genAfterSecond.Generation)
+	genAfterSecond := generation(t, h)
+	if genAfterSecond != genAfterFirst {
+		t.Fatalf("the repeat published a new generation: %d -> %d", genAfterFirst, genAfterSecond)
 	}
 	held, err := h.services.Policies.FindingContainments(
 		h.ctx(h.tokenFor(t, app.ScopeRead), "GET /api/v1/findings/"+f.ID+"/containment"), f.ID)
