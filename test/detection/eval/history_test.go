@@ -77,7 +77,7 @@ func TestTheHistorySplitOutlastsALearningPeriod(t *testing.T) {
 				"history-server-rotation": 1, "history-camera-loader": 1, "history-server-shadow": 1,
 				"history-server-agent": 1, "history-server-backup": 1, "history-server-timer": 1,
 				"history-camera-replaced": 1,
-				"history-server-suite": 1, "history-server-two-services": 1, "history-server-beside": 1,
+				"history-server-suite":    1, "history-server-two-services": 1, "history-server-beside": 1,
 				"history-server-within": 1, "history-camera-pair": 1,
 			}
 			if !reflect.DeepEqual(named, want) {
