@@ -163,6 +163,9 @@ type domainHistory struct {
 type firstAsker struct {
 	hash   uint64
 	client string
+	// at is the Unix nanoseconds of the query that asked it, stamped by the
+	// tunnel detector to window its shared-infrastructure count.
+	at int64
 }
 
 // NewSubdomainEntropy builds the detector with its state bounded by the factory's domain

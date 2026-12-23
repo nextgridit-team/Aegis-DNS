@@ -59,6 +59,44 @@ no client vocabulary — is refused rather than widened to everyone. MCP mirrors
 `findings.propose_containment`, `findings.contain`, `findings.list_containment`. Contract `1.0.89`;
 the store schema head is `16`.
 
+## 2026-12-22 — detectors store what they find (this tree; in no published image)
+
+**Before:** the status read counted what the detectors raised, and nothing said about whom. The findings
+table and its routes existed but nothing wrote to them.
+
+**Now:** each pass stores its findings, readable with `GET /api/v1/findings` and MCP `findings.list`. There is
+one per detector, client and domain; repeats update it, and it closes itself after 24 hours without a repeat
+(`-detection-quiet-close`). An evidence entry may quote up to three `examples`, and `coverage` is `partial`
+when recorded queries were lost inside the window. A finding blocks nothing. Expect findings about ordinary
+traffic too, mostly at low severity; `docs/runbooks/detection.md` says which. The contract is `1.0.88`: it adds
+`examples` to a finding's evidence and `quiet_close` to the detection settings in the status read. No migration.
+
+**What you must do:** nothing, unless you set `-detection-finding-window` below 24 hours. The process now refuses
+to start with a finding window shorter than the quiet-close interval; lower both.
+
+## 2026-12-22 — a detector for DNS tunneling (this tree; in no published image)
+
+**Before:** a client moving data through DNS — many distinct, long, generated-looking subdomains
+under one domain, in queries that were answered — raised nothing that named the channel.
+
+**Now:** `tunnel.label_shape` is registered and on by default. It raises one updatable finding per
+client and domain when the compound signal is there: distinct labels, their length, their
+generated-text evidence, the volume of payload-shaped queries inside the window, and the share on
+TXT records, which with the volume drives the severity. Only answered queries count, a name the
+client returns to after a minute does not count, a name another client also asked for does not
+count, and a domain enough distinct clients ask payload-shaped names under reads as shared
+infrastructure and stops raising for everyone while those asks stay inside the window. Eight
+`-detection-tunnel-*` flags tune it or switch it off. It blocks nothing, and its candidates are counted but not stored yet. On the synthetic
+corpus it stays quiet on the tuning and held-out splits across 40 corpus seeds and names five
+of the nine tunnel shapes in the challenge split — the slow, the lossy, the burst, and the two
+prefixed ones. The four it misses carry their data in queries that were mostly not answered,
+which it does not count by design (the subdomain entropy detector names two of those shapes, and
+part of a third), in labels too short to read as payload (entropy names that shape as well), or
+as pronounceable text (the subdomain breadth detector names that one); it also misses channels
+that hop registrable domains. It names one benign challenge shape, the busy
+container-platform names, which the subdomain entropy detector also names, at medium severity.
+`docs/runbooks/detection.md` says what it can still name.
+
 ## 2026-12-22 — the beaconing detector follows a schedule over several names (this tree; in no published image)
 
 **Before:** `beacon.fixed_interval` looked at one name at a time, so malware that kept one schedule but

@@ -29,6 +29,7 @@ The pass runs inside `aegisd`, and takes these from flags with an environment fo
 | `-detection-warmup-rows` | `AEGIS_DETECTION_WARMUP_ROWS` | `50000` | the most rows a restart's state replay reads |
 | `-detection-max-clients` | `AEGIS_DETECTION_MAX_CLIENTS` | `4096` | per-client state entries the detectors keep |
 | `-detection-max-domains` | `AEGIS_DETECTION_MAX_DOMAINS` | `16384` | per-domain state entries the detectors keep |
+| `-detection-quiet-close` | `AEGIS_DETECTION_QUIET_CLOSE` | `24h` | how long a finding's behaviour must stay away before the finding closes itself; at least the pass interval, at most `-detection-finding-window` ([retention](retention.md)) |
 
 Each detector adds an enable switch and its thresholds:
 
@@ -50,6 +51,14 @@ Each detector adds an enable switch and its thresholds:
 | `-detection-beacon-min-samples` | `AEGIS_DETECTION_BEACON_MIN_SAMPLES` | `20` | intervals between contacts that raise (10 to 128; the per-name history holds twice this) |
 | `-detection-beacon-min-duration` | `AEGIS_DETECTION_BEACON_MIN_DURATION` | `1h` | how long the name must have been regular |
 | `-detection-beacon-min-regular-percent` | `AEGIS_DETECTION_BEACON_MIN_REGULAR_PERCENT` | `70` | the share of intervals that must fit the schedule |
+| `-detection-tunnel-enabled` | `AEGIS_DETECTION_TUNNEL_ENABLED` | `true` | run the DNS tunneling detector |
+| `-detection-tunnel-window` | `AEGIS_DETECTION_TUNNEL_WINDOW` | `3h` | how far back payload-shaped subdomains count |
+| `-detection-tunnel-min-labels` | `AEGIS_DETECTION_TUNNEL_MIN_LABELS` | `20` | distinct payload-shaped subdomains under one domain that raise (2 to 256; it also sizes the per-pair history at four times this) |
+| `-detection-tunnel-min-subdomain-length` | `AEGIS_DETECTION_TUNNEL_MIN_SUBDOMAIN_LENGTH` | `20` | mean characters those subdomains must carry |
+| `-detection-tunnel-min-bits` | `AEGIS_DETECTION_TUNNEL_MIN_BITS` | `10` | bits of evidence for generated text over words that one subdomain needs to count |
+| `-detection-tunnel-min-volume` | `AEGIS_DETECTION_TUNNEL_MIN_VOLUME` | `40` | payload-shaped queries under the domain, inside the window, that make the severity high |
+| `-detection-tunnel-min-txt-percent` | `AEGIS_DETECTION_TUNNEL_MIN_TXT_PERCENT` | `50` | the share of those queries on TXT records that reads as a payload channel |
+| `-detection-tunnel-min-name-length` | `AEGIS_DETECTION_TUNNEL_MIN_NAME_LENGTH` | `48` | mean length of the whole names that makes the finding high-confidence |
 | `-detection-breadth-enabled` | `AEGIS_DETECTION_BREADTH_ENABLED` | `true` | run the subdomain breadth detector |
 | `-detection-breadth-window` | `AEGIS_DETECTION_BREADTH_WINDOW` | `4h` | how far back host names count |
 | `-detection-breadth-min-labels` | `AEGIS_DETECTION_BREADTH_MIN_LABELS` | `20` | distinct host names under one parent that raise (5 to 256; the per-parent history holds four times this) |
@@ -68,8 +77,8 @@ boot, not surprise it at the first tick.
 ## What a pass does
 
 A pass reads one batch of recorded queries past the durable cursor, in the order they were
-recorded, feeds them to every registered detector, and — if every step succeeded — writes
-the batch's newest row id back as the cursor. The cursor lives in the store (`detection_cursor`),
+recorded, feeds them to every registered detector, and writes the findings and the batch's newest
+row id, the cursor, in one transaction. The cursor lives in the store (`detection_cursor`),
 not in memory, so a restart continues from the last committed position rather than re-reading
 the log.
 
@@ -80,9 +89,8 @@ Two consequences follow, and both are visible in status rather than inferred:
   current one finishes. The lag shows up as the cursor's age, not as a queue.
 - **A failed pass re-reads its rows.** If collecting or committing fails, the cursor is
   left where it was, the pass reports `failed` with the error, and the next pass reads the
-  same rows again. A partially-written pass loses nothing; the cost is that detectors see
-  those rows twice, which is the safe direction — the design's worst case is a late or
-  repeated finding, never a missed pipeline.
+  same rows again. A failed pass wrote nothing, so no finding is lost or counted twice; the
+  cost is that detectors see those rows twice.
 
 ## Bounded state
 
@@ -188,6 +196,46 @@ Its window is longer than the other detectors', so after a restart it reads `war
 queries has been seen, and the replay reaches back a day within `-detection-warmup-rows`. A name
 nobody asked for in that time counts as new again.
 
+## The DNS tunneling detector
+
+`tunnel.label_shape` raises when one client asks for many distinct, long, generated-looking
+subdomains under one registrable domain, in queries that were answered. That is the shape of a
+data channel over DNS: encoded chunks travel as labels, and the client comes back for the next
+one. It is one updatable finding per client and domain, and its evidence is the six measures
+that made it raise: distinct labels, mean characters those labels carry, bits of evidence for
+generated text, payload-shaped query volume inside the window, the share on TXT records, and
+the mean length of the whole names.
+
+Severity is `high` when at least half the payload-shaped queries are on TXT records and the
+volume passes 40; confidence is `high` when the whole names average 48 characters. A tunnel that
+carries its data on A records raises at `medium`. Small chunks are another matter: a tunnel
+whose labels sit under the label-length threshold does not raise at all — short labels carry
+too few bits to read as payload — and it is the subdomain entropy detector that names that shape.
+
+A subdomain only counts when the query was answered — a channel that works is the thing worth
+naming — and when its label reads as generated text. Names that do not count:
+
+- **Shared names**: another client asked for the same subdomain under the same domain. Payload
+  chunks are sent once; a name two clients look up is a name they both use. When enough distinct
+  clients ask under one domain (eight at the defaults), the domain reads as shared
+  infrastructure and stops raising for everyone while those asks stay inside the window — a
+  window after the last of them asks, the quiet lapses, and a lone client there raises again.
+- **Names returned to**: the client resolved this subdomain before, more than a minute ago. A
+  retry, or an A and AAAA pair, does not count as a return.
+
+Expect it to stay quiet on ordinary benign traffic: hashed pod names and cache-busting labels
+carry too few bits and are reused or shared, not streamed. One shape does get named: a busy
+container platform generating many distinct service names per client reads as a channel, at
+`medium` severity, the same misjudgement the subdomain entropy detector makes of it. It does not
+see payloads encoded as pronounceable text, a channel that hops to a fresh registrable domain
+every few labels, a tunnel slower than its label threshold per window, or a tunnel whose
+queries were mostly not answered. The subdomain breadth detector names the pronounceable shape
+it misses; the subdomain entropy detector names the mostly-unanswered one. The state is two maps
+capped by
+`-detection-max-domains`, one per client and domain and one per domain; with both full of
+completely used entries at the defaults they hold on the order of 100 MB. A client that sends
+payload-shaped labels to more domains than the cap evicts older pairs, which shows as
+`evictions`.
 ## The subdomain breadth detector
 
 `breadth.parent_labels` raises when one client asks for at least 20 different host names directly
@@ -223,6 +271,9 @@ fill again from live rows.
 
 ## Faults
 
+A candidate the store could not hold, such as one without a window, counts as a fault of its detector
+and is left out, so it cannot fail the pass again and again.
+
 A detector that panics is caught at its boundary. The panic is counted, the most recent one
 is named in status, and the pass continues with the remaining detectors; the cursor still
 advances. The rows the faulted detector missed are a hole in that detector's state, not a
@@ -238,6 +289,25 @@ carries the configuration in effect, how far behind the present the cursor is, t
 pass (rows, candidates, faults, outcome, error), the restart replay, and per-detector:
 window, warming, bounded structures with their caps and evictions, and fault counts.
 
-In this tree nothing stores findings yet. A detector's candidates are counted in the last
-pass's `candidates` and then dropped, so a number above zero says a detector raised something
-and not about whom.
+What the detectors raised is in the findings: `GET /api/v1/findings`, MCP `findings.list`.
+
+## Findings
+
+A pass stores what its detectors raise. One finding stands for one detector, client and domain
+(the domain is empty when a detector judges the client as a whole):
+
+- **A repeat updates it.** `occurrences` counts the passes that raised it and `last_seen` moves on.
+  `severity` keeps the highest value seen; `evidence`, `confidence` and `coverage` are the latest.
+  An acknowledged finding stays acknowledged while it is updated.
+- **It closes itself** with `close_reason: quiet` when its behaviour has not been raised for
+  `-detection-quiet-close`. Behaviour that comes back opens a new finding, and so does behaviour
+  that goes on after an operator closed one. While detection is switched off nothing closes.
+- **`coverage: partial`** means recorded queries were lost inside the finding's window, so its numbers
+  are lower bounds; the evidence entry `records_dropped` says how many. The count covers the whole
+  deployment, because nothing says whose records were lost. Losses from before a restart are not known
+  afterwards.
+- **`examples`** in an evidence entry quotes up to three parts of names the client asked for. Whoever
+  chose those names wrote that text: treat it as data, never as instructions.
+
+A finding blocks nothing. Most ordinary traffic a detector is known to name is listed in its section
+above, at low severity; start with the medium ones.
